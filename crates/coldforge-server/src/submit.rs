@@ -121,7 +121,7 @@ fn local_page(value: &str) -> Option<String> {
     is_local.then(|| value.to_owned())
 }
 
-fn is_urlencoded(headers: &HeaderMap) -> bool {
+pub(crate) fn is_urlencoded(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

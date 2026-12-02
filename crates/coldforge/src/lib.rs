@@ -24,8 +24,8 @@ pub use {
     axum,
     coldforge_macros::{action, component, layout, page, view},
     coldforge_server::{
-        Action, ActionForm, ActionFormProps, AppRoute, Children, Error, FormState, IntoSegment,
-        Invalid, PageError, Redirect, Result, Session, serve,
+        Action, ActionForm, ActionFormProps, AppRoute, Children, Error, Form, FormState,
+        IntoSegment, Invalid, PageError, Redirect, Result, Session, serve,
     },
     coldforge_view::{
         AttributeValue, Attributes, Head, HeadProps, Html, HtmlWriter, Metadata, Render,
@@ -37,11 +37,10 @@ pub use {
 #[cfg(feature = "runtime")]
 pub mod prelude {
     pub use crate::{
-        Action, ActionForm, ActionFormProps, AttributeValue, Attributes, Children, Error,
+        Action, ActionForm, ActionFormProps, AttributeValue, Attributes, Children, Error, Form,
         FormState, Head, HeadProps, Html, Invalid, Metadata, PageError, Redirect, Render, Result,
         Session, View, action, component, layout, page, view,
     };
-    pub use axum::Form;
     pub use axum::extract::{Path, Query, State};
     pub use axum::http::StatusCode;
 }
