@@ -95,7 +95,7 @@ fn page() -> View {
                 </p>
                 <div class="hero-actions">
                     <a class="button light" href={Route::Docs}>"Get started"</a>
-                    <Command command="cargo run -p hello" />
+                    <Command command="coldforge new my-app" />
                 </div>
             </section>
 
@@ -149,9 +149,9 @@ fn page() -> View {
                             <p>{text}</p>
                         </a>
                     }).collect::<Vec<_>>()}
-                    <a class="feature highlight" href={Route::Roadmap}>
-                        <h3 class="big">"Actions are in"</h3>
-                        <p>"Milestone 2 shipped forms, CSRF and server actions. Islands are next on the roadmap."</p>
+                    <a class="feature highlight" href={Route::DocsCli}>
+                        <h3 class="big">"coldforge dev"</h3>
+                        <p>"Rebuild on save, live reload, and compiler errors right in the browser."</p>
                     </a>
                 </div>
             </section>
@@ -188,7 +188,7 @@ fn page() -> View {
 
             <section class="closing">
                 <h2>"Start forging."</h2>
-                <p>"Clone the repository, run the example, and build your first page in app/."</p>
+                <p>"Install the CLI, create a project, and watch your first page reload as you save."</p>
                 <div class="hero-actions">
                     <a class="button light" href={Route::Docs}>"Get started"</a>
                     <a class="button dark" href={GITHUB}>"Star on GitHub"</a>

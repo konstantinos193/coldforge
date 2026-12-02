@@ -18,6 +18,10 @@ doc = false
 
 [dependencies]
 coldforge-router.workspace = true
+# 8.x: 9.0 needs Rust 1.91, above the workspace MSRV.
+notify = { version = "=8.2.0", default-features = false, features = ["macos_fsevent"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true

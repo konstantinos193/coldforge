@@ -10,7 +10,7 @@ Last updated: 02/12/2026
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
 | M3 | Islands | Planned |
-| M4 | Dev loop | Planned |
+| M4 | Dev loop | In progress: step 1 done |
 | M5 | Streaming and errors | Planned |
 | M6 | npm bridge | Planned |
 | M7 | Caching and static | Planned |
@@ -115,10 +115,19 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 
 ### M4: Dev loop
 
-- [ ] `coldforge new`, `dev`, `build`, `start`.
-- [ ] Live reload over a WebSocket.
-- [ ] Markup edits inside `view!` hot reload without recompiling.
-- [ ] Targets on the `rooms` example: a markup edit visible in under 300 ms, a logic edit in under 3 s.
+Being built ahead of M3, because nobody outside this repository can start a project until it exists.
+
+- [x] `coldforge new`, `dev`, `build`, `start` (step 1).
+  - `new <path>` writes a project that compiles as generated (a test runs `cargo check` on it). It depends on the GitHub repository, or on a local checkout with `--coldforge-path`, and is its own Cargo workspace.
+  - `build` runs `cargo build --release` and prints the binary's path; `start` builds, then runs it.
+  - `dev` builds, runs the app, watches `app/`, `src/`, `public/`, `Cargo.toml` and `build.rs`, and rebuilds and restarts on save. A failed build keeps the old version running.
+  - The app runs from a copy of its binary, so the next build can replace the original (Windows locks running programs).
+- [x] Live reload (step 1). Server-sent events rather than a WebSocket: one direction is all reload needs, and it needs no extra dependency.
+  - `dev` serves the events itself, so the browser stays connected while the app restarts. It sets `COLDFORGE_DEV_RELOAD`, and only then do pages get the reload script. Release builds never carry it.
+  - A failed build shows the compiler's errors over the page; the next good build reloads.
+  - Only the app's own origin may listen: compile errors can quote source code.
+- [ ] Markup edits inside `view!` hot reload without recompiling (step 2).
+- [ ] Targets on the `rooms` example: a markup edit visible in under 300 ms, a logic edit in under 3 s. Today a logic edit takes 5 to 8 s on Windows, most of it linking.
 
 ### M5: Streaming and errors
 

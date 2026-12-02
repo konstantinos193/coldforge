@@ -10,15 +10,18 @@ pub fn metadata() -> Metadata {
 
 const TOC: &[(&str, &str)] = &[
     ("requirements", "Requirements"),
-    ("run-the-example", "Run the example"),
+    ("install", "Install the CLI"),
+    ("create", "Create a project"),
     ("project-structure", "Project structure"),
-    ("start-an-app", "Start an app"),
     ("your-first-page", "Your first page"),
+    ("example", "A bigger example"),
 ];
 
-const RUN: &str = "git clone https://github.com/konstantinos193/coldforge
-cd coldforge
-cargo run -p hello";
+const INSTALL: &str = "cargo install --git https://github.com/konstantinos193/coldforge coldforge-cli";
+
+const CREATE: &str = "coldforge new my-app
+cd my-app
+coldforge dev";
 
 const STRUCTURE: &[TreeRow] = &[
     (0, "my-app", true, false),
@@ -26,23 +29,13 @@ const STRUCTURE: &[TreeRow] = &[
     (2, "layout.rs", false, false),
     (2, "page.rs", false, true),
     (1, "public", true, false),
+    (2, "styles.css", false, false),
     (1, "src", true, false),
     (2, "lib.rs", false, false),
     (2, "main.rs", false, false),
     (1, "build.rs", false, false),
     (1, "Cargo.toml", false, false),
 ];
-
-const CARGO: &str = r#"[dependencies]
-coldforge = { path = "../../crates/coldforge" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-
-[build-dependencies]
-coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }"#;
-
-const BUILD: &str = "fn main() {
-    coldforge::build();
-}";
 
 const LIB: &str = "coldforge::app!();";
 
@@ -61,15 +54,19 @@ fn page() -> View {
     }
 }"#;
 
+const EXAMPLE: &str = "git clone https://github.com/konstantinos193/coldforge
+cd coldforge
+cargo run -p hello";
+
 #[page]
 fn page() -> View {
     view! {
         <DocPage section="Getting started" title="Installation" toc={TOC}
             next={Some((Route::DocsRouting, "Routing"))}>
             <p class="lede">
-                "Coldforge is pre-alpha and not on crates.io yet. The " <code>"coldforge new"</code>
-                " and " <code>"coldforge dev"</code> " commands arrive with the dev loop milestone, "
-                "so for now an app lives inside the repository's workspace."
+                "Install the " <code>"coldforge"</code> " command, create a project, and run it "
+                "with live reload. Coldforge is pre-alpha and not on crates.io yet, so both the "
+                "command and new projects come from the GitHub repository."
             </p>
 
             <h2 id="requirements">"Requirements"</h2>
@@ -78,31 +75,30 @@ fn page() -> View {
                 <li>"Linux, macOS or Windows. CI runs on all three."</li>
             </ul>
 
-            <h2 id="run-the-example">"Run the example"</h2>
-            <Code lang={Lang::Shell} file="Terminal" code={RUN} />
+            <h2 id="install">"Install the CLI"</h2>
+            <Code lang={Lang::Shell} file="Terminal" code={INSTALL} />
+
+            <h2 id="create">"Create a project"</h2>
+            <Code lang={Lang::Shell} file="Terminal" code={CREATE} />
             <p>
-                "Open " <code>"http://127.0.0.1:3000/rooms/1"</code> " and send the booking form. Set "
-                <code>"HOST"</code> " and " <code>"PORT"</code> " to listen somewhere else."
+                "Open " <code>"http://127.0.0.1:3000"</code> ". Edit " <code>"app/page.rs"</code>
+                " and save: " <code>"coldforge dev"</code> " rebuilds, restarts the server and "
+                "reloads the browser. If the code does not compile, the errors appear over the page "
+                "until you fix them."
             </p>
 
             <h2 id="project-structure">"Project structure"</h2>
-            <p>"An app is a normal Cargo package with an app/ folder next to src/."</p>
+            <p>"A project is a normal Cargo package with an app/ folder next to src/."</p>
             <FileTree rows={STRUCTURE} url="/" />
             <ul>
                 <li><code>"app/"</code> " holds the routes. Each folder is a URL segment."</li>
                 <li><code>"public/"</code> " holds static files, served from the root URL."</li>
                 <li><code>"build.rs"</code> " turns app/ into Rust code at build time."</li>
             </ul>
-
-            <h2 id="start-an-app">"Start an app"</h2>
-            <p>"Make a folder under examples/. The workspace picks it up automatically."</p>
-            <Code lang={Lang::Toml} file="Cargo.toml" code={CARGO} />
-            <Code file="build.rs" code={BUILD} />
             <p>
-                "The build script scans app/ and writes the routes. " <code>"app!()"</code>
-                " includes them and defines " <code>"router()"</code> " and the "
-                <code>"Route"</code> " enum. With shared state, write "
-                <code>"app!(state = crate::AppState)"</code> "."
+                <code>"app!()"</code> " includes the generated code and defines "
+                <code>"router()"</code> " and the " <code>"Route"</code> " enum. With shared "
+                "state, write " <code>"app!(state = crate::AppState)"</code> "."
             </p>
             <Code file="src/lib.rs" code={LIB} />
             <Code file="src/main.rs" code={MAIN} />
@@ -116,10 +112,15 @@ fn page() -> View {
             <Note>
                 <p>
                     <strong>"Good to know: "</strong>
-                    "there is no live reload yet. Stop the server and run it again after a change. "
-                    "Files in public/ are embedded at build time, so they need a rebuild too."
+                    "every save recompiles the app, which takes a few seconds. Markup edits "
+                    "without a recompile are the next step of the dev loop milestone."
                 </p>
             </Note>
+
+            <h2 id="example">"A bigger example"</h2>
+            <p>"The repository's hello example has nested layouts, dynamic routes and a form:"</p>
+            <Code lang={Lang::Shell} file="Terminal" code={EXAMPLE} />
+            <p>"Open " <code>"http://127.0.0.1:3000/rooms/1"</code> " and send the booking form."</p>
         </DocPage>
     }
 }
