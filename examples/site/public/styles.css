@@ -520,6 +520,8 @@ td:first-child { white-space: nowrap; }
   font-size: 12.5px;
 }
 .milestone.done .milestone-status { border-color: rgba(255, 122, 61, 0.5); color: var(--accent); }
+.milestone.active .milestone-dot { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, var(--bg) 50%); }
+.milestone.active .milestone-status { border-color: var(--accent); background: var(--accent); color: #000; font-weight: 500; }
 
 /* Footer */
 

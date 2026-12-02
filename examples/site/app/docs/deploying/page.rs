@@ -17,9 +17,9 @@ const TOC: &[(&str, &str)] = &[
     ("checklist", "Checklist"),
 ];
 
-const BUILD: &str = "cargo build --release -p my_app
+const BUILD: &str = "coldforge build
 # The whole app, public/ included, is in one file:
-ls target/release/my_app";
+# coldforge: built /home/me/my-app/target/release/my-app";
 
 const RUN: &str = "COLDFORGE_SECRET=<your secret> HOST=0.0.0.0 PORT=8080 ./my_app";
 
@@ -51,8 +51,8 @@ fn page() -> View {
             <Code lang={Lang::Shell} file="Terminal" code={BUILD} />
             <p>
                 "Build on the same operating system and CPU type as the server, or cross-compile "
-                "for it. A " <code>"coldforge build"</code> " command and a generated Dockerfile are "
-                "planned for v0.1."
+                "for it. " <code>"coldforge build"</code> " runs " <code>"cargo build --release"</code>
+                ", so a plain cargo build works too. A generated Dockerfile is planned for v0.1."
             </p>
 
             <h2 id="run">"Run it"</h2>

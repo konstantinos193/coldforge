@@ -20,6 +20,7 @@ use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
 mod csrf;
+pub mod dev;
 mod form;
 mod http;
 mod invalid;
@@ -240,9 +241,12 @@ pub fn respond_with_metadata(
         .fold(page, |child, layout| layout.fill_slot(child))
         .fill_head(metadata);
     if !view.has_form_fields() {
-        return Html(view.into_html()).into_response();
+        let mut html = view.into_html();
+        dev::inject(&mut html);
+        return Html(html).into_response();
     }
-    let html = view.into_html_with_form_fields(&form.hidden_fields());
+    let mut html = view.into_html_with_form_fields(&form.hidden_fields());
+    dev::inject(&mut html);
     let mut response = Html(html).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));

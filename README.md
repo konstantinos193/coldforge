@@ -5,9 +5,18 @@
 [![CI](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml/badge.svg)](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-> **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. Islands and the dev loop are next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
+> **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. The `coldforge` command creates projects and runs them with rebuild on save and live reload. Markup hot reload and islands are next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
 >
-> Try it: `cargo run -p hello`, then open <http://127.0.0.1:3000/rooms/1> and send the booking form. The app is in [examples/hello](examples/hello).
+> Try it:
+>
+> ```sh
+> cargo install --git https://github.com/konstantinos193/coldforge coldforge-cli
+> coldforge new my-app
+> cd my-app
+> coldforge dev
+> ```
+>
+> Then open <http://127.0.0.1:3000>, edit `app/page.rs` and save: the page rebuilds and reloads. For a bigger example, `cargo run -p hello` in this repository serves [examples/hello](examples/hello), with a booking form at `/rooms/1`.
 
 ## The idea
 
