@@ -8,7 +8,7 @@ Last updated: 02/12/2026
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
-| M2 | Actions | In progress (2 of 6) |
+| M2 | Actions | In progress (3 of 6) |
 | M3 | Islands | Planned |
 | M4 | Dev loop | Planned |
 | M5 | Streaming and errors | Planned |
@@ -73,7 +73,10 @@ In build order, since each step uses the one before it:
   - `Redirect::to` takes only the generated `Route`, so a typo does not compile and a redirect cannot leave the site by accident. Passing a string says to use `Redirect::to_url`.
   - `to` and `to_url` answer `303 See Other`, so a reload after a form post does not post again. `Redirect::permanent` answers `308`.
   - A `to_url` that is not a valid header value answers `500`, never a split header.
-- [ ] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
+- [x] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
+  - `<ActionForm action={sign}>` renders `<form method="post" action="/_cf/action/<hash>">` around its children. It is in the prelude.
+  - `action` takes only an `#[action]`: a URL string does not compile. CSRF and field errors attach to this component in the next steps.
+  - Tested end to end the way a browser with scripts off does it: read `method` and `action` from the rendered page, post the fields, follow the 303.
 - [ ] CSRF: signed double-submit token, on by default and hard to turn off by accident.
 - [ ] Validation errors return to the same page with field errors and the old input.
 - [ ] After an action: redirect, or re-render the page.
@@ -82,6 +85,11 @@ Known gaps from step 1:
 
 - [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; fold it into the `trybuild` work above.
 - [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
+
+Known gaps from step 3:
+
+- [ ] `<ActionForm>` takes no other attributes (`class`, `id`) until components get optional props (see "Left over from M1"). Style a wrapper inside it for now.
+- [ ] `<ActionForm action="/x">` with a string literal fails with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `action={url}` gets the clear message.
 
 ## Later milestones
 

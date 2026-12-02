@@ -74,6 +74,51 @@ async fn posting_the_form_runs_the_action() {
     );
 }
 
+async fn guestbook(state: &AppState) -> Reply {
+    send(
+        state,
+        Request::get("/guestbook").body(Body::empty()).unwrap(),
+    )
+    .await
+}
+
+/// The `method` and `action` of the first `<form>` in `html`, read the way a browser would.
+fn first_form(html: &str) -> (String, String) {
+    let (_, rest) = html.split_once("<form").expect("no <form> in the page");
+    let (tag, _) = rest.split_once('>').expect("unclosed <form>");
+    let attribute = |name: &str| {
+        let (_, value) = tag
+            .split_once(&format!(r#" {name}=""#))
+            .unwrap_or_else(|| panic!("no {name} in <form{tag}>"));
+        value.split_once('"').unwrap().0.to_owned()
+    };
+    (attribute("method"), attribute("action"))
+}
+
+#[tokio::test]
+async fn action_form_works_without_javascript() {
+    let state = AppState::new();
+
+    // Fill in the form the page rendered, as a browser does with scripts off.
+    let page = guestbook(&state).await;
+    let (method, action) = first_form(&page.body);
+    assert_eq!(method, "post");
+    assert_eq!(action, sign::PATH);
+    let submit = Request::builder()
+        .method(method.to_uppercase().as_str())
+        .uri(&action)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("name=Lin"))
+        .unwrap();
+    let reply = send(&state, submit).await;
+
+    // 303 back to the page, which now shows the entry.
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.location.as_deref(), Some("/guestbook"));
+    let page = guestbook(&state).await;
+    assert!(page.body.contains("<li>Lin</li>"), "{}", page.body);
+}
+
 #[tokio::test]
 async fn actions_only_answer_post() {
     let state = AppState::new();

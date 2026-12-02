@@ -6,10 +6,10 @@ use crate::actions::sign;
 #[page]
 async fn page(State(state): State<AppState>) -> View {
     view! {
-        <form method="post" action={sign}>
+        <ActionForm action={sign}>
             <input name="name" />
             <button>"Sign"</button>
-        </form>
+        </ActionForm>
         <ul>
             {state.entries().into_iter().map(|name| view! { <li>{name}</li> }).collect::<Vec<_>>()}
         </ul>

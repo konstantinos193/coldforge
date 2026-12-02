@@ -16,9 +16,11 @@ use axum::http::request::Parts;
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
+mod form;
 pub mod path;
 mod redirect;
 
+pub use form::{ActionForm, ActionFormProps};
 pub use redirect::{AppRoute, Redirect};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
