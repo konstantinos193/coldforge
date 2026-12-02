@@ -1,0 +1,23 @@
+error: #[page] takes no arguments yet
+ --> tests/ui/fail/attribute_arguments.rs:3:8
+  |
+3 | #[page(cache)]
+  |        ^^^^^
+
+error: #[layout] takes no arguments yet
+ --> tests/ui/fail/attribute_arguments.rs:6:10
+  |
+6 | #[layout(cache)]
+  |          ^^^^^
+
+error: #[action] takes no arguments yet
+ --> tests/ui/fail/attribute_arguments.rs:9:10
+  |
+9 | #[action(cache)]
+  |          ^^^^^
+
+error: #[component] takes no arguments
+  --> tests/ui/fail/attribute_arguments.rs:12:13
+   |
+12 | #[component(cache)]
+   |             ^^^^^

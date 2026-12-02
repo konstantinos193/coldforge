@@ -96,14 +96,16 @@ fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<T
             #ty: ::coldforge::__private::axum::extract::FromRequestParts<__CfState>
         }
     });
-    let call = if signature.asyncness.is_some() {
-        quote! { #name(#(#args),*).await }
-    } else {
-        quote! { #name(#(#args),*) }
-    };
     let output_span = match &signature.output {
         syn::ReturnType::Default => signature.ident.span(),
         syn::ReturnType::Type(_, ty) => ty.span(),
+    };
+    let mut call_name = name.clone();
+    call_name.set_span(output_span);
+    let call = if signature.asyncness.is_some() {
+        quote_spanned! {output_span=> #call_name(#(#args),*).await }
+    } else {
+        quote_spanned! {output_span=> #call_name(#(#args),*) }
     };
     let finish = quote_spanned! {output_span=>
         ::coldforge::__private::IntoSegment::into_segment(#call)

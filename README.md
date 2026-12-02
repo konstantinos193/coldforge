@@ -1,6 +1,6 @@
 # Coldforge
 
-**Next.js conventions, one Rust binary, no Node in production, and React still usable where you need it.**
+**File-based routing, one Rust binary, no Node in production, and React still usable where you need it.**
 
 [![CI](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml/badge.svg)](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
@@ -36,6 +36,66 @@ async fn page(Path(id): Path<u32>, db: State<Db>) -> Result<View> {
 5. **One binary.** `coldforge build` produces a single executable with all assets embedded.
 6. **Do not fight npm.** Rust everywhere by default, npm components as an escape hatch.
 7. **Stand on existing crates.** Axum, Tower, Tokio, serde. Write only what is new.
+
+## Routing and rendering conventions
+
+### Metadata and head management
+
+Put `<Head />` inside the root layout's `<head>`. A page or layout can export a `metadata()` function:
+
+```rust
+pub fn metadata() -> Metadata {
+    Metadata::new()
+        .title("Rooms")
+        .description("Find your room")
+        .canonical("/rooms")
+        .open_graph("type", "website")
+        .open_graph("title", "Rooms")
+}
+```
+
+Metadata functions may be async, take request-parts extractors such as `Path`, `Query` and `State`, and return `Result<Metadata>`. They run concurrently with layouts and the page. Values merge from the outermost layout down to the page: the child replaces the title, canonical URL or tag with the same key, and inherits everything else. Values are escaped, and unsafe canonical schemes are omitted. Use metadata instead of hard-coded title or description tags when child routes need to override them.
+
+### Request middleware and public files
+
+`app/middleware.rs` runs before matching every external request, including actions, public files and missing routes. It can reject, redirect, rewrite the request URI, or call `next.run(request)` and change the response. Axum request-parts extractors, including `State<AppState>`, work before the final `Request` and `Next` arguments.
+
+```rust
+use coldforge::axum::{extract::Request, middleware::Next, response::Response};
+
+pub async fn middleware(request: Request, next: Next) -> Response {
+    next.run(request).await
+}
+```
+
+Files in `public/` are served at the root URL, with content types, GET/HEAD support, weak SHA-256 ETags and `If-None-Match` responses. Routes take precedence over public files. Assets are embedded at build time, so changing a public file requires rebuilding; hidden files and folders are omitted, and symlinks are rejected. No request-controlled path is opened on disk.
+
+The generated router installs gzip negotiation, server-generated `x-request-id` headers, and `http.request` tracing spans labelled with matched route templates, not raw URLs or queries. Responses with `Set-Cookie`, `Cache-Control: private` or `no-store` are not compressed, including CSRF-bearing forms. Install a tracing subscriber in your executable to collect spans.
+
+### Components and attributes
+
+Component props are required unless marked with `#[prop(optional)]` (uses `Default`) or `#[prop(default = expression)]`:
+
+```rust
+#[component]
+fn Badge(label: String, #[prop(default = 1)] count: u32) -> View {
+    view! { <span>{label} ": " {count}</span> }
+}
+```
+
+`<Badge label="Rooms" />` uses the default count. Missing required props, unknown props and wrong types fail to compile. A full props value can be spread with `<Badge {..props} count={3} />`; explicit props override the spread. At most one props spread is accepted.
+
+HTML elements accept attribute collections: `<button {..attributes}>"Book"</button>`, where `attributes` can be an `Attributes` value, an array/slice/vector of name-value pairs, or a `BTreeMap`. Values use the usual escaping and boolean rules; malformed names cannot inject attributes. For mixed value types, use `Attributes::new().set("class", "book").set("disabled", false)`. Element spreads are emitted in source order; avoid duplicate HTML attribute names.
+
+`<ActionForm action={book} class="booking" id="booking-form">...</ActionForm>` supports optional styling props and an `attributes={attributes}` collection. Its POST method, typed action and urlencoded encoding cannot be overridden through that collection.
+
+Files inside `_components/` are declared automatically under `crate::_components`. For example, `app/_components/badge.rs` is imported with `use crate::_components::badge::*;`, and `app/rooms/_components/card.rs` with `use crate::_components::rooms::card::*;`. No manual `mod` declarations are needed. The glob import brings both the component and its generated props type into scope. Route folder names form the namespace, with brackets/parentheses removed and hyphens replaced by underscores; names must remain valid Rust identifiers, and collisions are build errors.
+
+### Inspecting routes and catch-all links
+
+Run `cargo run -p coldforge-cli -- routes examples/hello` to print the route table, including HTTP handlers and stable action URLs. From an installed CLI inside a project, use `coldforge routes`; an optional directory argument selects another project.
+
+A required `[...slug]` field remains `Vec<String>` for compatibility. Supply at least one non-empty segment when constructing its `Route` variant. An empty vector builds the base URL (for example `/docs`), which does **not** match the required catch-all and can answer 404. Use `[[...slug]]` when an empty path should match. This contract is also included in the generated field's Rust documentation.
 
 ## Workspace
 

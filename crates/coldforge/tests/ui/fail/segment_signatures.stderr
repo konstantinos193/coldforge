@@ -1,0 +1,29 @@
+error: #[page] functions cannot be generic
+ --> tests/ui/fail/segment_signatures.rs:7:13
+  |
+7 |     fn index<T>() {}
+  |             ^
+
+error: #[layout] functions cannot be generic
+  --> tests/ui/fail/segment_signatures.rs:14:13
+   |
+14 |     fn shell<T>(children: Children) {}
+   |             ^
+
+error: a layout must take `children: Children` and render `{children}` where the page goes
+  --> tests/ui/fail/segment_signatures.rs:21:8
+   |
+21 |     fn shell() {}
+   |        ^^^^^
+
+error: #[page] functions cannot take `self`
+  --> tests/ui/fail/segment_signatures.rs:28:14
+   |
+28 |     fn index(&self) {}
+   |              ^
+
+error: #[layout] functions cannot take `self`
+  --> tests/ui/fail/segment_signatures.rs:31:14
+   |
+31 |     fn shell(&self, children: Children) {}
+   |              ^

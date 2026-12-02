@@ -21,7 +21,14 @@ use coldforge_view::{HtmlWriter, Render, View};
 
 mod csrf;
 mod form;
+mod http;
 mod invalid;
+mod metadata;
+pub use metadata::{IntoMetadata, extract_metadata};
+
+pub use http::{StaticAsset, http_layers, static_response, trace_routes};
+#[doc(hidden)]
+pub use tower;
 pub mod path;
 mod redirect;
 mod submit;
@@ -216,10 +223,22 @@ pub trait Action: Copy + Send + Sync + 'static {
 /// cache never hands one visitor's token to another.
 #[must_use]
 pub fn respond(layouts: Vec<View>, page: View, form: &FormContext) -> Response {
+    respond_with_metadata(layouts, page, form, coldforge_view::Metadata::new())
+}
+
+#[doc = "Compose the page and layouts, then fill Head with merged metadata and forms with request fields."]
+#[must_use]
+pub fn respond_with_metadata(
+    layouts: Vec<View>,
+    page: View,
+    form: &FormContext,
+    metadata: coldforge_view::Metadata,
+) -> Response {
     let view = layouts
         .into_iter()
         .rev()
-        .fold(page, |child, layout| layout.fill_slot(child));
+        .fold(page, |child, layout| layout.fill_slot(child))
+        .fill_head(metadata);
     if !view.has_form_fields() {
         return Html(view.into_html()).into_response();
     }

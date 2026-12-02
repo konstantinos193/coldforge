@@ -104,9 +104,58 @@ pub struct App {
     pub handlers: Vec<HandlerRoute>,
     /// Actions, in folder order, then in file order.
     pub actions: Vec<ActionRoute>,
+    #[doc = "Metadata functions as (module index, async, extractor count)."]
+    pub metadata: Vec<(usize, bool, usize)>,
+    #[doc = "Root middleware module, if app/middleware.rs exists."]
+    pub middleware: Option<usize>,
+    #[doc = "Automatically imported files from _components folders."]
+    pub components: Vec<crate::conventions::ComponentFile>,
 }
 
 impl App {
+    #[doc = "Print the stable route table, including source files and action endpoints."]
+    #[must_use]
+    pub fn route_table(&self) -> String {
+        let mut rows = Vec::new();
+        for page in &self.pages {
+            for path in Self::axum_paths(&page.segments) {
+                rows.push((
+                    path,
+                    "GET, HEAD".to_owned(),
+                    self.modules[page.module].display.as_str(),
+                ));
+            }
+        }
+        for handler in &self.handlers {
+            for path in Self::axum_paths(&handler.segments) {
+                rows.push((
+                    path,
+                    handler.methods.join(", ").to_ascii_uppercase(),
+                    self.modules[handler.module].display.as_str(),
+                ));
+            }
+        }
+        for action in &self.actions {
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            let name = action.name.trim_start_matches("r#");
+            for byte in b"coldforge-action:".iter().chain(name.as_bytes()) {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            rows.push((
+                format!("/_cf/action/{hash:016x}"),
+                "POST".to_owned(),
+                self.modules[action.module].display.as_str(),
+            ));
+        }
+        rows.sort();
+        let mut table = String::from("METHOD  PATH  SOURCE\n");
+        for (path, method, source) in rows {
+            table.push_str(&format!("{method}  {path}  {source}\n"));
+        }
+        table
+    }
+
     /// The Axum paths a page or handler is mounted on.
     #[must_use]
     pub fn axum_paths(segments: &[Segment]) -> Vec<String> {
@@ -182,6 +231,37 @@ impl Scanner {
         }
     }
 
+    fn add_metadata(&mut self, module: usize, file: Option<&syn::File>) -> Result<(), RouterError> {
+        let Some(file) = file else {
+            return Ok(());
+        };
+        for item in &file.items {
+            if let syn::Item::Fn(function) = item {
+                if function.sig.ident == "metadata" {
+                    if matches!(function.vis, syn::Visibility::Inherited)
+                        || function
+                            .sig
+                            .inputs
+                            .iter()
+                            .any(|arg| matches!(arg, syn::FnArg::Receiver(_)))
+                        || !function.sig.generics.params.is_empty()
+                    {
+                        return Err(RouterError::new(format!(
+                            "{}: metadata must be `pub fn metadata() -> Metadata` or its async equivalent",
+                            self.app.modules[module].display
+                        )));
+                    }
+                    self.app.metadata.push((
+                        module,
+                        function.sig.asyncness.is_some(),
+                        function.sig.inputs.len(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn walk(
         &mut self,
         dir: &Path,
@@ -190,6 +270,25 @@ impl Scanner {
         layouts: &[usize],
     ) -> Result<(), RouterError> {
         let mut layouts = layouts.to_vec();
+        self.app
+            .components
+            .extend(crate::conventions::components(dir, display)?);
+        let middleware = dir.join("middleware.rs");
+        if middleware.is_file() {
+            if display != "app" {
+                return Err(RouterError::new(format!(
+                    "{display}/middleware.rs: middleware belongs at app/middleware.rs and runs before every request"
+                )));
+            }
+            let (methods, _) =
+                handler_methods_named(&middleware, "app/middleware.rs", &["middleware"])?;
+            if methods.is_empty() {
+                return Err(RouterError::new(
+                    "app/middleware.rs must define pub async fn middleware(request: Request, next: Next) -> Response",
+                ));
+            }
+            self.app.middleware = Some(self.add_module(middleware, "app/middleware.rs".to_owned()));
+        }
 
         let layout = dir.join("layout.rs");
         if layout.is_file() {
@@ -197,6 +296,7 @@ impl Scanner {
             let source = require_attribute(&layout, &shown, "layout")?;
             let module = self.add_module(layout, shown);
             self.add_actions(module, source.as_ref());
+            self.add_metadata(module, source.as_ref())?;
             layouts.push(module);
         }
 
@@ -215,6 +315,7 @@ impl Scanner {
             let variant = variant_name(segments);
             let module = self.add_module(page, shown);
             self.add_actions(module, source.as_ref());
+            self.add_metadata(module, source.as_ref())?;
             self.app.pages.push(PageRoute {
                 segments: segments.to_vec(),
                 layouts: layouts.clone(),
@@ -395,6 +496,14 @@ fn has_attribute(attrs: &[syn::Attribute], kind: &str) -> bool {
 
 /// The HTTP methods a `route.rs` defines, and the parsed file.
 fn handler_methods(path: &Path, display: &str) -> Result<(Vec<String>, syn::File), RouterError> {
+    handler_methods_named(path, display, &METHODS)
+}
+
+fn handler_methods_named(
+    path: &Path,
+    display: &str,
+    names: &[&str],
+) -> Result<(Vec<String>, syn::File), RouterError> {
     let source = std::fs::read_to_string(path)
         .map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
     let file = syn::parse_file(&source)
@@ -405,7 +514,7 @@ fn handler_methods(path: &Path, display: &str) -> Result<(Vec<String>, syn::File
             continue;
         };
         let name = function.sig.ident.to_string();
-        if !METHODS.contains(&name.as_str()) || has_attribute(&function.attrs, "action") {
+        if !names.contains(&name.as_str()) || has_attribute(&function.attrs, "action") {
             continue;
         }
         if matches!(function.vis, syn::Visibility::Inherited) {
@@ -415,11 +524,11 @@ fn handler_methods(path: &Path, display: &str) -> Result<(Vec<String>, syn::File
         }
         methods.push(name);
     }
-    methods.sort_by_key(|m| METHODS.iter().position(|known| known == m));
+    methods.sort_by_key(|m| names.iter().position(|known| known == m));
     if methods.is_empty() {
         return Err(RouterError::new(format!(
-            "{display} defines no handler. Add `pub async fn get(...)` or another of: {}",
-            METHODS.join(", ")
+            "{display} defines no handler. Add a public function named one of: {}",
+            names.join(", ")
         )));
     }
     Ok((methods, file))

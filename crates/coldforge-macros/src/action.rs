@@ -127,12 +127,12 @@ fn handler(sig: &syn::Signature, types: &[&syn::Type]) -> TokenStream {
         .map(|i| format_ident!("__cf_arg{i}"))
         .collect();
     let call = if sig.asyncness.is_some() {
-        quote! { Self::call(#(#args),*).await }
+        quote_spanned! {output_span=> Self::call(#(#args),*).await }
     } else {
-        quote! { Self::call(#(#args),*) }
+        quote_spanned! {output_span=> Self::call(#(#args),*) }
     };
     let respond = quote_spanned! {output_span=>
-        #axum::response::IntoResponse::into_response(#call)
+        ::coldforge::__private::axum::response::IntoResponse::into_response(#call)
     };
 
     let arguments: Vec<_> = types.iter().zip(&args).collect();

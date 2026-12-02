@@ -8,6 +8,7 @@ use proc_macro::TokenStream;
 
 mod action;
 mod component;
+mod props;
 mod segment;
 mod view;
 

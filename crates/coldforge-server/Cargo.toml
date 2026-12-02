@@ -14,11 +14,14 @@ axum.workspace = true
 coldforge-view.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+mime_guess = "=2.0.5"
+percent-encoding = "=2.3.2"
 serde_urlencoded.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 tokio.workspace = true
 tower.workspace = true
+tower-http = { version = "=0.6.6", features = ["compression-gzip", "trace"] }
 tracing.workspace = true
 
 [lints]

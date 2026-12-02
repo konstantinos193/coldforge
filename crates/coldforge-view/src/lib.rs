@@ -18,6 +18,14 @@ use std::fmt::{self, Write as _};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod attributes;
+mod metadata;
+pub use attributes::{Attributes, SpreadAttributes};
+pub use metadata::{Head, HeadProps, Metadata};
+
+#[doc(hidden)]
+pub struct MissingProp;
+
 /// Rendered HTML, possibly with a slot for children.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct View {
@@ -29,6 +37,7 @@ enum Segment {
     Html(String),
     Slot,
     FormFields,
+    Head,
 }
 
 impl View {
@@ -79,6 +88,27 @@ impl View {
                     }
                 }
                 Segment::FormFields => out.form_fields(),
+                Segment::Head => out.head(),
+            }
+        }
+        out.finish()
+    }
+
+    #[doc = "Fill the first Head placeholder with metadata; additional placeholders render nothing."]
+    #[must_use]
+    pub fn fill_head(self, metadata: Metadata) -> Self {
+        let mut head = Some(metadata.into_view());
+        let mut out = HtmlWriter::new();
+        for segment in self.segments {
+            match segment {
+                Segment::Html(html) => out.raw(&html),
+                Segment::Slot => out.slot(),
+                Segment::FormFields => out.form_fields(),
+                Segment::Head => {
+                    if let Some(head) = head.take() {
+                        out.view(head);
+                    }
+                }
             }
         }
         out.finish()
@@ -96,7 +126,7 @@ impl View {
     pub fn into_html_with_form_fields(self, fields: &str) -> String {
         match <[Segment; 1]>::try_from(self.segments) {
             Ok([Segment::Html(html)]) => html,
-            Ok([Segment::Slot]) => String::new(),
+            Ok([Segment::Slot | Segment::Head]) => String::new(),
             Ok([Segment::FormFields]) => fields.to_owned(),
             Err(segments) => {
                 let mut html = String::new();
@@ -104,7 +134,7 @@ impl View {
                     match segment {
                         Segment::Html(part) => html.push_str(&part),
                         Segment::FormFields => html.push_str(fields),
-                        Segment::Slot => {}
+                        Segment::Slot | Segment::Head => {}
                     }
                 }
                 html
@@ -121,6 +151,7 @@ impl fmt::Debug for View {
                 Segment::Html(html) => list.entry(html),
                 Segment::Slot => list.entry(&format_args!("<slot>")),
                 Segment::FormFields => list.entry(&format_args!("<form fields>")),
+                Segment::Head => list.entry(&format_args!("<head>")),
             };
         }
         list.finish()
@@ -200,6 +231,12 @@ impl HtmlWriter {
         self.done.push(Segment::FormFields);
     }
 
+    #[doc = "Append a placeholder for merged metadata."]
+    pub fn head(&mut self) {
+        self.flush();
+        self.done.push(Segment::Head);
+    }
+
     /// Append another view, keeping its slots and form fields.
     pub fn view(&mut self, view: View) {
         for segment in view.segments {
@@ -207,6 +244,7 @@ impl HtmlWriter {
                 Segment::Html(html) => self.current.push_str(&html),
                 Segment::Slot => self.slot(),
                 Segment::FormFields => self.form_fields(),
+                Segment::Head => self.head(),
             }
         }
     }

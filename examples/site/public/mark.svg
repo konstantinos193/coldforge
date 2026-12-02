@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 570" fill="none">
+  <defs>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff7a3d"/>
+      <stop offset="0.55" stop-color="#ff7a3d" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ff7a3d" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fade-ice" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7cc4fa" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#7cc4fa" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- hexagon -->
+  <path d="M300 12 L536 148 V420 L300 556 L64 420 V148 Z" stroke="url(#fade)" stroke-width="2.5"/>
+  <!-- inner hexagon -->
+  <path d="M300 52 L501 168 V400 L300 516 L99 400 V168 Z" stroke="url(#fade-ice)" stroke-width="1"/>
+  <!-- flame -->
+  <path d="M300 108c22 58 88 100 88 188 0 58-39 102-88 102s-88-44-88-102c0-42 21-71 40-94 4 31 17 51 36 61-5-56 2-104 12-155z" stroke="url(#fade)" stroke-width="2.5" stroke-linejoin="round"/>
+</svg>

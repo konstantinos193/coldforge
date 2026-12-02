@@ -45,6 +45,7 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let mut names = Vec::new();
     let mut fields = Vec::new();
+    let mut props_fields = Vec::new();
     for input in &sig.inputs {
         let FnArg::Typed(typed) = input else {
             return Err(syn::Error::new(
@@ -59,8 +60,22 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             ));
         };
         let ident = &pat.ident;
+        if ident.to_string().starts_with("__cf") {
+            return Err(syn::Error::new(
+                ident.span(),
+                "prop names starting with __cf are reserved for Coldforge",
+            ));
+        }
         let ty = &typed.ty;
-        let field_attrs = &typed.attrs;
+        let field_attrs = typed
+            .attrs
+            .iter()
+            .filter(|attr| !attr.path().is_ident("prop"));
+        props_fields.push(crate::props::Prop {
+            name: ident.clone(),
+            ty: (**ty).clone(),
+            default: crate::props::default_value(&typed.attrs)?,
+        });
         // Parameters cannot carry doc comments, so every prop gets a generated one.
         let doc = format!("The `{ident}` prop.");
         names.push(quote! { #pat });
@@ -73,6 +88,7 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let (_, ty_generics, where_clause) = generics.split_for_impl();
     let vis = function.vis.clone();
     let props_doc = format!("Props for the [`{name}`] component.");
+    let builder = crate::props::builder(&props, &generics, &vis, &props_fields);
 
     // Same function, now taking the props struct and unpacking it into the original names.
     let block = function.block.clone();
@@ -92,5 +108,7 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #vis struct #props #generics #where_clause {
             #(#fields,)*
         }
+
+        #builder
     })
 }

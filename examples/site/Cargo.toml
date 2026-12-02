@@ -1,0 +1,21 @@
+[package]
+name = "site"
+description = "The Coldforge website, built with Coldforge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+coldforge = { path = "../../crates/coldforge" }
+tokio.workspace = true
+
+[build-dependencies]
+coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

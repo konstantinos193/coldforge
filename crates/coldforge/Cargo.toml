@@ -1,6 +1,6 @@
 [package]
 name = "coldforge"
-description = "Coldforge: Next.js conventions, one Rust binary. Facade crate and prelude."
+description = "Coldforge: file-based routing, one Rust binary. Facade crate and prelude."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,3 +27,6 @@ tokio = { workspace = true, optional = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+trybuild = "=1.0.114"
