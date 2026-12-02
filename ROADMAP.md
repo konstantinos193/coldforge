@@ -140,6 +140,6 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 ### M8: Ship v0.1
 
 - [ ] One binary with every asset embedded, and a generated distroless Dockerfile.
-- [ ] Docs site built with Coldforge itself.
+- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, ten docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
 - [ ] Final name check: GitHub org, domains, trademark.
