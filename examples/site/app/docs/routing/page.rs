@@ -13,9 +13,30 @@ const TOC: &[(&str, &str)] = &[
     ("layouts", "Layouts"),
     ("typed-links", "Typed links and redirects"),
     ("conventions", "File conventions"),
+    ("errors", "Error and not-found pages"),
     ("metadata", "Metadata"),
     ("middleware", "Middleware and public files"),
 ];
+
+const ERROR_TREE: &[TreeRow] = &[
+    (0, "app", true, false),
+    (1, "layout.rs", false, false),
+    (1, "not_found.rs", false, true),
+    (1, "error.rs", false, true),
+    (1, "rooms", true, false),
+    (2, "layout.rs", false, false),
+    (2, "not_found.rs", false, true),
+    (2, "[id]", true, false),
+    (3, "page.rs", false, false),
+];
+
+const ERROR_PAGE: &str = r#"#[page]
+async fn page(error: PageError) -> View {
+    view! {
+        <h1>"Something went wrong"</h1>
+        <p>{error.status().as_u16()} " " {error.message()}</p>
+    }
+}"#;
 
 const HOME_TREE: &[TreeRow] = &[(0, "app", true, false), (1, "page.rs", false, true)];
 
@@ -73,9 +94,11 @@ const LINKS: &str = r#"<a href={Route::RoomsId { id: 1 }}>"Garden room"</a>
 // In an action:
 Ok(Redirect::to(Route::Rooms))"#;
 
-const CONVENTIONS: [(&str, &str); 10] = [
+const CONVENTIONS: [(&str, &str); 12] = [
     ("page.rs", "A page at the folder's URL. Needs a #[page] function."),
     ("layout.rs", "Wraps every page below it. Needs a #[layout] function that takes Children."),
+    ("not_found.rs", "Shown for a 404 from this folder down, and for unknown URLs under it."),
+    ("error.rs", "Shown for any other 4xx or 5xx from this folder down."),
     ("route.rs", "Plain handlers named get, post, put and so on. Cannot sit next to page.rs."),
     ("middleware.rs", "At the root of app/. Runs before every request."),
     ("[id]", "A dynamic segment. Its type comes from the page's Path<T> extractor."),
@@ -167,6 +190,32 @@ fn page() -> View {
                 "different parameter names at one position, a bad folder name or a missing "
                 <code>"#[page]"</code> "."
             </p>
+
+            <h2 id="errors">"Error and not-found pages"</h2>
+            <p>
+                <code>"not_found.rs"</code> " and " <code>"error.rs"</code> " are pages shown in "
+                "place of one that failed, from their folder down. A 404, like "
+                <code>"Error::not_found()"</code> ", shows the nearest not_found.rs; any other "
+                "error shows the nearest error.rs. It renders inside the layouts above it and "
+                "keeps the failure's status. A URL that matches nothing shows the not_found.rs of "
+                "the deepest folder it falls under."
+            </p>
+            <FileTree rows={ERROR_TREE} url="/rooms/999" />
+            <Code file="app/error.rs" code={ERROR_PAGE} />
+            <p>
+                "Here /rooms/999 shows rooms/not_found.rs inside both layouts, while /nope shows "
+                "the root one. A failing layout falls back to a boundary above its own folder, "
+                "since the boundary renders inside that layout. Redirects and form errors pass "
+                "through untouched."
+            </p>
+            <Note>
+                <p>
+                    <strong>"Good to know: "</strong>
+                    "a 5xx never shows its cause. " <code>"error.message()"</code>
+                    " is the message given to " <code>"Error::new"</code> " for a 4xx, and the "
+                    "status's reason otherwise."
+                </p>
+            </Note>
 
             <h2 id="metadata">"Metadata"</h2>
             <p>

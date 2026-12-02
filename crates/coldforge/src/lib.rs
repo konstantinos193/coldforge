@@ -25,7 +25,7 @@ pub use {
     coldforge_macros::{action, component, layout, page, view},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, Error, FormState, IntoSegment,
-        Invalid, Redirect, Result, serve,
+        Invalid, PageError, Redirect, Result, serve,
     },
     coldforge_view::{
         AttributeValue, Attributes, Head, HeadProps, Html, HtmlWriter, Metadata, Render,
@@ -38,8 +38,8 @@ pub use {
 pub mod prelude {
     pub use crate::{
         Action, ActionForm, ActionFormProps, AttributeValue, Attributes, Children, Error,
-        FormState, Head, HeadProps, Html, Invalid, Metadata, Redirect, Render, Result, View,
-        action, component, layout, page, view,
+        FormState, Head, HeadProps, Html, Invalid, Metadata, PageError, Redirect, Render, Result,
+        View, action, component, layout, page, view,
     };
     pub use axum::Form;
     pub use axum::extract::{Path, Query, State};
@@ -75,9 +75,9 @@ pub mod __private {
     pub use axum;
     pub use coldforge_server::path;
     pub use coldforge_server::{
-        Action, AppRoute, FormContext, IntoMetadata, IntoSegment, StaticAsset, extract_metadata,
-        http_layers, respond, respond_with_metadata, run_action, static_response, tower,
-        trace_routes,
+        Action, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment, PageError,
+        StaticAsset, UrlPattern, extract_metadata, fallback_response, finish_page, http_layers,
+        respond, respond_with_metadata, run_action, static_response, tower, trace_routes,
     };
     pub use coldforge_view as view;
     pub use tokio;

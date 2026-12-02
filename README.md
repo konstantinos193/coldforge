@@ -65,6 +65,24 @@ pub fn metadata() -> Metadata {
 
 Metadata functions may be async, take request-parts extractors such as `Path`, `Query` and `State`, and return `Result<Metadata>`. They run concurrently with layouts and the page. Values merge from the outermost layout down to the page: the child replaces the title, canonical URL or tag with the same key, and inherits everything else. Values are escaped, and unsafe canonical schemes are omitted. Use metadata instead of hard-coded title or description tags when child routes need to override them.
 
+### Error and not-found pages
+
+`not_found.rs` and `error.rs` are pages (a `#[page]` function, any extractors, an optional `metadata()`) shown in place of one that failed. Each takes effect from its folder down.
+
+- A page or layout that fails with `404` (for example `Error::not_found()`) shows the nearest `not_found.rs`. Any other `4xx` or `5xx` shows the nearest `error.rs`. A `404` with no `not_found.rs` above it uses `error.rs`.
+- The boundary renders inside the layouts above it, which already rendered, and the response keeps the failure's status and headers. A page's boundary is in its own folder or above; a layout's is strictly above its folder, since the boundary renders inside that layout. When several segments fail, the outermost decides.
+- A `GET` or `HEAD` for a URL that matches no route and no public file shows the `not_found.rs` of the deepest folder matching the start of the URL, with status `404`. Its layouts see the parameters of that folder, as on a page there.
+- Redirects and form errors (`Invalid`) are answers, not failures, and pass through. With no boundary above a failure, the plain response is sent as before. If the boundary itself fails, the original error is sent.
+
+The `PageError` extractor gives the status and the message to show. A `4xx` made with `Error::new` shows its message; a `5xx` shows only its reason ("Internal Server Error"), never its cause.
+
+```rust
+#[page]
+async fn page(error: PageError) -> View {
+    view! { <h1>{error.status().as_u16()}</h1><p>{error.message()}</p> }
+}
+```
+
 ### Request middleware and public files
 
 `app/middleware.rs` runs before matching every external request, including actions, public files and missing routes. It can reject, redirect, rewrite the request URI, or call `next.run(request)` and change the response. Axum request-parts extractors, including `State<AppState>`, work before the final `Request` and `Next` arguments.

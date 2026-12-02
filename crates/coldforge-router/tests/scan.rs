@@ -322,3 +322,56 @@ fn generate_writes_only_when_changed() {
         modified
     );
 }
+
+#[test]
+fn boundaries_apply_from_their_folder_down_and_layouts_fall_back_above_their_own() {
+    let dir = app(&[
+        ("layout.rs", LAYOUT),
+        ("not_found.rs", PAGE),
+        ("error.rs", PAGE),
+        ("rooms/layout.rs", LAYOUT),
+        ("rooms/not_found.rs", PAGE),
+        ("rooms/[id]/page.rs", PAGE),
+        ("about/page.rs", PAGE),
+    ]);
+    let app = scan(dir.path()).unwrap();
+    let boundary = |display: &str| {
+        app.boundaries
+            .iter()
+            .position(|b| app.modules[b.module].display == display)
+    };
+    let root_not_found = boundary("app/not_found.rs");
+    let root_error = boundary("app/error.rs");
+    let rooms_not_found = boundary("app/rooms/not_found.rs");
+    assert!(root_not_found.is_some() && root_error.is_some() && rooms_not_found.is_some());
+    let fallbacks = |not_found, error| coldforge_router::Fallbacks { not_found, error };
+
+    let room = app.pages.iter().find(|p| p.variant == "RoomsId").unwrap();
+    assert_eq!(
+        room.fallbacks,
+        vec![
+            // The root layout: nothing above it.
+            fallbacks(None, None),
+            // The rooms layout: the root's, not rooms/not_found.rs, which renders inside it.
+            fallbacks(root_not_found, root_error),
+            // The page: the closest of each.
+            fallbacks(rooms_not_found, root_error),
+        ]
+    );
+    let about = app.pages.iter().find(|p| p.variant == "About").unwrap();
+    assert_eq!(about.fallbacks[1], fallbacks(root_not_found, root_error));
+
+    let rooms = &app.boundaries[rooms_not_found.unwrap()];
+    assert_eq!(rooms.kind, coldforge_router::BoundaryKind::NotFound);
+    assert_eq!(rooms.layouts.len(), 2);
+    assert_eq!(rooms.segments, vec![Segment::Static("rooms".to_owned())]);
+}
+
+#[test]
+fn boundaries_need_a_page_function() {
+    let message = error(&[("page.rs", PAGE), ("error.rs", "fn nothing() {}\n")]);
+    assert!(
+        message.contains("app/error.rs has no #[page] function"),
+        "{message}"
+    );
+}

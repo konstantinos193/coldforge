@@ -19,6 +19,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
+mod boundary;
 mod csrf;
 pub mod dev;
 mod form;
@@ -34,6 +35,7 @@ pub mod path;
 mod redirect;
 mod submit;
 
+pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use form::{ActionForm, ActionFormProps};
 pub use invalid::{FormState, Invalid};
 pub use redirect::{AppRoute, Redirect};
@@ -151,12 +153,21 @@ impl IntoResponse for Error {
         let reason = self.status.canonical_reason().unwrap_or("Error");
         if self.status.is_server_error() {
             tracing::error!(status = %self.status, error = %self, "request failed");
-            return (self.status, reason).into_response();
+            let mut response = (self.status, reason).into_response();
+            response
+                .extensions_mut()
+                .insert(PageError::new(self.status, None));
+            return response;
         }
-        match self.message {
-            Some(message) => (self.status, message.into_owned()).into_response(),
+        let message = self.message.map(Cow::into_owned);
+        let page_error = PageError::new(self.status, message.clone());
+        let mut response = match message {
+            Some(message) => (self.status, message).into_response(),
             None => (self.status, reason).into_response(),
-        }
+        };
+        // For `error.rs` and `not_found.rs`, which show the message in the app's layouts.
+        response.extensions_mut().insert(page_error);
+        response
     }
 }
 
