@@ -16,6 +16,8 @@ pub struct AppState {
     pub guestbook: Arc<Mutex<Vec<String>>>,
     /// How many times `/guestbook`'s wave button was pressed.
     pub waves: Arc<AtomicU32>,
+    /// Files posted to `/uploads`: caption, file name and size in bytes.
+    pub uploads: Arc<Mutex<Vec<(String, String, usize)>>>,
 }
 
 impl AppState {
@@ -26,6 +28,7 @@ impl AppState {
             barrier: Arc::new(Barrier::new(2)),
             guestbook: Arc::default(),
             waves: Arc::default(),
+            uploads: Arc::default(),
         }
     }
 
@@ -47,6 +50,15 @@ impl AppState {
     #[must_use]
     pub fn waves(&self) -> u32 {
         self.waves.load(Ordering::Relaxed)
+    }
+
+    /// The uploads so far.
+    #[must_use]
+    pub fn uploads(&self) -> Vec<(String, String, usize)> {
+        self.uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Change the guestbook.

@@ -103,6 +103,32 @@ The generated router installs gzip negotiation, server-generated `x-request-id` 
 
 `Form<T>` in the prelude is Coldforge's, not Axum's. When the body does not fit `T` (a missing field, `two` where `T` wants a number, a field a `deny_unknown_fields` type refuses), it answers `Invalid` instead of a plain `422`, so the form's page renders again with "Fill in this field." or "Enter a valid value." next to the field and the old input kept. Only the first problem is reported, in generic words; for your own messages and every problem at once, take the fields as `String` and validate them in the action.
 
+### File uploads
+
+Give the form `files={true}` and read it in the action with `Multipart`:
+
+```rust
+<ActionForm action={upload} files={true}>
+    <input name="caption" />
+    <input type="file" name="photo" />
+    <button>"Upload"</button>
+</ActionForm>
+
+#[action]
+async fn upload(mut form: Multipart) -> Result<Redirect> {
+    while let Some(field) = form.next_field().await? {
+        let name = field.name().unwrap_or_default().to_owned();
+        if name == "photo" {
+            let bytes = field.bytes().await?;
+            // ... store it
+        }
+    }
+    Ok(Redirect::back())
+}
+```
+
+The CSRF token travels in the multipart body like any form's, and `Multipart` skips Coldforge's own `_cf_` fields. An upload is at most 10 MiB (`coldforge::multipart::UPLOAD_LIMIT`), held in memory; a larger one is refused with `413`. Text fields are kept as old input when the action answers `Invalid`.
+
 ### Sessions
 
 Take `Session` as an argument in a page, layout, action, `route.rs` handler or `middleware.rs`. It keeps typed values and one-time flash messages across requests:
