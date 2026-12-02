@@ -14,3 +14,4 @@ workspace = true
 [[bin]]
 name = "coldforge"
 path = "src/main.rs"
+doc = false
