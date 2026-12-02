@@ -22,22 +22,25 @@ pub use coldforge_router::{RouterError, build, generate};
 #[cfg(feature = "runtime")]
 pub use {
     axum,
-    coldforge_macros::{component, layout, page, view},
-    coldforge_server::{Children, Error, IntoSegment, Result, serve},
+    coldforge_macros::{action, component, layout, page, view},
+    coldforge_server::{Action, Children, Error, IntoSegment, Result, serve},
     coldforge_view::{AttributeValue, Html, HtmlWriter, Render, View},
 };
 
-/// Everything a page, layout or component usually needs.
+/// Everything a page, layout, action or component usually needs.
 #[cfg(feature = "runtime")]
 pub mod prelude {
     pub use crate::{
-        AttributeValue, Children, Error, Html, Render, Result, View, component, layout, page, view,
+        Action, AttributeValue, Children, Error, Html, Render, Result, View, action, component,
+        layout, page, view,
     };
+    pub use axum::Form;
     pub use axum::extract::{Path, Query, State};
     pub use axum::http::StatusCode;
 }
 
-/// Pull the routes generated from `app/` into this module: a `Route` enum and `router()`.
+/// Pull the routes generated from `app/` into this module: a `Route` enum, `router()`, and an
+/// `actions` module re-exporting every `#[action]` when there are any.
 ///
 /// Call it once, in `main.rs` or `lib.rs`, in a crate whose `build.rs` calls
 /// `coldforge::build()`. Pass the app state type if pages extract `State`:
@@ -64,7 +67,7 @@ macro_rules! app {
 pub mod __private {
     pub use axum;
     pub use coldforge_server::path;
-    pub use coldforge_server::{IntoSegment, respond};
+    pub use coldforge_server::{Action, IntoSegment, respond};
     pub use coldforge_view as view;
     pub use tokio;
 }
