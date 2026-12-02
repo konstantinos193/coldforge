@@ -1,0 +1,343 @@
+//! What happens around a form post: the hidden fields a page puts in its forms, and the checks
+//! and follow-up an action gets when the form comes back.
+//!
+//! A page renders its forms through [`FormContext`]: each `<ActionForm>` gets the CSRF token and
+//! the page's own URL as hidden fields. When the form is posted, [`run_action`]
+//!
+//! 1. refuses it if the browser says it came from another site, or the token does not match,
+//! 2. strips the `_cf_` fields, so the action's `Form<T>` sees only its own,
+//! 3. runs the action,
+//! 4. on [`Invalid`], renders the page the form came from again with the errors and old input,
+//! 5. on [`Redirect::back`](crate::Redirect::back), sends the browser back to that page.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::Request;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use coldforge_view::escape;
+use tower::ServiceExt;
+
+use crate::invalid::{Invalid, Submission};
+use crate::{Action, Error, csrf};
+
+/// The form field that says which page a form was on.
+const PAGE_FIELD: &str = "_cf_page";
+/// Fields starting with this belong to Coldforge, not to the action.
+const RESERVED_PREFIX: &str = "_cf_";
+/// The largest form an action reads, like Axum's default body limit.
+const FORM_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Marks a [`Redirect::back`](crate::Redirect::back) response, whose `Location` the action runner
+/// replaces with the page the form came from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Back;
+
+/// The request data a page needs to fill in its forms: the CSRF token and the page's own URL.
+#[derive(Debug)]
+pub struct FormContext {
+    token: Option<String>,
+    minted: bool,
+    page: String,
+    secure: bool,
+}
+
+impl FormContext {
+    /// Read the context from a page request. Reuses the browser's token, or makes a new one that
+    /// [`respond`](crate::respond) sets as a cookie if the page renders a form.
+    #[must_use]
+    pub fn from_parts(parts: &Parts) -> Self {
+        let existing = csrf::cookie_token(&parts.headers).map(str::to_owned);
+        let minted = existing.is_none();
+        Self {
+            token: existing.or_else(csrf::mint),
+            minted,
+            page: parts
+                .uri
+                .path_and_query()
+                .map_or_else(|| "/".to_owned(), ToString::to_string),
+            secure: is_https(parts),
+        }
+    }
+
+    /// The hidden inputs every form on the page gets.
+    pub(crate) fn hidden_fields(&self) -> String {
+        let mut fields = String::new();
+        if let Some(token) = &self.token {
+            fields.push_str(&format!(
+                r#"<input type="hidden" name="{}" value="{token}">"#,
+                csrf::FIELD
+            ));
+        }
+        fields.push_str(&format!(
+            r#"<input type="hidden" name="{PAGE_FIELD}" value="{}">"#,
+            escape(&self.page)
+        ));
+        fields
+    }
+
+    /// The `Set-Cookie` header for a token made for this request, if one was.
+    pub(crate) fn set_cookie(&self) -> Option<HeaderValue> {
+        let token = self.token.as_deref().filter(|_| self.minted)?;
+        csrf::set_cookie(token, self.secure)
+    }
+}
+
+/// Whether the request reached us over HTTPS, directly or through a proxy that says so.
+fn is_https(parts: &Parts) -> bool {
+    let forwarded_proto = parts
+        .headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+    let forwarded = parts
+        .headers
+        .get(header::FORWARDED)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .is_some_and(|first| {
+            first.split(';').any(|pair| {
+                pair.trim()
+                    .split_once('=')
+                    .is_some_and(|(k, v)| k.eq_ignore_ascii_case("proto") && v == "https")
+            })
+        });
+    parts.uri.scheme_str() == Some("https") || forwarded_proto || forwarded
+}
+
+/// A path on this site that a form may name as its page: absolute, not `//host` or `/\host`, and
+/// fit for a header. Anything else is ignored, so `_cf_page` cannot make an open redirect.
+fn local_page(value: &str) -> Option<String> {
+    let is_local = value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.contains('\\')
+        && HeaderValue::from_str(value).is_ok()
+        && value
+            .parse::<Uri>()
+            .is_ok_and(|uri| uri.scheme().is_none() && uri.authority().is_none());
+    is_local.then(|| value.to_owned())
+}
+
+fn is_urlencoded(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| {
+            mime.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
+}
+
+fn refused() -> Response {
+    Error::new(
+        StatusCode::FORBIDDEN,
+        "This form has expired or did not come from this site. Go back, reload the page and send \
+         it again.",
+    )
+    .into_response()
+}
+
+/// Run action `A` for one `POST`, with CSRF checks before and form handling after.
+///
+/// `handle` runs the action's extractors and body. `pages` builds the router of the app's pages,
+/// used to render the form's page again when the action answers [`Invalid`].
+pub async fn run_action<A, S, F>(
+    request: Request,
+    state: &S,
+    handle: impl FnOnce(Request) -> F,
+    pages: fn() -> Router<S>,
+) -> Response
+where
+    A: Action,
+    S: Clone + Send + Sync + 'static,
+    F: Future<Output = Response>,
+{
+    let (mut parts, body) = request.into_parts();
+    if csrf::is_cross_site(&parts.headers) {
+        tracing::debug!(action = A::NAME, "refused a cross-site post");
+        return refused();
+    }
+
+    let mut submitted = parts
+        .headers
+        .get(csrf::HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut page = None;
+    let mut old = Vec::new();
+    let body = if is_urlencoded(&parts.headers) {
+        let Ok(bytes) = to_bytes(body, FORM_LIMIT).await else {
+            return Error::new(StatusCode::PAYLOAD_TOO_LARGE, "The form is too large.")
+                .into_response();
+        };
+        let Ok(pairs) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&bytes) else {
+            return Error::new(StatusCode::BAD_REQUEST, "The form could not be read.")
+                .into_response();
+        };
+        for (name, value) in pairs {
+            match name.as_str() {
+                csrf::FIELD => submitted = Some(value),
+                PAGE_FIELD => page = local_page(&value),
+                reserved if reserved.starts_with(RESERVED_PREFIX) => {}
+                _ => old.push((name, value)),
+            }
+        }
+        let Ok(encoded) = serde_urlencoded::to_string(&old) else {
+            return Error::internal("cannot encode the form again").into_response();
+        };
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, encoded.len().into());
+        Body::from(encoded)
+    } else {
+        body
+    };
+
+    if !csrf::verify(&parts.headers, submitted.as_deref()) {
+        tracing::debug!(
+            action = A::NAME,
+            "refused a post without a valid CSRF token"
+        );
+        return refused();
+    }
+
+    let headers = parts.headers.clone();
+    let mut response = handle(Request::from_parts(parts, body)).await;
+
+    if let Some(invalid) = response.extensions_mut().remove::<Invalid>() {
+        let Some(page) = page else {
+            return response;
+        };
+        let submission = Submission {
+            action: A::NAME,
+            old,
+            invalid,
+        };
+        return match render_again(&page, headers, submission, state, pages).await {
+            Some(rendered) => rendered,
+            None => response,
+        };
+    }
+
+    if response.extensions_mut().remove::<Back>().is_some() {
+        if let Some(location) = page.and_then(|page| HeaderValue::try_from(page).ok()) {
+            response.headers_mut().insert(header::LOCATION, location);
+        }
+    }
+    response
+}
+
+/// Render `page` again for a failed post, as the browser would get it, with `422` instead of
+/// `200`. `None` if `page` is not a page that renders (a `route.rs` handler, or gone).
+async fn render_again<S>(
+    page: &str,
+    headers: HeaderMap,
+    submission: Submission,
+    state: &S,
+    pages: fn() -> Router<S>,
+) -> Option<Response>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let mut request = Request::new(Body::empty());
+    *request.method_mut() = Method::GET;
+    *request.uri_mut() = page.parse().ok()?;
+    *request.headers_mut() = headers;
+    for body_header in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::TRANSFER_ENCODING,
+    ] {
+        request.headers_mut().remove(body_header);
+    }
+    request.extensions_mut().insert(Arc::new(submission));
+
+    let Ok(mut response) = pages().with_state(state.clone()).oneshot(request).await;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    Some(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(request: axum::http::request::Builder) -> Parts {
+        request.body(()).unwrap().into_parts().0
+    }
+
+    #[test]
+    fn only_local_pages_are_kept() {
+        assert_eq!(local_page("/rooms/1?x=2"), Some("/rooms/1?x=2".to_owned()));
+        assert_eq!(local_page("/"), Some("/".to_owned()));
+        for bad in [
+            "",
+            "rooms",
+            "//evil.example/",
+            "/\\evil.example/",
+            "https://evil.example/",
+            "/a\r\nSet-Cookie: x=y",
+        ] {
+            assert_eq!(local_page(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn form_context_reuses_the_cookie_or_mints_one() {
+        let fresh = FormContext::from_parts(&parts(axum::http::Request::get("/rooms?a=1&b=2")));
+        assert!(fresh.minted);
+        let token = fresh.token.clone().unwrap();
+        assert!(csrf::is_signed(&token));
+        assert_eq!(
+            fresh.hidden_fields(),
+            format!(
+                r#"<input type="hidden" name="_cf_csrf" value="{token}"><input type="hidden" name="_cf_page" value="/rooms?a=1&amp;b=2">"#
+            )
+        );
+        assert!(fresh.set_cookie().is_some());
+
+        let again = FormContext::from_parts(&parts(
+            axum::http::Request::get("/").header(header::COOKIE, format!("cf_csrf={token}")),
+        ));
+        assert!(!again.minted);
+        assert_eq!(again.token.as_deref(), Some(token.as_str()));
+        assert!(again.set_cookie().is_none());
+    }
+
+    #[test]
+    fn https_is_read_from_the_request_or_the_proxy() {
+        let plain = parts(axum::http::Request::get("/"));
+        assert!(!is_https(&plain));
+        let proxied = parts(axum::http::Request::get("/").header("x-forwarded-proto", "https"));
+        assert!(is_https(&proxied));
+        let forwarded =
+            parts(axum::http::Request::get("/").header("forwarded", "for=1.2.3.4;proto=https"));
+        assert!(is_https(&forwarded));
+        let direct = parts(axum::http::Request::get("https://example.com/"));
+        assert!(is_https(&direct));
+    }
+
+    #[test]
+    fn urlencoded_content_type_allows_parameters_and_case() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_urlencoded(&headers));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("Application/X-WWW-Form-Urlencoded; charset=UTF-8"),
+        );
+        assert!(is_urlencoded(&headers));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("multipart/form-data"),
+        );
+        assert!(!is_urlencoded(&headers));
+    }
+}

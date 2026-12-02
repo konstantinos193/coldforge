@@ -3,6 +3,9 @@
 //! The router that `coldforge-router` generates calls into this crate: every layout and the page
 //! of a route run concurrently as segments ([`IntoSegment`]), then [`respond`] composes them from
 //! the inside out and sends the HTML.
+//!
+//! Actions run through [`run_action`], which checks the CSRF token, and renders the form's page
+//! again when the action answers [`Invalid`].
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -11,15 +14,22 @@ use std::net::SocketAddr;
 
 use axum::Router;
 use axum::extract::FromRequestParts;
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
+mod csrf;
+mod form;
+mod invalid;
 pub mod path;
 mod redirect;
+mod submit;
 
+pub use form::{ActionForm, ActionFormProps};
+pub use invalid::{FormState, Invalid};
 pub use redirect::{AppRoute, Redirect};
+pub use submit::{FormContext, run_action};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -28,10 +38,13 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// Any `std::error::Error` converts into it with `?` and becomes a 500. The cause is logged and
 /// never sent to the browser. Use [`Error::not_found`] or [`Error::new`] for other statuses.
+///
+/// An [`Invalid`] converts too, so `invalid.check()?` in an action shows the form's errors.
 pub struct Error {
     status: StatusCode,
     message: Option<Cow<'static, str>>,
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    invalid: Option<Box<Invalid>>,
 }
 
 impl Error {
@@ -42,6 +55,7 @@ impl Error {
             status,
             message: Some(message.into()),
             source: None,
+            invalid: None,
         }
     }
 
@@ -52,6 +66,7 @@ impl Error {
             status: StatusCode::NOT_FOUND,
             message: None,
             source: None,
+            invalid: None,
         }
     }
 
@@ -62,6 +77,7 @@ impl Error {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: Some(message.into()),
             source: None,
+            invalid: None,
         }
     }
 
@@ -81,6 +97,18 @@ where
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: None,
             source: Some(Box::new(error)),
+            invalid: None,
+        }
+    }
+}
+
+impl From<Invalid> for Error {
+    fn from(invalid: Invalid) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: None,
+            source: None,
+            invalid: Some(Box::new(invalid)),
         }
     }
 }
@@ -91,22 +119,27 @@ impl fmt::Debug for Error {
             .field("status", &self.status)
             .field("message", &self.message)
             .field("source", &self.source)
+            .field("invalid", &self.invalid)
             .finish()
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (&self.message, &self.source) {
-            (Some(message), _) => write!(f, "{}: {message}", self.status),
-            (None, Some(source)) => write!(f, "{}: {source}", self.status),
-            (None, None) => write!(f, "{}", self.status),
+        match (&self.message, &self.source, &self.invalid) {
+            (Some(message), _, _) => write!(f, "{}: {message}", self.status),
+            (None, Some(source), _) => write!(f, "{}: {source}", self.status),
+            (None, None, Some(invalid)) => write!(f, "{}: {invalid}", self.status),
+            (None, None, None) => write!(f, "{}", self.status),
         }
     }
 }
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        if let Some(invalid) = self.invalid {
+            return invalid.into_response();
+        }
         let reason = self.status.canonical_reason().unwrap_or("Error");
         if self.status.is_server_error() {
             tracing::error!(status = %self.status, error = %self, "request failed");
@@ -177,13 +210,27 @@ pub trait Action: Copy + Send + Sync + 'static {
 }
 
 /// Compose `layouts` (outermost first) around `page` and answer with the HTML.
+///
+/// When the page renders a form, its hidden fields are filled in from `form`, the CSRF cookie is
+/// set if the browser had none, and the response is marked `Cache-Control: private` so a shared
+/// cache never hands one visitor's token to another.
 #[must_use]
-pub fn respond(layouts: Vec<View>, page: View) -> Response {
+pub fn respond(layouts: Vec<View>, page: View, form: &FormContext) -> Response {
     let view = layouts
         .into_iter()
         .rev()
         .fold(page, |child, layout| layout.fill_slot(child));
-    Html(view.into_html()).into_response()
+    if !view.has_form_fields() {
+        return Html(view.into_html()).into_response();
+    }
+    let html = view.into_html_with_form_fields(&form.hidden_fields());
+    let mut response = Html(html).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
+    if let Some(cookie) = form.set_cookie() {
+        headers.append(header::SET_COOKIE, cookie);
+    }
+    response
 }
 
 /// Serve `router` until Ctrl+C or SIGTERM, then finish in-flight requests and return.
@@ -206,6 +253,12 @@ pub async fn serve(router: Router) -> std::io::Result<()> {
     let address = listener.local_addr()?;
     tracing::info!(%address, "coldforge listening");
     println!("coldforge listening on http://{address}");
+    if std::env::var_os("COLDFORGE_SECRET").is_none() {
+        println!(
+            "note: COLDFORGE_SECRET is not set, so forms stop working when the server restarts. \
+             Set it to 32 or more random characters in production."
+        );
+    }
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await
@@ -253,9 +306,18 @@ mod tests {
         out.finish()
     }
 
+    fn context() -> FormContext {
+        let (parts, ()) = axum::http::Request::get("/").body(()).unwrap().into_parts();
+        FormContext::from_parts(&parts)
+    }
+
     #[test]
     fn respond_nests_layouts_outermost_first() {
-        let response = respond(vec![layout("html"), layout("main")], View::text("page"));
+        let response = respond(
+            vec![layout("html"), layout("main")],
+            View::text("page"),
+            &context(),
+        );
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response
@@ -264,6 +326,34 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("text/html; charset=utf-8")
         );
+        // No form, so no cookie and nothing that stops caching.
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+        assert!(response.headers().get(header::CACHE_CONTROL).is_none());
+    }
+
+    #[test]
+    fn a_page_with_a_form_gets_a_token_and_a_cookie() {
+        let mut form = HtmlWriter::new();
+        form.raw("<form>");
+        form.form_fields();
+        form.raw("</form>");
+        let response = respond(vec![layout("body")], form.finish(), &context());
+        let cookie = response.headers().get(header::SET_COOKIE).unwrap();
+        assert!(cookie.to_str().unwrap().starts_with("cf_csrf="));
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private"
+        );
+    }
+
+    #[test]
+    fn invalid_errors_answer_422_with_the_errors() {
+        let error = Error::from(Invalid::field("name", "Missing"));
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.to_string(), "422 Unprocessable Entity: name: Missing");
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response.extensions().get::<Invalid>().is_some());
     }
 
     #[test]

@@ -17,6 +17,7 @@ coldforge = { path = "../../crates/coldforge", default-features = false, feature
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "time"] }
+serde_urlencoded.workspace = true
 tower = { version = "0.5", features = ["util"] }
 
 [lints]
