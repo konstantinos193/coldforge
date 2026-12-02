@@ -9,5 +9,21 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+default = ["runtime"]
+# Everything an app needs at run time: macros, views, the server.
+runtime = ["dep:axum", "dep:coldforge-macros", "dep:coldforge-server", "dep:coldforge-view", "dep:tokio"]
+# `coldforge::build()` for build.rs. Use it as
+# `[build-dependencies] coldforge = { version = "...", default-features = false, features = ["build"] }`.
+build = ["dep:coldforge-router"]
+
+[dependencies]
+axum = { workspace = true, optional = true }
+coldforge-macros = { workspace = true, optional = true }
+coldforge-router = { workspace = true, optional = true }
+coldforge-server = { workspace = true, optional = true }
+coldforge-view = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
 [lints]
 workspace = true

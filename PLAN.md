@@ -240,12 +240,12 @@ Target: markup edit visible in under 300 ms, logic edit in under 3 s on the `roo
 
 ## 8. Decisions to make in M0
 
-- [ ] Reactive core: reuse `reactive_graph` (Leptos) or write our own?
-- [ ] `view!` syntax: JSX-like (`<div>`) or Rust-like (`div { }` as Dioxus does)? JSX-like is closer to the Next.js audience.
-- [ ] Bundler for the npm bridge: esbuild (stable) or Rolldown (Rust, could be linked in later)?
-- [ ] React or Preact as the default target for JS islands?
-- [ ] Minimum supported Rust version.
-- [ ] License: MIT/Apache-2.0 dual, like most of the Rust ecosystem?
+- [ ] Reactive core: reuse `reactive_graph` (Leptos) or write our own? Deferred to M3, where it is first needed.
+- [x] `view!` syntax: JSX-like (`<div>`), parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust. Decided 02/12/2026.
+- [ ] Bundler for the npm bridge: esbuild (stable) or Rolldown (Rust, could be linked in later)? Deferred to M6.
+- [ ] React or Preact as the default target for JS islands? Deferred to M6.
+- [x] Minimum supported Rust version: 1.85 (first with edition 2024). No let-chains until it is raised to 1.88.
+- [x] License: MIT OR Apache-2.0 dual.
 - [ ] Final name check: GitHub org, coldforge.dev / coldforge.rs domains, trademark search. (crates.io and npm were free on 02/12/2026.)
 
 ## 9. Prior art to study

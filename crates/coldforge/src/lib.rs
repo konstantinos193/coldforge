@@ -1,3 +1,70 @@
-//! Coldforge: Next.js conventions, one Rust binary. Facade crate and prelude.
+//! Coldforge: Next.js conventions, one Rust binary.
 //!
-//! Placeholder until its milestone lands. See PLAN.md.
+//! Pages live in an `app/` folder and the folder is the router. A build script scans it and
+//! generates a typed `Route` enum plus an Axum router, which [`app!`] pulls into your crate.
+//!
+//! ```text
+//! my-app/
+//!   build.rs              fn main() { coldforge::build() }
+//!   src/main.rs           coldforge::app!(); then serve router()
+//!   app/
+//!     layout.rs           #[layout] wraps every page
+//!     page.rs             #[page] for /
+//!     rooms/[id]/page.rs  #[page] for /rooms/:id, Route::RoomsId { id }
+//! ```
+//!
+//! Features: `runtime` (default) is everything an app uses at run time. `build` adds
+//! `coldforge::build()` for `build.rs`; depend on it there with `default-features = false`.
+
+#[cfg(feature = "build")]
+pub use coldforge_router::{RouterError, build, generate};
+
+#[cfg(feature = "runtime")]
+pub use {
+    axum,
+    coldforge_macros::{component, layout, page, view},
+    coldforge_server::{Children, Error, IntoSegment, Result, serve},
+    coldforge_view::{AttributeValue, Html, HtmlWriter, Render, View},
+};
+
+/// Everything a page, layout or component usually needs.
+#[cfg(feature = "runtime")]
+pub mod prelude {
+    pub use crate::{
+        AttributeValue, Children, Error, Html, Render, Result, View, component, layout, page, view,
+    };
+    pub use axum::extract::{Path, Query, State};
+    pub use axum::http::StatusCode;
+}
+
+/// Pull the routes generated from `app/` into this module: a `Route` enum and `router()`.
+///
+/// Call it once, in `main.rs` or `lib.rs`, in a crate whose `build.rs` calls
+/// `coldforge::build()`. Pass the app state type if pages extract `State`:
+///
+/// ```ignore
+/// coldforge::app!();                     // router() -> axum::Router<()>
+/// coldforge::app!(state = crate::AppState);   // router() -> axum::Router<AppState>
+/// ```
+#[cfg(feature = "runtime")]
+#[macro_export]
+macro_rules! app {
+    () => {
+        $crate::app!(state = ());
+    };
+    (state = $state:ty) => {
+        #[doc(hidden)]
+        pub type __CfAppState = $state;
+        include!(concat!(env!("OUT_DIR"), "/coldforge_routes.rs"));
+    };
+}
+
+#[doc(hidden)]
+#[cfg(feature = "runtime")]
+pub mod __private {
+    pub use axum;
+    pub use coldforge_server::path;
+    pub use coldforge_server::{IntoSegment, respond};
+    pub use coldforge_view as view;
+    pub use tokio;
+}

@@ -1,0 +1,110 @@
+# Roadmap
+
+Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
+
+Last updated: 02/12/2026
+
+| # | Milestone | Status |
+|---|---|---|
+| M0 | Decisions and skeleton | Done |
+| M1 | Routing and SSR | Done, in review |
+| M2 | Actions | Next |
+| M3 | Islands | Planned |
+| M4 | Dev loop | Planned |
+| M5 | Streaming and errors | Planned |
+| M6 | npm bridge | Planned |
+| M7 | Caching and static | Planned |
+| M8 | Ship v0.1 | Planned |
+
+## Done
+
+### M0: Decisions and skeleton
+
+- Cargo workspace with the nine crates from the plan, edition 2024.
+- CI on Linux, Windows and macOS: format, Clippy with warnings as errors, tests, docs, MSRV.
+- Project rules: CONTRIBUTING, GOVERNANCE, SECURITY, Code of Conduct, issue and pull request templates, CODEOWNERS, Dependabot.
+- License: MIT OR Apache-2.0.
+- MSRV: Rust 1.85, the first with edition 2024.
+- `view!` syntax: JSX-like, parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust.
+
+### M1: Routing and SSR
+
+Done when: `examples/hello` serves nested layouts and dynamic pages from `app/`, and the typed `Route` enum works.
+
+- **Router codegen** (`coldforge-router`). `build.rs` calls `coldforge::build()`, which scans `app/` and generates the `Route` enum and the Axum router.
+  - Folders: `rooms`, `[id]`, `[...slug]`, `[[...slug]]`, `(group)`, `_private`.
+  - Files: `page.rs`, `layout.rs`, and `route.rs` for plain handlers (`get`, `post` and the other methods).
+  - `Route` fields are typed from the page's `Path<T>` extractor: `Path<u32>` gives `Route::RoomsId { id: u32 }`.
+  - Build errors name the files involved: two pages on one URL, different parameter names at one position, a bad folder name, `page.rs` next to `route.rs`, a missing `#[page]`.
+  - The generated file is rewritten only when it changes, so an unchanged `app/` does not recompile.
+- **Macros** (`coldforge-macros`). `view!`, `#[page]`, `#[layout]` and `#[component]`. Static markup is escaped and merged at compile time. Type errors point at the user's expression.
+- **Rendering** (`coldforge-view`). `View` with slots. Everything is escaped unless it goes through `Html::trusted`. `true` and `false` attributes add or drop the attribute.
+- **Request pipeline** (`coldforge-server`). Every layout and the page of a route run **concurrently**, then compose from the inside out. `Error` and `Result`: any error becomes a 500 without leaking its cause. `serve()` reads `HOST` and `PORT` and shuts down gracefully.
+- **Example**: `examples/hello` (`cargo run -p hello`, then <http://127.0.0.1:3000>).
+- **Tests**: 52, including a barrier test that hangs if layouts and pages ever run one after the other.
+
+## Left over from M1
+
+Small items that did not block the milestone. Each is a good first pull request.
+
+- [ ] Compile-fail tests (`trybuild`) for macro error messages and spans.
+- [ ] `metadata()` and head management: titles, meta, Open Graph, merged from layouts down to the page (plan 5.3).
+- [ ] Static files from `public/`, compression, ETags, request IDs and `tracing` spans per route (plan 5.4).
+- [ ] `middleware.rs`, which runs before every request (plan 5.4, step 1).
+- [ ] Optional component props with defaults, and spread attributes in `view!`.
+- [ ] Import `_components/` folders without declaring the modules by hand.
+- [ ] `coldforge routes`: print the route table, using `coldforge_router::scan`.
+- [ ] An empty catch-all (`Route::DocsSlug { slug: vec![] }`) builds a URL that does not match. Make the type non-empty, or document it.
+
+## Next: M2, Actions
+
+Done when: a form posts, validates, shows field errors, redirects, works with JS off, and CSRF is enforced.
+
+- [ ] `#[action]`: a POST endpoint at `/_cf/action/<stable-hash>`, with serde types for its input.
+- [ ] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
+- [ ] CSRF: signed double-submit token, on by default and hard to turn off by accident.
+- [ ] Validation errors return to the same page with field errors and the old input.
+- [ ] After an action: redirect, or re-render the page.
+- [ ] Typed redirects: `Redirect::to(Route::Booking { id })`.
+
+## Later milestones
+
+### M3: Islands
+
+- [ ] Decide the reactive core: reuse Leptos's `reactive_graph`, or write a small one.
+- [ ] `signal`, `memo`, `effect`.
+- [ ] `#[island]`: props become `Serialize + Deserialize`, and the server output is wrapped in a `<cf-island>` marker.
+- [ ] Hydration: attach to the server's DOM without re-rendering.
+- [ ] Load on visible, on idle or on interaction.
+- [ ] Budget: a hello-world island under 60 KB gzipped.
+
+### M4: Dev loop
+
+- [ ] `coldforge new`, `dev`, `build`, `start`.
+- [ ] Live reload over a WebSocket.
+- [ ] Markup edits inside `view!` hot reload without recompiling.
+- [ ] Targets on the `rooms` example: a markup edit visible in under 300 ms, a logic edit in under 3 s.
+
+### M5: Streaming and errors
+
+- [ ] Out-of-order streaming: the shell first, then `<Await>` blocks as they resolve.
+- [ ] `loading.rs`, `error.rs` and `not_found.rs`, each taking effect from its folder down.
+
+### M6: npm bridge
+
+- [ ] Decide the bundler (esbuild or Rolldown) and the default target (React or Preact).
+- [ ] `<JsIsland src="package:Export" props={...} />`, bundled at build time. Node is needed for the build only, never in production.
+- [ ] Recharts chart rendering in `examples/rooms`.
+
+### M7: Caching and static
+
+- [ ] `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` and `cached(...)` for data.
+- [ ] `revalidate_tag` from actions.
+- [ ] Prerendered pages with `#[page(static)]`.
+
+### M8: Ship v0.1
+
+- [ ] One binary with every asset embedded, and a generated distroless Dockerfile.
+- [ ] Docs site built with Coldforge itself.
+- [ ] Published crates and `cargo install coldforge-cli`.
+- [ ] Final name check: GitHub org, domains, trademark.

@@ -1,0 +1,559 @@
+//! Walks `app/` and turns folders and files into routes.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::RouterError;
+
+/// One URL segment, from one folder name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Segment {
+    /// `rooms`: matches exactly.
+    Static(String),
+    /// `[id]`: matches one segment.
+    Param(String),
+    /// `[...slug]`: matches one or more segments.
+    CatchAll(String),
+    /// `[[...slug]]`: matches zero or more segments.
+    OptionalCatchAll(String),
+}
+
+impl Segment {
+    /// The parameter name, for dynamic segments.
+    #[must_use]
+    pub fn param(&self) -> Option<&str> {
+        match self {
+            Segment::Static(_) => None,
+            Segment::Param(name) | Segment::CatchAll(name) | Segment::OptionalCatchAll(name) => {
+                Some(name)
+            }
+        }
+    }
+
+    /// Whether this segment matches several URL segments.
+    #[must_use]
+    pub fn is_catch_all(&self) -> bool {
+        matches!(self, Segment::CatchAll(_) | Segment::OptionalCatchAll(_))
+    }
+
+    /// The folder name this segment came from.
+    #[must_use]
+    pub fn folder(&self) -> String {
+        match self {
+            Segment::Static(name) => name.clone(),
+            Segment::Param(name) => format!("[{name}]"),
+            Segment::CatchAll(name) => format!("[...{name}]"),
+            Segment::OptionalCatchAll(name) => format!("[[...{name}]]"),
+        }
+    }
+}
+
+/// A source file the generated code pulls in as a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    /// Absolute path, used in `#[path]`.
+    pub path: PathBuf,
+    /// Path for messages, like `app/rooms/[id]/page.rs`.
+    pub display: String,
+}
+
+/// A page: `page.rs` and the layouts above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRoute {
+    /// URL segments from the root.
+    pub segments: Vec<Segment>,
+    /// Layout modules from the outermost in, as indices into [`App::modules`].
+    pub layouts: Vec<usize>,
+    /// The page module, an index into [`App::modules`].
+    pub module: usize,
+    /// Name of its `Route` variant.
+    pub variant: String,
+    /// Rust type of each parameter field, in URL order.
+    pub param_types: Vec<String>,
+}
+
+/// A plain handler: `route.rs` with `get`, `post` and friends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandlerRoute {
+    /// URL segments from the root.
+    pub segments: Vec<Segment>,
+    /// The handler module, an index into [`App::modules`].
+    pub module: usize,
+    /// HTTP methods it defines, lower case, like `get`.
+    pub methods: Vec<String>,
+}
+
+/// Everything found in `app/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct App {
+    /// Every layout, page and handler file.
+    pub modules: Vec<SourceFile>,
+    /// Pages, in folder order.
+    pub pages: Vec<PageRoute>,
+    /// Handlers, in folder order.
+    pub handlers: Vec<HandlerRoute>,
+}
+
+impl App {
+    /// The Axum paths a page or handler is mounted on.
+    #[must_use]
+    pub fn axum_paths(segments: &[Segment]) -> Vec<String> {
+        let mut path = String::new();
+        for segment in segments {
+            match segment {
+                Segment::Static(name) => {
+                    path.push('/');
+                    path.push_str(name);
+                }
+                Segment::Param(name) => path.push_str(&format!("/{{{name}}}")),
+                Segment::CatchAll(name) => path.push_str(&format!("/{{*{name}}}")),
+                Segment::OptionalCatchAll(name) => {
+                    let without = if path.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        path.clone()
+                    };
+                    return vec![without, format!("{path}/{{*{name}}}")];
+                }
+            }
+        }
+        if path.is_empty() {
+            path.push('/');
+        }
+        vec![path]
+    }
+}
+
+/// HTTP methods a `route.rs` can define, as function names.
+pub(crate) const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "options"];
+
+pub(crate) fn scan(app_dir: &Path) -> Result<App, RouterError> {
+    if !app_dir.is_dir() {
+        return Err(RouterError::new(format!(
+            "no app/ folder at {}: create app/page.rs for the home page",
+            app_dir.display()
+        )));
+    }
+    let mut scanner = Scanner {
+        app: App::default(),
+    };
+    scanner.walk(app_dir, "app", &[], &[])?;
+    check_conflicts(&scanner.app)?;
+    Ok(scanner.app)
+}
+
+struct Scanner {
+    app: App,
+}
+
+impl Scanner {
+    fn add_module(&mut self, path: PathBuf, display: String) -> usize {
+        self.app.modules.push(SourceFile { path, display });
+        self.app.modules.len() - 1
+    }
+
+    fn walk(
+        &mut self,
+        dir: &Path,
+        display: &str,
+        segments: &[Segment],
+        layouts: &[usize],
+    ) -> Result<(), RouterError> {
+        let mut layouts = layouts.to_vec();
+
+        let layout = dir.join("layout.rs");
+        if layout.is_file() {
+            let shown = format!("{display}/layout.rs");
+            require_attribute(&layout, &shown, "layout")?;
+            layouts.push(self.add_module(layout, shown));
+        }
+
+        let page = dir.join("page.rs");
+        let route = dir.join("route.rs");
+        if page.is_file() && route.is_file() {
+            return Err(RouterError::new(format!(
+                "{display} has both page.rs and route.rs: a URL is either a page or a handler. \
+                 Move one of them into another folder"
+            )));
+        }
+        if page.is_file() {
+            let shown = format!("{display}/page.rs");
+            let source = require_attribute(&page, &shown, "page")?;
+            let param_types = infer_param_types(source.as_ref(), segments);
+            let variant = variant_name(segments);
+            let module = self.add_module(page, shown);
+            self.app.pages.push(PageRoute {
+                segments: segments.to_vec(),
+                layouts: layouts.clone(),
+                module,
+                variant,
+                param_types,
+            });
+        }
+        if route.is_file() {
+            let shown = format!("{display}/route.rs");
+            let methods = handler_methods(&route, &shown)?;
+            let module = self.add_module(route, shown);
+            self.app.handlers.push(HandlerRoute {
+                segments: segments.to_vec(),
+                module,
+                methods,
+            });
+        }
+
+        for (name, path) in subfolders(dir, display)? {
+            if name.starts_with('_') || name.starts_with('.') {
+                continue;
+            }
+            let child_display = format!("{display}/{name}");
+            if let Some(last) = segments.last().filter(|s| s.is_catch_all()) {
+                return Err(RouterError::new(format!(
+                    "{child_display}: nothing can be nested under the catch-all folder {}",
+                    last.folder()
+                )));
+            }
+            let mut child_segments = segments.to_vec();
+            if let Some(segment) = classify(&name, &child_display)? {
+                let repeated = segment
+                    .param()
+                    .filter(|p| segments.iter().any(|s| s.param() == Some(p)));
+                if let Some(param) = repeated {
+                    return Err(RouterError::new(format!(
+                        "{child_display}: the parameter `{param}` is already used by a parent folder"
+                    )));
+                }
+                child_segments.push(segment);
+            }
+            self.walk(&path, &child_display, &child_segments, &layouts)?;
+        }
+        Ok(())
+    }
+}
+
+/// Subfolders of `dir`, sorted by name so the generated code is stable.
+fn subfolders(dir: &Path, display: &str) -> Result<Vec<(String, PathBuf)>, RouterError> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
+    let mut folders = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().into_string().map_err(|name| {
+            RouterError::new(format!(
+                "{display}/{}: folder names must be UTF-8",
+                name.to_string_lossy()
+            ))
+        })?;
+        folders.push((name, path));
+    }
+    folders.sort();
+    Ok(folders)
+}
+
+/// The segment a folder name stands for, or `None` for a `(group)`.
+fn classify(name: &str, display: &str) -> Result<Option<Segment>, RouterError> {
+    if let Some(group) = name.strip_prefix('(').and_then(|n| n.strip_suffix(')')) {
+        if group.is_empty() {
+            return Err(RouterError::new(format!(
+                "{display}: a group folder needs a name"
+            )));
+        }
+        return Ok(None);
+    }
+    // Longest prefix first: `[[...x]]` also starts with `[...` and `[`.
+    let dynamic = if let Some(inner) = name
+        .strip_prefix("[[...")
+        .and_then(|n| n.strip_suffix("]]"))
+    {
+        Some(Segment::OptionalCatchAll(inner.to_owned()))
+    } else if let Some(inner) = name.strip_prefix("[...").and_then(|n| n.strip_suffix(']')) {
+        Some(Segment::CatchAll(inner.to_owned()))
+    } else {
+        name.strip_prefix('[')
+            .and_then(|n| n.strip_suffix(']'))
+            .map(|inner| Segment::Param(inner.to_owned()))
+    };
+    if let Some(segment) = dynamic {
+        let param = segment.param().unwrap_or_default();
+        if !valid_param(param) {
+            return Err(RouterError::new(format!(
+                "{display}: `{param}` is not a valid parameter name. Use a lowercase Rust \
+                 identifier like `id` or `room_id`, since it becomes a field of `Route`"
+            )));
+        }
+        return Ok(Some(segment));
+    }
+    let valid = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
+    if !valid || name.chars().all(|c| c == '.') {
+        return Err(RouterError::new(format!(
+            "{display}: `{name}` is not a valid URL segment. Use letters, digits, `-`, `.`, `_` \
+             or `~`, or `[name]` for a parameter"
+        )));
+    }
+    Ok(Some(Segment::Static(name.to_owned())))
+}
+
+fn valid_param(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name != "_"
+        && !name.starts_with("__cf")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && syn::parse_str::<syn::Ident>(name).is_ok()
+}
+
+/// Read `path` and check it has a function marked `#[kind]`, so a forgotten attribute is a clear
+/// error here instead of "cannot find `__cf_segment`" from rustc.
+///
+/// Returns the parsed file, or `None` when it does not parse: rustc will report that better.
+fn require_attribute(
+    path: &Path,
+    display: &str,
+    kind: &str,
+) -> Result<Option<syn::File>, RouterError> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
+    let Ok(file) = syn::parse_file(&source) else {
+        return Ok(None);
+    };
+    let found = file.items.iter().any(|item| match item {
+        syn::Item::Fn(function) => function
+            .attrs
+            .iter()
+            .any(|attr| attr.path().segments.last().is_some_and(|s| s.ident == kind)),
+        _ => false,
+    });
+    if !found {
+        return Err(RouterError::new(format!(
+            "{display} has no #[{kind}] function. Add one, for example:\n\n    \
+             #[{kind}]\n    async fn {kind}() -> View {{ view! {{ ... }} }}"
+        )));
+    }
+    Ok(Some(file))
+}
+
+/// The HTTP methods a `route.rs` defines.
+fn handler_methods(path: &Path, display: &str) -> Result<Vec<String>, RouterError> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
+    let file = syn::parse_file(&source)
+        .map_err(|error| RouterError::new(format!("cannot parse {display}: {error}")))?;
+    let mut methods = Vec::new();
+    for item in &file.items {
+        let syn::Item::Fn(function) = item else {
+            continue;
+        };
+        let name = function.sig.ident.to_string();
+        if !METHODS.contains(&name.as_str()) {
+            continue;
+        }
+        if matches!(function.vis, syn::Visibility::Inherited) {
+            return Err(RouterError::new(format!(
+                "{display}: `fn {name}` must be `pub` so the router can mount it"
+            )));
+        }
+        methods.push(name);
+    }
+    methods.sort_by_key(|m| METHODS.iter().position(|known| known == m));
+    if methods.is_empty() {
+        return Err(RouterError::new(format!(
+            "{display} defines no handler. Add `pub async fn get(...)` or another of: {}",
+            METHODS.join(", ")
+        )));
+    }
+    Ok(methods)
+}
+
+/// The Rust type of each parameter, read from the page's `Path<...>` extractor.
+///
+/// `Path<u32>` on a one-parameter route, or `Path<(u32, String)>` on a two-parameter one, makes
+/// the `Route` fields `u32` and `String`. Anything the generated module could not name (a
+/// struct, a type alias) falls back to `String`, as do catch-alls, which are `Vec<String>`.
+fn infer_param_types(file: Option<&syn::File>, segments: &[Segment]) -> Vec<String> {
+    let params: Vec<&Segment> = segments.iter().filter(|s| s.param().is_some()).collect();
+    let mut inferred: Vec<Option<String>> = vec![None; params.len()];
+    if let Some(path_type) = file.and_then(page_path_type) {
+        match (path_type, params.len()) {
+            (syn::Type::Tuple(tuple), n) if tuple.elems.len() == n => {
+                for (slot, ty) in inferred.iter_mut().zip(&tuple.elems) {
+                    *slot = primitive(ty);
+                }
+            }
+            (ty, 1) => inferred[0] = primitive(ty),
+            _ => {}
+        }
+    }
+    params
+        .iter()
+        .zip(inferred)
+        .map(|(segment, ty)| {
+            if segment.is_catch_all() {
+                "Vec<String>".to_owned()
+            } else {
+                ty.unwrap_or_else(|| "String".to_owned())
+            }
+        })
+        .collect()
+}
+
+/// `T` from the first `Path<T>` argument of the `#[page]` function.
+fn page_path_type(file: &syn::File) -> Option<&syn::Type> {
+    file.items.iter().find_map(|item| {
+        let syn::Item::Fn(function) = item else {
+            return None;
+        };
+        let is_page = function.attrs.iter().any(|attr| {
+            attr.path()
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "page")
+        });
+        if !is_page {
+            return None;
+        }
+        function.sig.inputs.iter().find_map(|input| {
+            let syn::FnArg::Typed(typed) = input else {
+                return None;
+            };
+            let syn::Type::Path(ty) = &*typed.ty else {
+                return None;
+            };
+            let last = ty.path.segments.last()?;
+            if last.ident != "Path" {
+                return None;
+            }
+            let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+                return None;
+            };
+            match args.args.first()? {
+                syn::GenericArgument::Type(inner) => Some(inner),
+                _ => None,
+            }
+        })
+    })
+}
+
+fn primitive(ty: &syn::Type) -> Option<String> {
+    const KNOWN: [&str; 15] = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        "bool", "char", "String",
+    ];
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let ident = path.path.get_ident()?.to_string();
+    KNOWN.contains(&ident.as_str()).then_some(ident)
+}
+
+/// `RoomsId` for `/rooms/[id]`, `Home` for `/`.
+fn variant_name(segments: &[Segment]) -> String {
+    let mut name = String::new();
+    for segment in segments {
+        let text = match segment {
+            Segment::Static(text) => text.as_str(),
+            other => other.param().unwrap_or_default(),
+        };
+        for word in text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+        {
+            let mut chars = word.chars();
+            if let Some(first) = chars.next() {
+                name.push(first.to_ascii_uppercase());
+                name.push_str(chars.as_str());
+            }
+        }
+    }
+    if name.is_empty() {
+        return "Home".to_owned();
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        name.insert_str(0, "Page");
+    }
+    name
+}
+
+fn check_conflicts(app: &App) -> Result<(), RouterError> {
+    let routes = app
+        .pages
+        .iter()
+        .map(|p| (&p.segments, p.module))
+        .chain(app.handlers.iter().map(|h| (&h.segments, h.module)));
+
+    let mut urls: HashMap<String, usize> = HashMap::new();
+    let mut params: HashMap<String, (String, usize)> = HashMap::new();
+    for (segments, module) in routes {
+        for path in App::axum_paths(segments) {
+            let shape = shape(&path);
+            if let Some(&other) = urls.get(&shape) {
+                return Err(RouterError::new(format!(
+                    "two routes for {path}: {} and {}. Remove or move one of them",
+                    app.modules[other].display, app.modules[module].display
+                )));
+            }
+            urls.insert(shape, module);
+        }
+        for (i, segment) in segments.iter().enumerate() {
+            if segment.param().is_none() {
+                continue;
+            }
+            let prefix = shape(&App::axum_paths(&segments[..i])[0]);
+            let folder = segment.folder();
+            match params.get(&prefix) {
+                Some((other_folder, other)) if *other_folder != folder => {
+                    return Err(RouterError::new(format!(
+                        "{} and {} use different parameters after {prefix}: {other_folder} and \
+                         {folder}. A URL position can only have one parameter name, so rename \
+                         one folder to match",
+                        app.modules[*other].display, app.modules[module].display
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    params.insert(prefix, (folder, module));
+                }
+            }
+        }
+    }
+
+    let mut variants: HashMap<&str, usize> = HashMap::new();
+    for page in &app.pages {
+        if let Some(&other) = variants.get(page.variant.as_str()) {
+            return Err(RouterError::new(format!(
+                "{} and {} would both be `Route::{}`. Rename one of the folders",
+                app.modules[other].display, app.modules[page.module].display, page.variant
+            )));
+        }
+        variants.insert(&page.variant, page.module);
+    }
+    Ok(())
+}
+
+/// A path with parameter names removed, so `/a/{id}` and `/a/{slug}` compare equal.
+fn shape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut in_param = false;
+    for c in path.chars() {
+        match c {
+            '{' => {
+                in_param = true;
+                out.push('{');
+            }
+            '}' => {
+                in_param = false;
+                out.push('}');
+            }
+            '*' if in_param => out.push('*'),
+            _ if in_param => {}
+            c => out.push(c),
+        }
+    }
+    out
+}

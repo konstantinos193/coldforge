@@ -1,3 +1,535 @@
-//! View type, HTML rendering, escaping and streaming for Coldforge.
+//! View type, HTML rendering and escaping for Coldforge.
 //!
-//! Placeholder until its milestone lands. See PLAN.md.
+//! A [`View`] is rendered HTML. It is built by the `view!` macro, which turns markup into calls on
+//! an [`HtmlWriter`]: static markup is appended as-is (it was escaped at compile time) and every
+//! `{expr}` goes through [`Render`] or [`AttributeValue`], which escape it.
+//!
+//! The only way to put unescaped HTML into a view is [`Html::trusted`].
+//!
+//! A view can hold a *slot*: the place where a layout puts its children. Layouts and pages render
+//! concurrently, each to its own view, and [`View::fill_slot`] composes them afterwards.
+
+use std::borrow::Cow;
+use std::fmt::{self, Write as _};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Rendered HTML, possibly with a slot for children.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct View {
+    segments: Vec<Segment>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Segment {
+    Html(String),
+    Slot,
+}
+
+impl View {
+    /// A view that renders nothing.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            segments: Vec::new(),
+        }
+    }
+
+    /// A view holding `text`, escaped.
+    #[must_use]
+    pub fn text(text: &str) -> Self {
+        let mut out = HtmlWriter::new();
+        out.text(text);
+        out.finish()
+    }
+
+    /// Whether this view contains a slot for children.
+    #[must_use]
+    pub fn has_slot(&self) -> bool {
+        self.segments.iter().any(|s| matches!(s, Segment::Slot))
+    }
+
+    /// Put `child` where this view's first slot is and return the result.
+    ///
+    /// Any further slots render nothing. If there is no slot, `child` is dropped: a layout that
+    /// never renders its children is rejected by `#[layout]` at compile time.
+    #[must_use]
+    pub fn fill_slot(self, child: View) -> View {
+        let mut out = HtmlWriter::new();
+        let mut child = Some(child);
+        for segment in self.segments {
+            match segment {
+                Segment::Html(html) => out.raw(&html),
+                Segment::Slot => {
+                    if let Some(child) = child.take() {
+                        out.view(child);
+                    }
+                }
+            }
+        }
+        out.finish()
+    }
+
+    /// The HTML as a string. Unfilled slots render nothing.
+    #[must_use]
+    pub fn into_html(self) -> String {
+        match <[Segment; 1]>::try_from(self.segments) {
+            Ok([Segment::Html(html)]) => html,
+            Ok([Segment::Slot]) => String::new(),
+            Err(segments) => {
+                let mut html = String::new();
+                for segment in segments {
+                    if let Segment::Html(part) = segment {
+                        html.push_str(&part);
+                    }
+                }
+                html
+            }
+        }
+    }
+}
+
+impl fmt::Debug for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        for segment in &self.segments {
+            match segment {
+                Segment::Html(html) => list.entry(html),
+                Segment::Slot => list.entry(&format_args!("<slot>")),
+            };
+        }
+        list.finish()
+    }
+}
+
+/// HTML that is written out without escaping.
+///
+/// Create it with [`Html::trusted`] only for markup you produced or sanitised yourself. Passing
+/// user input here is a cross-site scripting hole.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Html(Cow<'static, str>);
+
+impl Html {
+    /// Mark `html` as safe to write without escaping.
+    #[must_use]
+    pub fn trusted(html: impl Into<Cow<'static, str>>) -> Self {
+        Self(html.into())
+    }
+
+    /// The raw markup.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Builds a [`View`]. The `view!` macro writes to one of these.
+#[derive(Default)]
+pub struct HtmlWriter {
+    done: Vec<Segment>,
+    current: String,
+}
+
+impl HtmlWriter {
+    /// An empty writer.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty writer with room for `capacity` bytes of HTML.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            done: Vec::new(),
+            current: String::with_capacity(capacity),
+        }
+    }
+
+    /// Append markup without escaping. The macro uses this for markup it escaped at compile time.
+    pub fn raw(&mut self, html: &str) {
+        self.current.push_str(html);
+    }
+
+    /// Append `text`, escaped for use as element content or an attribute value.
+    pub fn text(&mut self, text: &str) {
+        escape_into(&mut self.current, text);
+    }
+
+    /// Append a value with its [`fmt::Display`] output escaped.
+    pub fn display(&mut self, value: &dyn fmt::Display) {
+        // Formatting goes through an escaping adapter, so no temporary String is needed.
+        let _ = write!(EscapingWriter(&mut self.current), "{value}");
+    }
+
+    /// Append a slot: the place a layout puts its children.
+    pub fn slot(&mut self) {
+        self.flush();
+        self.done.push(Segment::Slot);
+    }
+
+    /// Append another view, keeping its slots.
+    pub fn view(&mut self, view: View) {
+        for segment in view.segments {
+            match segment {
+                Segment::Html(html) => self.current.push_str(&html),
+                Segment::Slot => self.slot(),
+            }
+        }
+    }
+
+    /// Append an attribute: ` name="value"` with the value escaped.
+    pub fn attribute(&mut self, name: &str, value: &str) {
+        self.attribute_start(name);
+        self.text(value);
+        self.current.push('"');
+    }
+
+    /// Append a value-less attribute: ` name`.
+    pub fn boolean_attribute(&mut self, name: &str) {
+        self.current.push(' ');
+        self.current.push_str(name);
+    }
+
+    fn attribute_start(&mut self, name: &str) {
+        self.current.push(' ');
+        self.current.push_str(name);
+        self.current.push_str("=\"");
+    }
+
+    fn flush(&mut self) {
+        if !self.current.is_empty() {
+            self.done
+                .push(Segment::Html(std::mem::take(&mut self.current)));
+        }
+    }
+
+    /// Finish building and return the view.
+    #[must_use]
+    pub fn finish(mut self) -> View {
+        self.flush();
+        View {
+            segments: self.done,
+        }
+    }
+}
+
+/// Escape `text` for use as HTML element content or a quoted attribute value.
+#[must_use]
+pub fn escape(text: &str) -> Cow<'_, str> {
+    if text.bytes().any(needs_escape) {
+        let mut out = String::with_capacity(text.len() + 16);
+        escape_into(&mut out, text);
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn needs_escape(b: u8) -> bool {
+    matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'')
+}
+
+fn escape_into(out: &mut String, text: &str) {
+    let mut last = 0;
+    for (i, b) in text.bytes().enumerate() {
+        let entity = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        // `i` is the index of an ASCII byte, so both slices fall on char boundaries.
+        out.push_str(&text[last..i]);
+        out.push_str(entity);
+        last = i + 1;
+    }
+    out.push_str(&text[last..]);
+}
+
+struct EscapingWriter<'a>(&'a mut String);
+
+impl fmt::Write for EscapingWriter<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        escape_into(self.0, s);
+        Ok(())
+    }
+}
+
+/// A value that can appear as content in `view!`: `<p>{value}</p>`.
+///
+/// Text is escaped. Implement this for your own types to use them directly in markup.
+pub trait Render {
+    /// Write this value to `out`.
+    fn render(&self, out: &mut HtmlWriter);
+}
+
+impl Render for View {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.view(self.clone());
+    }
+}
+
+impl Render for Html {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.raw(&self.0);
+    }
+}
+
+impl Render for str {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.text(self);
+    }
+}
+
+impl Render for String {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.text(self);
+    }
+}
+
+impl Render for Cow<'_, str> {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.text(self);
+    }
+}
+
+impl Render for char {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.text(self.encode_utf8(&mut [0; 4]));
+    }
+}
+
+impl Render for bool {
+    fn render(&self, out: &mut HtmlWriter) {
+        out.raw(if *self { "true" } else { "false" });
+    }
+}
+
+impl Render for () {
+    fn render(&self, _out: &mut HtmlWriter) {}
+}
+
+macro_rules! render_number {
+    ($($t:ty)*) => {$(
+        impl Render for $t {
+            fn render(&self, out: &mut HtmlWriter) {
+                // Numbers never contain characters that need escaping.
+                let _ = write!(out.current, "{self}");
+            }
+        }
+
+        impl AttributeValue for $t {
+            fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+                out.attribute_start(name);
+                let _ = write!(out.current, "{self}");
+                out.current.push('"');
+            }
+        }
+    )*};
+}
+
+render_number!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64);
+
+impl<T: Render + ?Sized> Render for &T {
+    fn render(&self, out: &mut HtmlWriter) {
+        (**self).render(out);
+    }
+}
+
+impl<T: Render + ?Sized> Render for Box<T> {
+    fn render(&self, out: &mut HtmlWriter) {
+        (**self).render(out);
+    }
+}
+
+impl<T: Render + ?Sized> Render for Rc<T> {
+    fn render(&self, out: &mut HtmlWriter) {
+        (**self).render(out);
+    }
+}
+
+impl<T: Render + ?Sized> Render for Arc<T> {
+    fn render(&self, out: &mut HtmlWriter) {
+        (**self).render(out);
+    }
+}
+
+impl<T: Render> Render for Option<T> {
+    fn render(&self, out: &mut HtmlWriter) {
+        if let Some(value) = self {
+            value.render(out);
+        }
+    }
+}
+
+impl<T: Render> Render for [T] {
+    fn render(&self, out: &mut HtmlWriter) {
+        for item in self {
+            item.render(out);
+        }
+    }
+}
+
+impl<T: Render, const N: usize> Render for [T; N] {
+    fn render(&self, out: &mut HtmlWriter) {
+        self.as_slice().render(out);
+    }
+}
+
+impl<T: Render> Render for Vec<T> {
+    fn render(&self, out: &mut HtmlWriter) {
+        self.as_slice().render(out);
+    }
+}
+
+/// A value that can appear as an attribute in `view!`: `<a href={value}>`.
+///
+/// Strings and numbers write ` name="value"` with the value escaped. `true` writes the bare
+/// attribute name and `false` or `None` leave the attribute out, so
+/// `<button disabled={busy}>` does what you expect.
+pub trait AttributeValue {
+    /// Write ` name="..."` (or nothing) to `out`.
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter);
+}
+
+impl AttributeValue for str {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        out.attribute(name, self);
+    }
+}
+
+impl AttributeValue for String {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        out.attribute(name, self);
+    }
+}
+
+impl AttributeValue for Cow<'_, str> {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        out.attribute(name, self);
+    }
+}
+
+impl AttributeValue for char {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        out.attribute(name, self.encode_utf8(&mut [0; 4]));
+    }
+}
+
+impl AttributeValue for bool {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        if *self {
+            out.boolean_attribute(name);
+        }
+    }
+}
+
+impl<T: AttributeValue + ?Sized> AttributeValue for &T {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        (**self).render_attribute(name, out);
+    }
+}
+
+impl<T: AttributeValue> AttributeValue for Option<T> {
+    fn render_attribute(&self, name: &str, out: &mut HtmlWriter) {
+        if let Some(value) = self {
+            value.render_attribute(name, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(value: &dyn Render) -> String {
+        let mut out = HtmlWriter::new();
+        value.render(&mut out);
+        out.finish().into_html()
+    }
+
+    fn attr(value: &dyn AttributeValue) -> String {
+        let mut out = HtmlWriter::new();
+        value.render_attribute("x", &mut out);
+        out.finish().into_html()
+    }
+
+    #[test]
+    fn escapes_text() {
+        assert_eq!(
+            render(&"<script>alert('x') & \"y\"</script>"),
+            "&lt;script&gt;alert(&#39;x&#39;) &amp; &quot;y&quot;&lt;/script&gt;"
+        );
+        assert_eq!(render(&"Καλημέρα <3"), "Καλημέρα &lt;3");
+        assert_eq!(escape("plain"), Cow::Borrowed("plain"));
+    }
+
+    #[test]
+    fn trusted_html_is_not_escaped() {
+        assert_eq!(render(&Html::trusted("<b>hi</b>")), "<b>hi</b>");
+    }
+
+    #[test]
+    fn renders_numbers_options_and_lists() {
+        assert_eq!(render(&42_u32), "42");
+        assert_eq!(render(&-1.5_f64), "-1.5");
+        assert_eq!(render(&None::<String>), "");
+        assert_eq!(render(&vec!["a", "<b>"]), "a&lt;b&gt;");
+    }
+
+    #[test]
+    fn display_is_escaped() {
+        let mut out = HtmlWriter::new();
+        out.display(&format_args!("{}", "<i>"));
+        assert_eq!(out.finish().into_html(), "&lt;i&gt;");
+    }
+
+    #[test]
+    fn attribute_values() {
+        assert_eq!(attr(&"a\"b"), " x=\"a&quot;b\"");
+        assert_eq!(attr(&7_i32), " x=\"7\"");
+        assert_eq!(attr(&true), " x");
+        assert_eq!(attr(&false), "");
+        assert_eq!(attr(&None::<&str>), "");
+    }
+
+    #[test]
+    fn slots_compose() {
+        let mut layout = HtmlWriter::new();
+        layout.raw("<main>");
+        layout.slot();
+        layout.raw("</main>");
+        let layout = layout.finish();
+        assert!(layout.has_slot());
+
+        let page = View::text("hi & bye");
+        let composed = layout.fill_slot(page);
+        assert!(!composed.has_slot());
+        assert_eq!(composed.into_html(), "<main>hi &amp; bye</main>");
+    }
+
+    #[test]
+    fn nested_slots_compose_from_the_inside_out() {
+        let wrap = |tag: &str| {
+            let mut out = HtmlWriter::new();
+            out.raw(&format!("<{tag}>"));
+            out.slot();
+            out.raw(&format!("</{tag}>"));
+            out.finish()
+        };
+        let html = wrap("html")
+            .fill_slot(wrap("main").fill_slot(View::text("page")))
+            .into_html();
+        assert_eq!(html, "<html><main>page</main></html>");
+    }
+
+    #[test]
+    fn unfilled_slot_renders_nothing() {
+        let mut out = HtmlWriter::new();
+        out.slot();
+        assert_eq!(out.finish().into_html(), "");
+    }
+}

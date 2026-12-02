@@ -5,7 +5,9 @@
 [![CI](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml/badge.svg)](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-> **Status: pre-alpha.** Nothing here is usable yet. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones. Watch the repo or join the discussion if you want to help shape it.
+> **Status: pre-alpha.** Routing and server rendering (M1) work: `app/` folders become typed routes, layouts nest, and `view!` renders escaped HTML. Actions, islands and the dev loop are next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
+>
+> Try it: `cargo run -p hello`, then open <http://127.0.0.1:3000>. The app is in [examples/hello](examples/hello).
 
 ## The idea
 
@@ -63,7 +65,7 @@ async fn page(Path(id): Path<u32>, db: State<Db>) -> Result<View> {
 | M7 | Caching and static |
 | M8 | Ship v0.1 |
 
-Details and "done when" criteria for each are in [PLAN.md](PLAN.md#6-milestones).
+Progress, what is left over and what comes next are in [ROADMAP.md](ROADMAP.md). The "done when" criteria for each milestone are in [PLAN.md](PLAN.md#6-milestones).
 
 ## Contributing
 

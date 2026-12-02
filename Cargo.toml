@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "examples/*", "tests/*"]
 
 [workspace.package]
 version = "0.0.0"
@@ -10,6 +10,27 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/konstantinos193/coldforge"
 authors = ["Coldforge contributors"]
 publish = false
+
+[workspace.dependencies]
+# Internal crates
+coldforge-router = { path = "crates/coldforge-router" }
+coldforge-macros = { path = "crates/coldforge-macros" }
+coldforge-view = { path = "crates/coldforge-view" }
+coldforge-server = { path = "crates/coldforge-server" }
+
+# Runtime
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+tokio = { version = "1.47", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tracing = "0.1"
+
+# Build time and macros
+proc-macro2 = "1"
+quote = "1"
+rstml = "0.13"
+syn = { version = "3", features = ["full"] }
+
+# Tests
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
