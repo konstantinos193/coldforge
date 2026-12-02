@@ -7,7 +7,7 @@ Last updated: 02/12/2026
 | # | Milestone | Status |
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
-| M1 | Routing and SSR | Done, in review |
+| M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Next |
 | M3 | Islands | Planned |
 | M4 | Dev loop | Planned |
@@ -30,6 +30,8 @@ Last updated: 02/12/2026
 ### M1: Routing and SSR
 
 Done when: `examples/hello` serves nested layouts and dynamic pages from `app/`, and the typed `Route` enum works.
+
+Merged on 02/12/2026 in [#3](https://github.com/konstantinos193/coldforge/pull/3). CI green on Linux, Windows and macOS, and on the 1.85 MSRV.
 
 - **Router codegen** (`coldforge-router`). `build.rs` calls `coldforge::build()`, which scans `app/` and generates the `Route` enum and the Axum router.
   - Folders: `rooms`, `[id]`, `[...slug]`, `[[...slug]]`, `(group)`, `_private`.
