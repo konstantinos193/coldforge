@@ -8,7 +8,7 @@ Last updated: 02/12/2026
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
-| M2 | Actions | Next |
+| M2 | Actions | In progress (1 of 6) |
 | M3 | Islands | Planned |
 | M4 | Dev loop | Planned |
 | M5 | Streaming and errors | Planned |
@@ -58,16 +58,27 @@ Small items that did not block the milestone. Each is a good first pull request.
 - [ ] `coldforge routes`: print the route table, using `coldforge_router::scan`.
 - [ ] An empty catch-all (`Route::DocsSlug { slug: vec![] }`) builds a URL that does not match. Make the type non-empty, or document it.
 
-## Next: M2, Actions
+## In progress: M2, Actions
 
 Done when: a form posts, validates, shows field errors, redirects, works with JS off, and CSRF is enforced.
 
-- [ ] `#[action]`: a POST endpoint at `/_cf/action/<stable-hash>`, with serde types for its input.
+In build order, since each step uses the one before it:
+
+- [x] `#[action]`: a POST endpoint at `/_cf/action/<stable-hash>`, with serde types for its input ([#5](https://github.com/konstantinos193/coldforge/pull/5)).
+  - `#[action] async fn sign(...)` makes `sign` a unit struct: `sign::PATH` is the URL, `sign::call(...)` runs the function, and `action={sign}` renders the URL in markup.
+  - The hash is FNV-1a of the name only, so moving an action to another file keeps its URL. It is pinned by a test.
+  - Arguments are Axum extractors; a body extractor like `Form<T>` goes last.
+  - Actions live in `page.rs`, `layout.rs`, `route.rs` or a new `actions.rs`, and are re-exported as `crate::actions::<name>`. Two actions with one name fail the build, naming both files.
+- [ ] Typed redirects: `Redirect::to(Route::Booking { id })`.
 - [ ] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
 - [ ] CSRF: signed double-submit token, on by default and hard to turn off by accident.
 - [ ] Validation errors return to the same page with field errors and the old input.
 - [ ] After an action: redirect, or re-render the page.
-- [ ] Typed redirects: `Redirect::to(Route::Booking { id })`.
+
+Known gaps from step 1:
+
+- [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; fold it into the `trybuild` work above.
+- [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
 
 ## Later milestones
 
