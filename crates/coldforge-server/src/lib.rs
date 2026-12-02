@@ -17,6 +17,9 @@ use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
 pub mod path;
+mod redirect;
+
+pub use redirect::{AppRoute, Redirect};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

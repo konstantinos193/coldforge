@@ -54,3 +54,15 @@ async fn query_extractor_and_attribute_values() {
     let (_, html) = get("/search?q=x&lock=1").await;
     assert_eq!(html, r#"<body><input name="q" value="x" disabled></body>"#);
 }
+
+#[tokio::test]
+async fn handlers_redirect_to_typed_routes() {
+    let app = coldforge_pipeline_tests::router().with_state(AppState::new());
+    let request = Request::get("/old-guestbook").body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        response.headers().get("location").unwrap(),
+        coldforge_pipeline_tests::Route::Guestbook.href().as_str()
+    );
+}

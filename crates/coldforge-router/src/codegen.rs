@@ -171,6 +171,8 @@ fn route_enum(app: &App) -> TokenStream {
             }
         }
 
+        impl ::coldforge::__private::AppRoute for Route {}
+
         impl ::coldforge::__private::view::Render for Route {
             fn render(&self, out: &mut ::coldforge::__private::view::HtmlWriter) {
                 out.display(self);
