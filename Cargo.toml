@@ -19,7 +19,8 @@ coldforge-view = { path = "crates/coldforge-view" }
 coldforge-server = { path = "crates/coldforge-server" }
 
 # Runtime
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "tokio", "query"] }
+serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.47", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing = "0.1"
 

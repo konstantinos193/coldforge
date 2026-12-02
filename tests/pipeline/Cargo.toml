@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 coldforge = { path = "../../crates/coldforge" }
+serde.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [build-dependencies]

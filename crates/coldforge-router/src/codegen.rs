@@ -6,7 +6,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::scan::{App, PageRoute, Segment};
+use crate::scan::{ActionRoute, App, PageRoute, Segment};
 
 pub(crate) fn generate(app: &App) -> TokenStream {
     let modules = app.modules.iter().enumerate().map(|(i, file)| {
@@ -49,18 +49,76 @@ pub(crate) fn generate(app: &App) -> TokenStream {
             })
     });
 
+    let action_handlers = app.actions.iter().enumerate().map(|(i, action)| {
+        let handler = format_ident!("__cf_action{i}");
+        let action = action_path(action);
+        quote! {
+            async fn #handler(
+                ::coldforge::__private::axum::extract::State(__cf_state):
+                    ::coldforge::__private::axum::extract::State<__CfAppState>,
+                __cf_request: ::coldforge::__private::axum::extract::Request,
+            ) -> ::coldforge::__private::axum::response::Response {
+                #action::__cf_handle(__cf_request, &__cf_state).await
+            }
+        }
+    });
+    let action_routes = app.actions.iter().enumerate().map(|(i, action)| {
+        let handler = format_ident!("__cf_action{i}");
+        let action = action_path(action);
+        quote! {
+            .route(
+                <#action as ::coldforge::__private::Action>::PATH,
+                ::coldforge::__private::axum::routing::post(#handler),
+            )
+        }
+    });
+    let actions_module = actions_module(app);
+
     quote! {
         #(#modules)*
 
         #route_enum
 
+        #actions_module
+
         #(#handlers)*
 
-        /// The Axum router for every page and `route.rs` handler in `app/`.
+        #(#action_handlers)*
+
+        /// The Axum router for every page, `route.rs` handler and action in `app/`.
         pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
             ::coldforge::__private::axum::Router::new()
                 #(#page_routes)*
                 #(#handler_routes)*
+                #(#action_routes)*
+        }
+    }
+}
+
+/// `__cf_m3::sign`: the action's struct, from the include site.
+fn action_path(action: &ActionRoute) -> TokenStream {
+    let module = module_name(action.module);
+    let name = format_ident!("{}", action.name);
+    quote! { #module::#name }
+}
+
+/// `pub mod actions`, re-exporting every action by name, or nothing when there are none.
+fn actions_module(app: &App) -> TokenStream {
+    if app.actions.is_empty() {
+        return TokenStream::new();
+    }
+    let exports = app.actions.iter().map(|action| {
+        let path = action_path(action);
+        let doc = format!("From `{}`.", app.modules[action.module].display);
+        quote! {
+            #[doc = #doc]
+            pub use super::#path;
+        }
+    });
+    quote! {
+        /// Every `#[action]` in `app/`, by name. Use one as a form's `action` attribute.
+        pub mod actions {
+            #(#exports)*
         }
     }
 }

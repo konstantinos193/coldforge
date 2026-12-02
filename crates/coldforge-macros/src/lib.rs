@@ -1,10 +1,12 @@
-//! Procedural macros for Coldforge: `view!`, `#[page]`, `#[layout]` and `#[component]`.
+//! Procedural macros for Coldforge: `view!`, `#[page]`, `#[layout]`, `#[action]` and
+//! `#[component]`.
 //!
 //! Use them through the `coldforge` crate (`use coldforge::prelude::*`), not directly: the
 //! generated code refers to `::coldforge`.
 
 use proc_macro::TokenStream;
 
+mod action;
 mod component;
 mod segment;
 mod view;
@@ -44,6 +46,28 @@ pub fn page(args: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn layout(args: TokenStream, item: TokenStream) -> TokenStream {
     segment::expand(segment::Kind::Layout, args.into(), item.into()).into()
+}
+
+/// Turn a function into a server action: a `POST` endpoint at `/_cf/action/<hash>`.
+///
+/// ```ignore
+/// #[action]
+/// async fn sign(State(db): State<Db>, Form(entry): Form<Entry>) -> Result<Redirect> {
+///     db.add(entry).await?;
+///     Ok(Redirect::to("/guestbook"))
+/// }
+/// ```
+///
+/// - Arguments are extractors, as in an Axum handler. A body extractor like `Form<T>` goes last.
+/// - It returns anything that turns into a response.
+/// - `sign` becomes a unit struct standing for the endpoint. Use it as a URL in markup
+///   (`<form method="post" action={sign}>`) and call the function as written with `sign::call`.
+/// - Put actions in `page.rs`, `layout.rs` or `actions.rs` anywhere in `app/`. The router mounts
+///   each one and re-exports it as `crate::actions::sign`, so names must be unique in the app.
+/// - The hash comes from the name only: moving an action to another file keeps its URL.
+#[proc_macro_attribute]
+pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
+    action::expand(args.into(), item.into()).into()
 }
 
 /// Turn a function into a component usable as a tag in `view!`.

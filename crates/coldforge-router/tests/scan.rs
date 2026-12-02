@@ -150,6 +150,94 @@ fn finds_route_handlers() {
 }
 
 #[test]
+fn finds_actions_in_every_kind_of_file() {
+    let dir = app(&[
+        (
+            "layout.rs",
+            &format!("{LAYOUT}#[action]\nasync fn logout() {{}}\n"),
+        ),
+        (
+            "rooms/page.rs",
+            &format!("{PAGE}#[coldforge::action]\npub async fn book() {{}}\nfn helper() {{}}\n"),
+        ),
+        (
+            "rooms/actions.rs",
+            "#[action]\nasync fn cancel() {}\n#[action]\nasync fn r#move() {}\n",
+        ),
+        (
+            "api/route.rs",
+            "pub async fn get() {}\n#[action]\npub async fn post() {}\n",
+        ),
+        ("_private/actions.rs", "#[action]\nasync fn hidden() {}\n"),
+    ]);
+    let app = scan(dir.path()).unwrap();
+    let mut found: Vec<(&str, &str)> = app
+        .actions
+        .iter()
+        .map(|a| (a.name.as_str(), app.modules[a.module].display.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("book", "app/rooms/page.rs"),
+            ("cancel", "app/rooms/actions.rs"),
+            ("logout", "app/layout.rs"),
+            ("post", "app/api/route.rs"),
+            ("r#move", "app/rooms/actions.rs"),
+        ]
+    );
+    // An `#[action]` named like a method is an action, not a handler.
+    assert_eq!(app.handlers[0].methods, ["get"]);
+    // `actions.rs` is not a route.
+    assert_eq!(app.pages.len(), 1);
+}
+
+#[test]
+fn generates_the_actions_module_and_routes() {
+    let dir = app(&[
+        ("page.rs", PAGE),
+        ("actions.rs", "#[action]\nasync fn sign() {}\n"),
+    ]);
+    let out = dir.path().join("routes.rs");
+    generate(dir.path(), &out).unwrap();
+    let code = std::fs::read_to_string(&out).unwrap();
+    assert!(code.contains("pub mod actions"), "{code}");
+    assert!(code.contains("pub use super :: __cf_m1 :: sign"), "{code}");
+    assert!(code.contains("routing :: post (__cf_action0)"), "{code}");
+
+    let without = app(&[("page.rs", PAGE)]);
+    generate(without.path(), &out).unwrap();
+    let code = std::fs::read_to_string(&out).unwrap();
+    assert!(!code.contains("mod actions"), "{code}");
+}
+
+#[test]
+fn rejects_two_actions_with_one_name() {
+    let message = error(&[
+        ("a/actions.rs", "#[action]\nasync fn save() {}\n"),
+        (
+            "b/page.rs",
+            &format!("{PAGE}#[action]\nasync fn save() {{}}\n"),
+        ),
+    ]);
+    assert!(message.contains("two actions named `save`"), "{message}");
+    assert!(
+        message.contains("app/a/actions.rs") && message.contains("app/b/page.rs"),
+        "{message}"
+    );
+}
+
+#[test]
+fn rejects_actions_file_without_actions() {
+    let message = error(&[("rooms/actions.rs", "pub fn helper() {}\n")]);
+    assert!(
+        message.contains("app/rooms/actions.rs has no #[action] function"),
+        "{message}"
+    );
+}
+
+#[test]
 fn rejects_two_pages_on_one_url() {
     let message = error(&[("about/page.rs", PAGE), ("(marketing)/about/page.rs", PAGE)]);
     assert!(message.contains("two routes for /about"), "{message}");

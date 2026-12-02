@@ -5,7 +5,11 @@
 //!
 //! - one `mod` per `page.rs`, `layout.rs` and `route.rs`, pulled in with `#[path]`;
 //! - `enum Route`, one variant per page with a field per URL parameter, `Display` giving the URL;
-//! - `fn router()`, the Axum router with every page and handler mounted.
+//! - `fn router()`, the Axum router with every page, handler and action mounted;
+//! - `mod actions`, re-exporting every `#[action]` by name, when there are any.
+//!
+//! Files: `page.rs`, `layout.rs`, `route.rs` for plain handlers, and `actions.rs` for actions
+//! (which may also live in the other three).
 //!
 //! Folder conventions:
 //!
@@ -24,7 +28,7 @@ use std::path::{Path, PathBuf};
 mod codegen;
 mod scan;
 
-pub use scan::{App, HandlerRoute, PageRoute, Segment};
+pub use scan::{ActionRoute, App, HandlerRoute, PageRoute, Segment};
 
 /// A problem with the `app/` folder, naming the files involved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +104,9 @@ pub fn generate(app_dir: &Path, out_file: &Path) -> Result<(), RouterError> {
 /// # Errors
 ///
 /// Fails when the folder is missing or unreadable, a folder name is not a valid URL segment or
-/// parameter, two pages resolve to one URL, a folder has both `page.rs` and `route.rs`, or a
-/// page or handler file is missing the function it must define.
+/// parameter, two pages resolve to one URL, a folder has both `page.rs` and `route.rs`, a page,
+/// layout, handler or actions file is missing the function it must define, or two actions share
+/// a name.
 pub fn scan(app_dir: &Path) -> Result<App, RouterError> {
     scan::scan(app_dir)
 }

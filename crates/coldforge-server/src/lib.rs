@@ -156,6 +156,23 @@ impl<S: Send + Sync> FromRequestParts<S> for Children {
     }
 }
 
+/// A server action: a `POST` endpoint made with `#[action]`.
+///
+/// `#[action] async fn sign(...)` makes `sign` a unit struct implementing this. The router
+/// generated from `app/` mounts every action found there at its [`PATH`](Action::PATH).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an action",
+    label = "expected a function marked `#[action]`",
+    note = "mark the function with `#[action]` and put it in `page.rs`, `layout.rs` or \
+            `actions.rs` under `app/`"
+)]
+pub trait Action: Copy + Send + Sync + 'static {
+    /// The function's name, like `sign`.
+    const NAME: &'static str;
+    /// Where it is mounted: `/_cf/action/` and a hash of [`NAME`](Action::NAME).
+    const PATH: &'static str;
+}
+
 /// Compose `layouts` (outermost first) around `page` and answer with the HTML.
 #[must_use]
 pub fn respond(layouts: Vec<View>, page: View) -> Response {

@@ -83,15 +83,27 @@ pub struct HandlerRoute {
     pub methods: Vec<String>,
 }
 
+/// A server action: a function marked `#[action]` in `page.rs`, `layout.rs`, `route.rs` or
+/// `actions.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRoute {
+    /// The module it is in, an index into [`App::modules`].
+    pub module: usize,
+    /// The function name, as written (a raw identifier keeps its `r#`).
+    pub name: String,
+}
+
 /// Everything found in `app/`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct App {
-    /// Every layout, page and handler file.
+    /// Every layout, page, handler and actions file.
     pub modules: Vec<SourceFile>,
     /// Pages, in folder order.
     pub pages: Vec<PageRoute>,
     /// Handlers, in folder order.
     pub handlers: Vec<HandlerRoute>,
+    /// Actions, in folder order, then in file order.
+    pub actions: Vec<ActionRoute>,
 }
 
 impl App {
@@ -152,6 +164,24 @@ impl Scanner {
         self.app.modules.len() - 1
     }
 
+    /// Record the `#[action]` functions of `module`. A file that does not parse has none here:
+    /// rustc reports the syntax error.
+    fn add_actions(&mut self, module: usize, file: Option<&syn::File>) {
+        let Some(file) = file else {
+            return;
+        };
+        for item in &file.items {
+            if let syn::Item::Fn(function) = item {
+                if has_attribute(&function.attrs, "action") {
+                    self.app.actions.push(ActionRoute {
+                        module,
+                        name: function.sig.ident.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
     fn walk(
         &mut self,
         dir: &Path,
@@ -164,8 +194,10 @@ impl Scanner {
         let layout = dir.join("layout.rs");
         if layout.is_file() {
             let shown = format!("{display}/layout.rs");
-            require_attribute(&layout, &shown, "layout")?;
-            layouts.push(self.add_module(layout, shown));
+            let source = require_attribute(&layout, &shown, "layout")?;
+            let module = self.add_module(layout, shown);
+            self.add_actions(module, source.as_ref());
+            layouts.push(module);
         }
 
         let page = dir.join("page.rs");
@@ -182,6 +214,7 @@ impl Scanner {
             let param_types = infer_param_types(source.as_ref(), segments);
             let variant = variant_name(segments);
             let module = self.add_module(page, shown);
+            self.add_actions(module, source.as_ref());
             self.app.pages.push(PageRoute {
                 segments: segments.to_vec(),
                 layouts: layouts.clone(),
@@ -192,13 +225,22 @@ impl Scanner {
         }
         if route.is_file() {
             let shown = format!("{display}/route.rs");
-            let methods = handler_methods(&route, &shown)?;
+            let (methods, source) = handler_methods(&route, &shown)?;
             let module = self.add_module(route, shown);
+            self.add_actions(module, Some(&source));
             self.app.handlers.push(HandlerRoute {
                 segments: segments.to_vec(),
                 module,
                 methods,
             });
+        }
+
+        let actions = dir.join("actions.rs");
+        if actions.is_file() {
+            let shown = format!("{display}/actions.rs");
+            let source = require_attribute(&actions, &shown, "action")?;
+            let module = self.add_module(actions, shown);
+            self.add_actions(module, source.as_ref());
         }
 
         for (name, path) in subfolders(dir, display)? {
@@ -324,23 +366,35 @@ fn require_attribute(
         return Ok(None);
     };
     let found = file.items.iter().any(|item| match item {
-        syn::Item::Fn(function) => function
-            .attrs
-            .iter()
-            .any(|attr| attr.path().segments.last().is_some_and(|s| s.ident == kind)),
+        syn::Item::Fn(function) => has_attribute(&function.attrs, kind),
         _ => false,
     });
     if !found {
+        let example = match kind {
+            "action" => {
+                "#[action]\n    async fn save(Form(input): Form<Input>) -> Redirect { ... }"
+            }
+            "layout" => {
+                "#[layout]\n    async fn layout(children: Children) -> View { view! { ... } }"
+            }
+            _ => "#[page]\n    async fn page() -> View { view! { ... } }",
+        };
         return Err(RouterError::new(format!(
-            "{display} has no #[{kind}] function. Add one, for example:\n\n    \
-             #[{kind}]\n    async fn {kind}() -> View {{ view! {{ ... }} }}"
+            "{display} has no #[{kind}] function. Add one, for example:\n\n    {example}"
         )));
     }
     Ok(Some(file))
 }
 
-/// The HTTP methods a `route.rs` defines.
-fn handler_methods(path: &Path, display: &str) -> Result<Vec<String>, RouterError> {
+/// Whether `attrs` has `#[kind]` (by its last path segment, so `#[coldforge::page]` counts).
+fn has_attribute(attrs: &[syn::Attribute], kind: &str) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.path().segments.last().is_some_and(|s| s.ident == kind))
+}
+
+/// The HTTP methods a `route.rs` defines, and the parsed file.
+fn handler_methods(path: &Path, display: &str) -> Result<(Vec<String>, syn::File), RouterError> {
     let source = std::fs::read_to_string(path)
         .map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
     let file = syn::parse_file(&source)
@@ -351,7 +405,7 @@ fn handler_methods(path: &Path, display: &str) -> Result<Vec<String>, RouterErro
             continue;
         };
         let name = function.sig.ident.to_string();
-        if !METHODS.contains(&name.as_str()) {
+        if !METHODS.contains(&name.as_str()) || has_attribute(&function.attrs, "action") {
             continue;
         }
         if matches!(function.vis, syn::Visibility::Inherited) {
@@ -368,7 +422,7 @@ fn handler_methods(path: &Path, display: &str) -> Result<Vec<String>, RouterErro
             METHODS.join(", ")
         )));
     }
-    Ok(methods)
+    Ok((methods, file))
 }
 
 /// The Rust type of each parameter, read from the page's `Path<...>` extractor.
@@ -532,6 +586,19 @@ fn check_conflicts(app: &App) -> Result<(), RouterError> {
             )));
         }
         variants.insert(&page.variant, page.module);
+    }
+
+    let mut actions: HashMap<&str, usize> = HashMap::new();
+    for action in &app.actions {
+        let name = action.name.trim_start_matches("r#");
+        if let Some(&other) = actions.get(name) {
+            return Err(RouterError::new(format!(
+                "two actions named `{name}`: in {} and {}. Every action is also \
+                 `crate::actions::{name}` and its URL comes from its name, so rename one of them",
+                app.modules[other].display, app.modules[action.module].display
+            )));
+        }
+        actions.insert(name, action.module);
     }
     Ok(())
 }
