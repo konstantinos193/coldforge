@@ -1,0 +1,3 @@
+# CONTRIBUTING: no unwrap() or expect() outside tests. Inside tests they are the clearest failure.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

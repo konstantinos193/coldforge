@@ -1,0 +1,22 @@
+[package]
+name = "coldforge-pipeline-tests"
+description = "Fixture app that tests the request pipeline: concurrency, errors, extractors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+coldforge = { path = "../../crates/coldforge" }
+tokio = { workspace = true, features = ["sync"] }
+
+[build-dependencies]
+coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
