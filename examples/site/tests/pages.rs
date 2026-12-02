@@ -76,7 +76,7 @@ async fn docs_pages_chain_from_installation_to_the_roadmap() {
         seen.push(path.clone());
     }
     assert_eq!(seen.last().unwrap(), &Route::Roadmap.href(), "{seen:?}");
-    assert_eq!(seen.len(), 10, "{seen:?}");
+    assert_eq!(seen.len(), 11, "{seen:?}");
 }
 
 #[tokio::test]

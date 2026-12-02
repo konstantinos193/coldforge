@@ -32,6 +32,11 @@ hmac = "0.12"
 sha2 = "0.10"
 subtle = "2"
 
+# Sessions
+base64 = "0.22"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+serde_json = "1"
+
 # Build time and macros
 proc-macro2 = "1"
 quote = "1"

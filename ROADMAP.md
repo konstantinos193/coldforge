@@ -102,6 +102,23 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 - [ ] After a failed post the address bar shows `/_cf/action/<hash>`, as with any form re-rendered from a POST. Relative links on such a page resolve against it; use `Route` links.
 - [ ] Two tabs opened at the same moment on a first visit can each be given a different token; the one whose cookie lost is refused once and works after a reload.
 
+## Ready for a first app
+
+What a server-rendered app with sign-in and forms needs before anyone builds one on Coldforge. Done ahead of M3, M6 and M7, which such an app can live without.
+
+- [x] Sessions: `Session` in pages, layouts, actions, handlers and middleware, with typed values, flash messages and `clear` for signing out. Usage is in README's "Sessions".
+  - Kept in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET` (HMAC, so it never equals the CSRF key). No store to run; every instance with the secret reads it.
+  - Loaded once per request by the generated router, before `middleware.rs`; written back only when it changed. A form re-rendered after `Invalid` sees the action's session.
+  - Lasts 14 days after the last write, renewed when used after half of that. Over 4000 bytes as a cookie answers `500` rather than dropping data.
+  - Any page that uses it gets `Cache-Control: private`, so it is neither shared-cached nor compressed.
+  - `examples/hello` flashes a note after a booking request; the acceptance test checks it shows once.
+- [ ] A form whose `Form<T>` cannot parse shows the form again with errors, not Axum's plain `422`.
+- [ ] Multipart forms (file uploads) carry the CSRF token in the form body.
+- [ ] Stylesheets: global CSS from `styles/`, content-hashed asset URLs with long cache headers, Tailwind through its standalone CLI.
+- [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
+- [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
+- [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
+
 ## Later milestones
 
 ### M3: Islands
@@ -155,6 +172,6 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 ### M8: Ship v0.1
 
 - [ ] One binary with every asset embedded, and a generated distroless Dockerfile.
-- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, ten docs pages and this roadmap, with no JavaScript.
+- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
 - [ ] Final name check: GitHub org, domains, trademark.

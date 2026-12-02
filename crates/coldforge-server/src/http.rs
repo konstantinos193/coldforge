@@ -108,9 +108,11 @@ impl Predicate for PublicCompression {
     }
 }
 
-#[doc = "Install compression and request IDs outside application middleware."]
+#[doc = "Install sessions, compression and request IDs outside application middleware."]
 pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
     router
+        // Inside compression, so a response that sets the session cookie is never compressed.
+        .layer(from_fn(crate::session::layer))
         .layer(CompressionLayer::new().compress_when(PublicCompression))
         .layer(from_fn(request_context))
 }

@@ -121,12 +121,32 @@ async fn booking_form_validates_redirects_and_is_csrf_protected() {
     let reply = ask(&state, &reply, &cookie, "Ada", "3").await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.html);
     assert_eq!(reply.location.as_deref(), Some("/rooms/1"));
-    let page = get(&state, "/rooms/1", Some(&cookie)).await;
+    // The action left a note in the session cookie, encrypted.
+    let session = reply.set_cookie.expect("the session cookie");
+    assert!(session.starts_with("cf_session="), "{session}");
+    assert!(!session.contains("Ada"));
+    let session = session.split(';').next().unwrap();
+    let cookies = format!("{cookie}; {session}");
+    let page = get(&state, "/rooms/1", Some(&cookies)).await;
     assert!(
         page.html
             .contains("<p class=\"requests\">1 requests so far.</p>")
     );
     assert!(!page.html.contains("class=\"error\""));
+    assert!(
+        page.html
+            .contains(r#"<p class="notice">Thanks Ada, we got your request.</p>"#),
+        "{}",
+        page.html
+    );
+    // Shown once: the page deletes the note, and the next visit has none.
+    let deleted = page.set_cookie.clone().expect("the session cookie deleted");
+    assert!(
+        deleted.starts_with("cf_session=; Path=/; Max-Age=0"),
+        "{deleted}"
+    );
+    let again = get(&state, "/rooms/1", Some(&cookie)).await;
+    assert!(!again.html.contains("class=\"notice\""));
 
     // Without the cookie the same form is refused: another site cannot post it for you.
     let reply = ask(&state, &page, "", "Mallory", "2").await;

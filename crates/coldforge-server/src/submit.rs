@@ -23,7 +23,7 @@ use coldforge_view::escape;
 use tower::ServiceExt;
 
 use crate::invalid::{Invalid, Submission};
-use crate::{Action, Error, csrf};
+use crate::{Action, Error, Session, csrf};
 
 /// The form field that says which page a form was on.
 const PAGE_FIELD: &str = "_cf_page";
@@ -60,7 +60,7 @@ impl FormContext {
                 .uri
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), ToString::to_string),
-            secure: is_https(parts),
+            secure: is_https(&parts.uri, &parts.headers),
         }
     }
 
@@ -88,15 +88,13 @@ impl FormContext {
 }
 
 /// Whether the request reached us over HTTPS, directly or through a proxy that says so.
-fn is_https(parts: &Parts) -> bool {
-    let forwarded_proto = parts
-        .headers
+pub(crate) fn is_https(uri: &Uri, headers: &HeaderMap) -> bool {
+    let forwarded_proto = headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(',').next())
         .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
-    let forwarded = parts
-        .headers
+    let forwarded = headers
         .get(header::FORWARDED)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(',').next())
@@ -107,7 +105,7 @@ fn is_https(parts: &Parts) -> bool {
                     .is_some_and(|(k, v)| k.eq_ignore_ascii_case("proto") && v == "https")
             })
         });
-    parts.uri.scheme_str() == Some("https") || forwarded_proto || forwarded
+    uri.scheme_str() == Some("https") || forwarded_proto || forwarded
 }
 
 /// A path on this site that a form may name as its page: absolute, not `//host` or `/\host`, and
@@ -208,6 +206,7 @@ where
     }
 
     let headers = parts.headers.clone();
+    let session = parts.extensions.get::<Session>().cloned();
     let mut response = handle(Request::from_parts(parts, body)).await;
 
     if let Some(invalid) = response.extensions_mut().remove::<Invalid>() {
@@ -219,7 +218,7 @@ where
             old,
             invalid,
         };
-        return match render_again(&page, headers, submission, state, pages).await {
+        return match render_again(&page, headers, session, submission, state, pages).await {
             Some(rendered) => rendered,
             None => response,
         };
@@ -234,10 +233,12 @@ where
 }
 
 /// Render `page` again for a failed post, as the browser would get it, with `422` instead of
-/// `200`. `None` if `page` is not a page that renders (a `route.rs` handler, or gone).
+/// `200`. `None` if `page` is not a page that renders (a `route.rs` handler, or gone). The page
+/// sees the action's session, with anything the action wrote to it.
 async fn render_again<S>(
     page: &str,
     headers: HeaderMap,
+    session: Option<Session>,
     submission: Submission,
     state: &S,
     pages: fn() -> Router<S>,
@@ -257,6 +258,9 @@ where
         request.headers_mut().remove(body_header);
     }
     request.extensions_mut().insert(Arc::new(submission));
+    if let Some(session) = session {
+        request.extensions_mut().insert(session);
+    }
 
     let Ok(mut response) = pages().with_state(state.clone()).oneshot(request).await;
     if response.status() != StatusCode::OK {
@@ -314,15 +318,15 @@ mod tests {
 
     #[test]
     fn https_is_read_from_the_request_or_the_proxy() {
-        let plain = parts(axum::http::Request::get("/"));
-        assert!(!is_https(&plain));
+        let https = |parts: Parts| is_https(&parts.uri, &parts.headers);
+        assert!(!https(parts(axum::http::Request::get("/"))));
         let proxied = parts(axum::http::Request::get("/").header("x-forwarded-proto", "https"));
-        assert!(is_https(&proxied));
+        assert!(https(proxied));
         let forwarded =
             parts(axum::http::Request::get("/").header("forwarded", "for=1.2.3.4;proto=https"));
-        assert!(is_https(&forwarded));
+        assert!(https(forwarded));
         let direct = parts(axum::http::Request::get("https://example.com/"));
-        assert!(is_https(&direct));
+        assert!(https(direct));
     }
 
     #[test]
