@@ -28,7 +28,7 @@ use crate::{Action, Error, Session, csrf};
 /// The form field that says which page a form was on.
 const PAGE_FIELD: &str = "_cf_page";
 /// Fields starting with this belong to Coldforge, not to the action.
-const RESERVED_PREFIX: &str = "_cf_";
+pub(crate) const RESERVED_PREFIX: &str = "_cf_";
 /// The largest form an action reads, like Axum's default body limit.
 const FORM_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -132,6 +132,31 @@ pub(crate) fn is_urlencoded(headers: &HeaderMap) -> bool {
         })
 }
 
+/// The boundary of a `multipart/form-data` body, if the request has one.
+fn multipart_boundary(headers: &HeaderMap) -> Option<String> {
+    let content_type = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+    multer::parse_boundary(content_type).ok()
+}
+
+/// Every text field of a multipart body (fields without a file name), in order.
+async fn text_fields(
+    bytes: axum::body::Bytes,
+    boundary: String,
+) -> Result<Vec<(String, String)>, multer::Error> {
+    let mut multipart = multer::Multipart::new(Body::from(bytes).into_data_stream(), boundary);
+    let mut fields = Vec::new();
+    while let Some(field) = multipart.next_field().await? {
+        if field.file_name().is_some() {
+            continue;
+        }
+        let Some(name) = field.name().map(str::to_owned) else {
+            continue;
+        };
+        fields.push((name, field.text().await?));
+    }
+    Ok(fields)
+}
+
 fn refused() -> Response {
     Error::new(
         StatusCode::FORBIDDEN,
@@ -193,6 +218,27 @@ where
             .headers
             .insert(header::CONTENT_LENGTH, encoded.len().into());
         Body::from(encoded)
+    } else if let Some(boundary) = multipart_boundary(&parts.headers) {
+        // An upload: read it whole (it goes to the action afterwards), and take the token, the
+        // page and the text fields out of it. The `_cf_` fields stay in the body; `Multipart`
+        // skips them for the action.
+        let Ok(bytes) = to_bytes(body, crate::multipart::UPLOAD_LIMIT).await else {
+            return Error::new(StatusCode::PAYLOAD_TOO_LARGE, "The upload is too large.")
+                .into_response();
+        };
+        let Ok(fields) = text_fields(bytes.clone(), boundary).await else {
+            return Error::new(StatusCode::BAD_REQUEST, "The form could not be read.")
+                .into_response();
+        };
+        for (name, value) in fields {
+            match name.as_str() {
+                csrf::FIELD => submitted = Some(value),
+                PAGE_FIELD => page = local_page(&value),
+                reserved if reserved.starts_with(RESERVED_PREFIX) => {}
+                _ => old.push((name, value)),
+            }
+        }
+        Body::from(bytes)
     } else {
         body
     };

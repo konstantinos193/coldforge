@@ -27,6 +27,7 @@ mod form;
 mod http;
 mod invalid;
 mod metadata;
+pub mod multipart;
 pub use metadata::{IntoMetadata, extract_metadata};
 
 pub use http::{StaticAsset, http_layers, static_response, trace_routes};
@@ -41,6 +42,7 @@ pub use body::Form;
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use form::{ActionForm, ActionFormProps};
 pub use invalid::{FormState, Invalid};
+pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
 pub use session::Session;
 pub use submit::{FormContext, run_action};

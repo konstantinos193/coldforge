@@ -474,3 +474,97 @@ async fn actions_can_be_called_directly() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(state.entries(), ["Grace"]);
 }
+
+/// A `multipart/form-data` body as a browser sends it: `(name, file name, value)`.
+fn multipart(fields: &[(&str, Option<&str>, &str)]) -> String {
+    let mut body = String::new();
+    for (name, file, value) in fields {
+        body.push_str("--BoUnDaRy\r\n");
+        match file {
+            Some(file) => body.push_str(&format!(
+                "Content-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\n\
+                 Content-Type: application/octet-stream\r\n\r\n"
+            )),
+            None => body.push_str(&format!(
+                "Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+            )),
+        }
+        body.push_str(value);
+        body.push_str("\r\n");
+    }
+    body.push_str("--BoUnDaRy--\r\n");
+    body
+}
+
+impl Browser {
+    /// Send the upload form on `page` with a caption and a file, as multipart.
+    async fn upload(&mut self, page: &Reply, caption: &str, file: Option<(&str, &str)>) -> Reply {
+        let form = &forms(&page.body)[0];
+        let mut fields: Vec<(&str, Option<&str>, &str)> = form
+            .hidden
+            .iter()
+            .map(|(name, value)| (name.as_str(), None, value.as_str()))
+            .collect();
+        fields.push(("caption", None, caption));
+        if let Some((name, contents)) = file {
+            fields.push(("photo", Some(name), contents));
+        }
+        let request = Request::post(&form.action)
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=BoUnDaRy",
+            )
+            .body(Body::from(multipart(&fields)))
+            .unwrap();
+        self.send(request).await
+    }
+}
+
+#[tokio::test]
+async fn upload_forms_post_multipart_with_the_token_in_the_body() {
+    let state = AppState::new();
+    let mut browser = Browser::new(&state);
+    let page = browser.get("/uploads").await;
+    assert!(
+        page.body.contains(r#"enctype="multipart/form-data""#),
+        "{}",
+        page.body
+    );
+
+    // The token travels as a multipart field, and the action sees only its own fields.
+    let reply = browser
+        .upload(&page, "A cat", Some(("cat.txt", "meow")))
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.location.as_deref(), Some("/uploads"));
+    assert_eq!(
+        state.uploads(),
+        [("A cat".to_owned(), "cat.txt".to_owned(), 4)]
+    );
+
+    // Invalid: the page again, with the error and the caption that was typed.
+    let page = browser.get("/uploads").await;
+    let reply = browser.upload(&page, "   ", None).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reply.body.starts_with("<body>"), "{}", reply.body);
+    assert!(
+        reply
+            .body
+            .contains(r#"<p class="error">Write a caption</p>"#),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(r#"<input name="caption" value="   ">"#),
+        "{}",
+        reply.body
+    );
+
+    // Without the cookie the same upload is refused.
+    browser.cookie = None;
+    let reply = browser
+        .upload(&page, "Mallory", Some(("evil.txt", "x")))
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(state.uploads().len(), 1);
+}

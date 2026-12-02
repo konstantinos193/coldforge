@@ -26,17 +26,24 @@ use crate::Action;
 ///
 /// `action` takes only an action, never a URL string, so a form cannot post somewhere nothing
 /// answers.
+///
+/// For file inputs, add `files={true}`: the form is sent as `multipart/form-data`, and the action
+/// reads it with [`Multipart`](crate::Multipart) instead of `Form<T>`.
 #[allow(non_snake_case)]
 #[must_use]
 pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
     let ActionFormProps {
         action: _,
         children,
+        files,
         attributes,
     } = props;
     let mut out = HtmlWriter::new();
     out.raw(r#"<form method="post""#);
     out.attribute("action", A::PATH);
+    if files {
+        out.attribute("enctype", "multipart/form-data");
+    }
     attributes
         .remove("method")
         .remove("action")
@@ -56,6 +63,8 @@ pub struct ActionFormProps<A> {
     pub action: A,
     /// The form's fields and buttons.
     pub children: View,
+    /// Send the form as `multipart/form-data`, for file inputs.
+    pub files: bool,
     #[doc = "Additional form attributes. Protocol attributes cannot be overridden."]
     pub attributes: Attributes,
 }
@@ -65,6 +74,7 @@ pub struct ActionFormProps<A> {
 pub struct ActionFormPropsBuilder<A> {
     action: A,
     children: View,
+    files: bool,
     attributes: Attributes,
 }
 
@@ -74,6 +84,7 @@ impl ActionFormProps<()> {
         ActionFormPropsBuilder {
             action: (),
             children: View::empty(),
+            files: false,
             attributes: Attributes::new(),
         }
     }
@@ -85,11 +96,13 @@ impl<A> ActionFormProps<A> {
         let Self {
             action,
             children,
+            files,
             attributes,
         } = self;
         ActionFormPropsBuilder {
             action,
             children,
+            files,
             attributes,
         }
     }
@@ -101,6 +114,7 @@ impl<A> ActionFormPropsBuilder<A> {
         ActionFormPropsBuilder {
             action,
             children: self.children,
+            files: self.files,
             attributes: self.attributes,
         }
     }
@@ -108,6 +122,12 @@ impl<A> ActionFormPropsBuilder<A> {
     #[doc = "Set form contents."]
     pub fn children(mut self, children: View) -> Self {
         self.children = children;
+        self
+    }
+
+    /// Send the form as `multipart/form-data`, for file inputs.
+    pub fn files(mut self, files: bool) -> Self {
+        self.files = files;
         self
     }
 
@@ -136,6 +156,7 @@ impl<A: Action> ActionFormPropsBuilder<A> {
         ActionFormProps {
             action: self.action,
             children: self.children,
+            files: self.files,
             attributes: self.attributes,
         }
     }
@@ -159,6 +180,7 @@ mod tests {
     fn renders_a_post_form_to_the_action() {
         let html = ActionForm(ActionFormProps {
             action: Sign,
+            files: false,
             attributes: Attributes::new(),
             children: View::text("<fields>"),
         })
@@ -170,11 +192,27 @@ mod tests {
     }
 
     #[test]
+    fn files_send_the_form_as_multipart() {
+        let html = ActionForm(ActionFormProps {
+            action: Sign,
+            files: true,
+            attributes: Attributes::new().set("enctype", "text/plain"),
+            children: View::empty(),
+        })
+        .into_html();
+        assert_eq!(
+            html,
+            r#"<form method="post" action="/_cf/action/0123456789abcdef" enctype="multipart/form-data"></form>"#
+        );
+    }
+
+    #[test]
     fn keeps_a_slot_in_its_children() {
         let mut children = HtmlWriter::new();
         Children.render(&mut children);
         let form = ActionForm(ActionFormProps {
             action: Sign,
+            files: false,
             attributes: Attributes::new(),
             children: children.finish(),
         });

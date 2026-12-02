@@ -12,6 +12,7 @@ const TOC: &[(&str, &str)] = &[
     ("action-form", "Post with ActionForm"),
     ("validation", "Validation"),
     ("redirects", "Redirects"),
+    ("uploads", "File uploads"),
     ("csrf", "CSRF protection"),
 ];
 
@@ -42,6 +43,31 @@ if form.name.trim().is_empty() {
     invalid.add("name", "Tell us your name");
 }
 invalid.check()?;"#;
+
+const UPLOAD: &str = r#"#[page]
+async fn page(form: FormState<upload>) -> View {
+    view! {
+        <ActionForm action={upload} files={true}>
+            <input name="caption" value={form.old("caption")} />
+            <input type="file" name="photo" />
+            <button>"Upload"</button>
+        </ActionForm>
+    }
+}
+
+#[action]
+async fn upload(mut form: Multipart) -> Result<Redirect> {
+    while let Some(field) = form.next_field().await? {
+        // Copy the name out: reading the contents consumes the field.
+        let name = field.name().unwrap_or_default().to_owned();
+        if name == "photo" {
+            let file = field.file_name().unwrap_or_default().to_owned();
+            let bytes = field.bytes().await?;
+            // ... store it
+        }
+    }
+    Ok(Redirect::back())
+}"#;
 
 #[page]
 fn page() -> View {
@@ -97,6 +123,21 @@ fn page() -> View {
                 <code>"Redirect::to(Route::Rooms)"</code> " goes to a typed route. Both answer 303, "
                 "so reloading does not post again. " <code>"Redirect::to_url"</code>
                 " takes a string when you need one."
+            </p>
+
+            <h2 id="uploads">"File uploads"</h2>
+            <p>
+                "Give the form " <code>"files={true}"</code> " and it is sent as "
+                <code>"multipart/form-data"</code> ". The action reads it with "
+                <code>"Multipart"</code> ", one field at a time, in the order of the form."
+            </p>
+            <Code file="app/photos/page.rs" code={UPLOAD} />
+            <p>
+                "The CSRF token travels in the upload like in any form, and Coldforge's own "
+                "fields are skipped, so the action sees only the form's inputs. An upload may be "
+                "at most 10 MiB and is held in memory; a larger one is refused with 413. When the "
+                "action answers " <code>"Invalid"</code> ", the text fields come back filled in; "
+                "file inputs are empty again, as in any browser."
             </p>
 
             <h2 id="csrf">"CSRF protection"</h2>

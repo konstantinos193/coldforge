@@ -98,7 +98,7 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 - [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; extend the `trybuild` coverage when improving these diagnostics.
 - [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
 - [x] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again. Fixed by Coldforge's own `Form` (see "Ready for a first app").
-- [ ] Multipart forms (file uploads) are not read by the CSRF check: they must send the token in the `x-cf-csrf` header for now.
+- [x] Multipart forms (file uploads) are not read by the CSRF check: they must send the token in the `x-cf-csrf` header for now. Fixed (see "Ready for a first app").
 - [ ] After a failed post the address bar shows `/_cf/action/<hash>`, as with any form re-rendered from a POST. Relative links on such a page resolve against it; use `Route` links.
 - [ ] Two tabs opened at the same moment on a first visit can each be given a different token; the one whose cookie lost is refused once and works after a reload.
 
@@ -116,7 +116,10 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - `coldforge::Form` (now the one in the prelude) reads the body like Axum's, but a missing field answers `Invalid` with "Fill in this field." on that field, a value of the wrong type "Enter a valid value.", and a field the type denies a message about the whole form. The action runner then renders the page again, as for any `Invalid`.
   - Field paths come from `serde_path_to_error`. Only the first problem is reported, in generic words: take fields as `String` and check them for your own wording.
   - On `GET` and `HEAD` it reads the query string; other methods need a urlencoded body, else `415`.
-- [ ] Multipart forms (file uploads) carry the CSRF token in the form body.
+- [x] Multipart forms (file uploads) carry the CSRF token in the form body.
+  - `<ActionForm action={upload} files={true}>` renders `enctype="multipart/form-data"`; the hidden fields come first, as in any `ActionForm`.
+  - The action runner reads the whole upload (at most `UPLOAD_LIMIT`, 10 MiB, else `413`), takes the token and the page from it, and keeps the text fields as old input, so `Invalid` shows the form again with them filled in.
+  - The action reads the fields with `coldforge::Multipart` (built on `multer`), which skips Coldforge's `_cf_` fields. Files are held in memory; streaming large uploads to disk is for later, as is a configurable limit.
 - [ ] Stylesheets: global CSS from `styles/`, content-hashed asset URLs with long cache headers, Tailwind through its standalone CLI.
 - [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
