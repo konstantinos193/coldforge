@@ -378,6 +378,7 @@ fn watch(
         ("app", RecursiveMode::Recursive),
         ("src", RecursiveMode::Recursive),
         ("public", RecursiveMode::Recursive),
+        ("styles", RecursiveMode::Recursive),
         ("Cargo.toml", RecursiveMode::NonRecursive),
         ("build.rs", RecursiveMode::NonRecursive),
     ];

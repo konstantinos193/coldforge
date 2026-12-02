@@ -36,7 +36,7 @@ fn new_project_compiles_as_generated() {
         "app/layout.rs",
         "app/page.rs",
         "app/not_found.rs",
-        "public/styles.css",
+        "styles/app.css",
         "README.md",
     ] {
         assert!(project.join(file).is_file(), "{file} is missing");

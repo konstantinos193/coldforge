@@ -1,0 +1,4 @@
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 24px; }
+nav a { margin-right: 12px; }
+.error { color: #b00020; }
+.notice { padding: 8px 12px; border-radius: 6px; background: #e8f5e9; }

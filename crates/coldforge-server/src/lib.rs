@@ -234,6 +234,12 @@ pub trait Action: Copy + Send + Sync + 'static {
     const PATH: &'static str;
 }
 
+/// The app's stylesheets, linked on every page by `<Head />`. The generated router attaches them
+/// to each request; they are the URL of the bundled `styles/` folder, when it has CSS.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Stylesheets(pub &'static [&'static str]);
+
 /// Compose `layouts` (outermost first) around `page` and answer with the HTML.
 ///
 /// When the page renders a form, its hidden fields are filled in from `form`, the CSRF cookie is
@@ -252,6 +258,13 @@ pub fn respond_with_metadata(
     form: &FormContext,
     metadata: coldforge_view::Metadata,
 ) -> Response {
+    let metadata = form
+        .stylesheets()
+        .iter()
+        .fold(coldforge_view::Metadata::new(), |all, href| {
+            all.stylesheet(*href)
+        })
+        .merge(metadata);
     let view = layouts
         .into_iter()
         .rev()

@@ -18,6 +18,9 @@ pub struct StaticAsset {
     pub bytes: &'static [u8],
     #[doc = "The precomputed weak entity tag."]
     pub etag: &'static str,
+    /// The URL changes whenever the contents do (`/_cf/styles.<hash>.css`), so browsers may keep
+    /// it for a year without asking again.
+    pub immutable: bool,
 }
 
 /// Whether `request` is for a file in `assets`, or has a path that is not valid UTF-8 once
@@ -68,7 +71,11 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
     headers.insert(header::ETAG, etag);
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=0, must-revalidate"),
+        HeaderValue::from_static(if asset.immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=0, must-revalidate"
+        }),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -156,11 +163,37 @@ mod tests {
     use super::*;
     use tower::ServiceExt;
 
-    static ASSETS: &[StaticAsset] = &[StaticAsset {
-        path: "/hello.txt",
-        bytes: b"hello",
-        etag: "W/\"abc\"",
-    }];
+    static ASSETS: &[StaticAsset] = &[
+        StaticAsset {
+            path: "/hello.txt",
+            bytes: b"hello",
+            etag: "W/\"abc\"",
+            immutable: false,
+        },
+        StaticAsset {
+            path: "/_cf/styles.0123.css",
+            bytes: b"body{}",
+            etag: "W/\"0123\"",
+            immutable: true,
+        },
+    ];
+
+    #[test]
+    fn hashed_assets_are_cached_for_a_year_and_others_revalidate() {
+        let get = |path| static_response(Request::get(path).body(Body::empty()).unwrap(), ASSETS);
+        assert_eq!(
+            get("/_cf/styles.0123.css").headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            get("/_cf/styles.0123.css").headers()[header::CONTENT_TYPE],
+            "text/css"
+        );
+        assert_eq!(
+            get("/hello.txt").headers()[header::CACHE_CONTROL],
+            "public, max-age=0, must-revalidate"
+        );
+    }
 
     #[tokio::test]
     async fn static_files_support_get_head_and_conditional_requests() {
