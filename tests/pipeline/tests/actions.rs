@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Integration tests: panics are failures.
 
 use coldforge::Action;
-use coldforge::axum::Form;
+use coldforge::Form;
 use coldforge::axum::body::{Body, to_bytes};
 use coldforge::axum::extract::State;
 use coldforge::axum::http::{Request, StatusCode, header};
@@ -325,6 +325,43 @@ async fn invalid_input_renders_the_page_again_with_errors_and_old_input() {
         reply.body
     );
     assert!(!reply.body.contains(r#"class="error""#), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_form_that_does_not_fit_its_type_renders_the_page_again() {
+    let state = AppState::new();
+    let (mut browser, page) = on_guestbook(&state).await;
+
+    // A field `Entry` does not know (it denies unknown fields): a message about the whole form.
+    let reply = browser
+        .submit(&page, sign::PATH, &[("nickname", "Ada")])
+        .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        reply
+            .body
+            .contains(r#"<p class="message">The form sent a field"#),
+        "{}",
+        reply.body
+    );
+
+    // No `name` field at all: `Form<Entry>` cannot be built, so the action never runs.
+    let reply = browser.submit(&reply, sign::PATH, &[]).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reply.body.starts_with("<body>"), "{}", reply.body);
+    assert!(
+        reply
+            .body
+            .contains(r#"<p class="error">Fill in this field.</p>"#),
+        "{}",
+        reply.body
+    );
+    assert!(state.entries().is_empty());
+
+    // The form shown again still works.
+    let reply = browser.submit(&reply, sign::PATH, &[("name", "Ada")]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(state.entries(), ["Ada"]);
 }
 
 #[tokio::test]

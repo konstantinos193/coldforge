@@ -83,6 +83,13 @@ fn page() -> View {
                 "so two forms on one page never mix their errors."
             </p>
             <Code code={VALIDATE} />
+            <p>
+                "When the body does not even fit the form's type (a missing field, or "
+                <code>"two"</code> " where it wants a number), " <code>"Form"</code>
+                " answers " <code>"Invalid"</code> " for you: the page shows \"Fill in this "
+                "field.\" or \"Enter a valid value.\" next to that field. For your own wording, "
+                "take the fields as " <code>"String"</code> " and check them as above."
+            </p>
 
             <h2 id="redirects">"Redirects"</h2>
             <p>

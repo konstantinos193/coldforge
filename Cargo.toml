@@ -25,6 +25,8 @@ tokio = { version = "1.47", features = ["macros", "net", "rt-multi-thread", "sig
 tracing = "0.1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 serde_urlencoded = "0.7"
+form_urlencoded = "1"
+serde_path_to_error = "0.1"
 
 # CSRF tokens
 getrandom = "0.4"

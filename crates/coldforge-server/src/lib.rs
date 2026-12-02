@@ -19,6 +19,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
+mod body;
 mod boundary;
 mod csrf;
 pub mod dev;
@@ -36,6 +37,7 @@ mod redirect;
 mod session;
 mod submit;
 
+pub use body::Form;
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use form::{ActionForm, ActionFormProps};
 pub use invalid::{FormState, Invalid};

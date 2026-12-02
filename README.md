@@ -99,6 +99,10 @@ Files in `public/` are served at the root URL, with content types, GET/HEAD supp
 
 The generated router installs gzip negotiation, server-generated `x-request-id` headers, and `http.request` tracing spans labelled with matched route templates, not raw URLs or queries. Responses with `Set-Cookie`, `Cache-Control: private` or `no-store` are not compressed, including CSRF-bearing forms. Install a tracing subscriber in your executable to collect spans.
 
+### Forms that do not fit their type
+
+`Form<T>` in the prelude is Coldforge's, not Axum's. When the body does not fit `T` (a missing field, `two` where `T` wants a number, a field a `deny_unknown_fields` type refuses), it answers `Invalid` instead of a plain `422`, so the form's page renders again with "Fill in this field." or "Enter a valid value." next to the field and the old input kept. Only the first problem is reported, in generic words; for your own messages and every problem at once, take the fields as `String` and validate them in the action.
+
 ### Sessions
 
 Take `Session` as an argument in a page, layout, action, `route.rs` handler or `middleware.rs`. It keeps typed values and one-time flash messages across requests:

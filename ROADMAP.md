@@ -97,7 +97,7 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 - [ ] `<ActionForm action="/x">` with a string literal fails with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `action={url}` gets the clear message.
 - [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; extend the `trybuild` coverage when improving these diagnostics.
 - [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
-- [ ] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again.
+- [x] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again. Fixed by Coldforge's own `Form` (see "Ready for a first app").
 - [ ] Multipart forms (file uploads) are not read by the CSRF check: they must send the token in the `x-cf-csrf` header for now.
 - [ ] After a failed post the address bar shows `/_cf/action/<hash>`, as with any form re-rendered from a POST. Relative links on such a page resolve against it; use `Route` links.
 - [ ] Two tabs opened at the same moment on a first visit can each be given a different token; the one whose cookie lost is refused once and works after a reload.
@@ -112,7 +112,10 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Lasts 14 days after the last write, renewed when used after half of that. Over 4000 bytes as a cookie answers `500` rather than dropping data.
   - Any page that uses it gets `Cache-Control: private`, so it is neither shared-cached nor compressed.
   - `examples/hello` flashes a note after a booking request; the acceptance test checks it shows once.
-- [ ] A form whose `Form<T>` cannot parse shows the form again with errors, not Axum's plain `422`.
+- [x] A form whose `Form<T>` cannot parse shows the form again with errors, not Axum's plain `422`.
+  - `coldforge::Form` (now the one in the prelude) reads the body like Axum's, but a missing field answers `Invalid` with "Fill in this field." on that field, a value of the wrong type "Enter a valid value.", and a field the type denies a message about the whole form. The action runner then renders the page again, as for any `Invalid`.
+  - Field paths come from `serde_path_to_error`. Only the first problem is reported, in generic words: take fields as `String` and check them for your own wording.
+  - On `GET` and `HEAD` it reads the query string; other methods need a urlencoded body, else `415`.
 - [ ] Multipart forms (file uploads) carry the CSRF token in the form body.
 - [ ] Stylesheets: global CSS from `styles/`, content-hashed asset URLs with long cache headers, Tailwind through its standalone CLI.
 - [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
