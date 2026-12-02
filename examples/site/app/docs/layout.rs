@@ -16,6 +16,7 @@ const GROUPS: [(&str, &[(Route, &str)]); 5] = [
             (Route::DocsRouteHandlers, "Route handlers"),
             (Route::DocsComponents, "Components"),
             (Route::DocsActions, "Actions and forms"),
+            (Route::DocsSessions, "Sessions"),
             (Route::DocsTesting, "Testing"),
         ],
     ),

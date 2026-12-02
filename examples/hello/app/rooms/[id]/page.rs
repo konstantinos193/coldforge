@@ -30,13 +30,16 @@ async fn page(
     })
 }
 
-/// Keeps a booking request, then shows the room again. On bad input, the room's page shows the
-/// form again with the errors and what was typed.
+/// Keeps a booking request, then shows the room again with a note saying so. On bad input, the
+/// room's page shows the form again with the errors and what was typed.
 #[action]
 async fn request_booking(
     State(state): State<AppState>,
+    session: Session,
     Form(form): Form<BookingForm>,
 ) -> Result<Redirect> {
-    state.request_booking(form.validate(&state)?);
+    let request = form.validate(&state)?;
+    session.flash("notice", format!("Thanks {}, we got your request.", request.name));
+    state.request_booking(request);
     Ok(Redirect::back())
 }

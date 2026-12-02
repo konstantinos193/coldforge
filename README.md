@@ -99,6 +99,29 @@ Files in `public/` are served at the root URL, with content types, GET/HEAD supp
 
 The generated router installs gzip negotiation, server-generated `x-request-id` headers, and `http.request` tracing spans labelled with matched route templates, not raw URLs or queries. Responses with `Set-Cookie`, `Cache-Control: private` or `no-store` are not compressed, including CSRF-bearing forms. Install a tracing subscriber in your executable to collect spans.
 
+### Sessions
+
+Take `Session` as an argument in a page, layout, action, `route.rs` handler or `middleware.rs`. It keeps typed values and one-time flash messages across requests:
+
+```rust
+#[action]
+async fn sign_in(session: Session, Form(input): Form<SignIn>) -> Result<Redirect> {
+    session.insert("user_id", check_password(&input).await?)?;
+    session.flash("notice", "Welcome back.");
+    Ok(Redirect::to(Route::Account))
+}
+
+#[layout]
+async fn layout(children: Children, session: Session) -> View {
+    let notice = session.take_flash("notice");
+    view! { {notice.map(|n| view! { <p class="notice">{n}</p> })} {children} }
+}
+```
+
+`get` reads a value back as the type asked for (`None` if missing or another type), `remove` takes it out, and `clear` forgets everything and deletes the cookie, for signing out. A "signed-in user" extractor built on `Session` is in the website's Sessions page.
+
+The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`: the visitor can neither read nor change it, and there is no store to run. Keep ids in it, not records; a session over the 4 KB cookie limit fails the request with a 500 instead of losing data. It lasts 14 days after the last write and is renewed when used after half of that; changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax` and `Secure` behind HTTPS, is written only when the session changes, and any page that uses the session is sent `Cache-Control: private`.
+
 ### Components and attributes
 
 Component props are required unless marked with `#[prop(optional)]` (uses `Default`) or `#[prop(default = expression)]`:

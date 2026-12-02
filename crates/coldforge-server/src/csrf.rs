@@ -33,7 +33,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// The server key, or `None` if the system could not supply randomness for one. Without a key no
 /// token is minted or accepted, so every action is refused: CSRF protection fails closed.
-fn key() -> Option<&'static [u8; 32]> {
+pub(crate) fn key() -> Option<&'static [u8; 32]> {
     static KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
     KEY.get_or_init(|| match std::env::var("COLDFORGE_SECRET") {
         Ok(secret) if secret.len() >= 32 => Some(Sha256::digest(secret.as_bytes()).into()),
@@ -55,7 +55,7 @@ fn key() -> Option<&'static [u8; 32]> {
     .as_ref()
 }
 
-fn random<const N: usize>() -> Option<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> Option<[u8; N]> {
     let mut bytes = [0; N];
     match getrandom::fill(&mut bytes) {
         Ok(()) => Some(bytes),
@@ -96,16 +96,24 @@ pub(crate) fn is_signed(token: &str) -> bool {
     mac(key, &nonce).is_some_and(|mac| mac.verify_slice(&tag).is_ok())
 }
 
-/// Every value of the `cf_csrf` cookie the request carries.
-pub(crate) fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+/// Every value of the cookie called `name` that the request carries.
+pub(crate) fn cookie_values<'a>(
+    headers: &'a HeaderMap,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> {
     headers
         .get_all(header::COOKIE)
         .into_iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|line| line.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter(|(name, _)| *name == COOKIE)
+        .filter(move |(cookie, _)| *cookie == name)
         .map(|(_, value)| value)
+}
+
+/// Every value of the `cf_csrf` cookie the request carries.
+pub(crate) fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    cookie_values(headers, COOKIE)
 }
 
 /// The request's signed cookie token, if it has one.

@@ -1,0 +1,666 @@
+//! Sessions: small per-visitor data kept in an encrypted cookie.
+//!
+//! The whole session lives in the `cf_session` cookie, encrypted and authenticated with
+//! XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. The browser holds it but can
+//! neither read nor change it, and every instance with the same secret reads it, so there is no
+//! store to run. The price: it must stay small (a cookie is at most about 4 KB), and a session
+//! cannot be revoked from the server before it expires. Keep ids in it, not records.
+//!
+//! The generated router loads the cookie once per request, before `middleware.rs`, and writes it
+//! back only when something changed. Pages, layouts, actions, handlers and middleware all see the
+//! same [`Session`], so a value set in an action is there for the page it redirects to.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use hmac::{Hmac, Mac};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::Sha256;
+
+use crate::{Error, csrf};
+
+/// The cookie that holds the session.
+const COOKIE: &str = "cf_session";
+/// How long a session lasts after it was last written: 14 days.
+pub const MAX_AGE_SECONDS: u64 = 14 * 24 * 60 * 60;
+/// Browsers keep cookies up to 4096 bytes, name and attributes included.
+const MAX_COOKIE_LEN: usize = 4000;
+const NONCE_LEN: usize = 24;
+
+/// What the cookie decrypts to.
+#[derive(Serialize, Deserialize, Default)]
+struct Stored {
+    /// When it expires, in seconds since 1970.
+    exp: u64,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    data: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    flash: BTreeMap<String, String>,
+}
+
+struct Inner {
+    stored: Stored,
+    /// The browser sent a valid session cookie.
+    from_cookie: bool,
+    /// Something was written, so the cookie must be sent again (or removed).
+    changed: bool,
+    /// A page read or wrote the session, so the response depends on who asked.
+    used: bool,
+    secure: bool,
+}
+
+/// The visitor's session: typed values that last across requests, and flash messages that last
+/// until they are shown.
+///
+/// Take it as an argument in a page, layout, action, `route.rs` handler or `middleware.rs`:
+///
+/// ```ignore
+/// #[action]
+/// async fn sign_in(session: Session, Form(input): Form<SignIn>) -> Result<Redirect> {
+///     let user = check_password(&input).await?;
+///     session.insert("user_id", user.id)?;
+///     session.flash("notice", "Welcome back.");
+///     Ok(Redirect::to(Route::Home))
+/// }
+///
+/// #[layout]
+/// async fn layout(children: Children, session: Session) -> View {
+///     let notice = session.take_flash("notice");
+///     view! { /* ... */ }
+/// }
+/// ```
+///
+/// The data is encrypted, so the visitor cannot read or forge it, but it lives in a cookie: keep it
+/// small (ids, not records). A session lasts 14 days after it was last written, and is renewed
+/// when used after half of that. Any page that uses it is sent `Cache-Control: private`.
+#[derive(Clone)]
+pub struct Session {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The values may be secrets: show only their names.
+        let inner = self.lock_quiet();
+        f.debug_struct("Session")
+            .field("keys", &inner.stored.data.keys().collect::<Vec<_>>())
+            .field("flash", &inner.stored.flash.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        let mut inner = self.lock_quiet();
+        inner.used = true;
+        inner
+    }
+
+    fn lock_quiet(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The value stored under `key`, or `None` if there is none or it is not a `T`.
+    #[must_use]
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let inner = self.lock();
+        let value = inner.stored.data.get(key)?;
+        T::deserialize(value).ok()
+    }
+
+    /// Whether a value is stored under `key`.
+    #[must_use]
+    pub fn contains(&self, key: &str) -> bool {
+        self.lock().stored.data.contains_key(key)
+    }
+
+    /// Store `value` under `key`, replacing what was there.
+    ///
+    /// # Errors
+    ///
+    /// Fails (a 500) if `value` cannot be turned into JSON, like a map with non-string keys.
+    pub fn insert<T: Serialize>(&self, key: impl Into<String>, value: T) -> Result<(), Error> {
+        let value = serde_json::to_value(value)?;
+        let mut inner = self.lock();
+        inner.stored.data.insert(key.into(), value);
+        inner.changed = true;
+        Ok(())
+    }
+
+    /// Take the value under `key` out of the session.
+    pub fn remove<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let mut inner = self.lock();
+        let value = inner.stored.data.remove(key)?;
+        inner.changed = true;
+        T::deserialize(value).ok()
+    }
+
+    /// Forget everything, flash messages included, and delete the cookie. Use it to sign out.
+    pub fn clear(&self) {
+        let mut inner = self.lock();
+        inner.stored.data.clear();
+        inner.stored.flash.clear();
+        inner.changed = true;
+    }
+
+    /// Leave a message for the next page that asks for it with [`take_flash`](Self::take_flash),
+    /// like "Saved." before a redirect.
+    pub fn flash(&self, key: impl Into<String>, message: impl Into<String>) {
+        let mut inner = self.lock();
+        inner.stored.flash.insert(key.into(), message.into());
+        inner.changed = true;
+    }
+
+    /// The flash message under `key`, removed so it shows once.
+    #[must_use]
+    pub fn take_flash(&self, key: &str) -> Option<String> {
+        let mut inner = self.lock();
+        let message = inner.stored.flash.remove(key)?;
+        inner.changed = true;
+        Some(message)
+    }
+
+    /// Read the session from the request's cookies. An expired, forged or unreadable cookie gives
+    /// an empty session.
+    pub(crate) fn load(headers: &HeaderMap, secure: bool, now: u64) -> Self {
+        let stored = csrf::cookie_values(headers, COOKIE).find_map(|value| open(value, now));
+        let from_cookie = stored.is_some();
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                stored: stored.unwrap_or_default(),
+                from_cookie,
+                changed: false,
+                used: false,
+                secure,
+            })),
+        }
+    }
+
+    /// Write the session into `response`: the cookie if it changed (or is due for renewal), and
+    /// `Cache-Control: private` if the page used it.
+    pub(crate) fn save(&self, response: &mut Response, now: u64) -> Result<(), Error> {
+        let mut inner = self.lock_quiet();
+        if !inner.used {
+            return Ok(());
+        }
+        mark_private(response.headers_mut());
+        let renew = inner.from_cookie && inner.stored.exp.saturating_sub(now) < MAX_AGE_SECONDS / 2;
+        if !inner.changed && !renew {
+            return Ok(());
+        }
+        let empty = inner.stored.data.is_empty() && inner.stored.flash.is_empty();
+        let cookie = if empty {
+            if !inner.from_cookie {
+                return Ok(());
+            }
+            format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+        } else {
+            inner.stored.exp = now.saturating_add(MAX_AGE_SECONDS);
+            let value = seal(&inner.stored)?;
+            format!("{COOKIE}={value}; Path=/; Max-Age={MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax")
+        };
+        let cookie = if inner.secure {
+            cookie + "; Secure"
+        } else {
+            cookie
+        };
+        if cookie.len() > MAX_COOKIE_LEN {
+            return Err(Error::internal(format!(
+                "the session is {} bytes as a cookie, over the {MAX_COOKIE_LEN} browsers keep: \
+                 store ids in it, not records",
+                cookie.len()
+            )));
+        }
+        let cookie = HeaderValue::try_from(cookie)
+            .map_err(|_| Error::internal("the session cookie is not a valid header"))?;
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+        Ok(())
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Session {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
+        if let Some(session) = parts.extensions.get::<Self>() {
+            return Ok(session.clone());
+        }
+        if key().is_none() {
+            return Err(Error::internal("sessions need a key, and there is none").into_response());
+        }
+        Err(Error::internal(
+            "no session on this request: serve the router from `coldforge::app!()`, which \
+             installs them",
+        )
+        .into_response())
+    }
+}
+
+impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Session {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Infallible> {
+        Ok(parts.extensions.get::<Self>().cloned())
+    }
+}
+
+/// The layer that loads the session before the app runs and saves it after.
+pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
+    let now = now();
+    let secure = crate::submit::is_https(request.uri(), request.headers());
+    let session = Session::load(request.headers(), secure, now);
+    request.extensions_mut().insert(session.clone());
+    let mut response = next.run(request).await;
+    match session.save(&mut response, now) {
+        Ok(()) => response,
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Make sure no shared cache keeps a page that depends on who asked for it.
+fn mark_private(headers: &mut HeaderMap) {
+    let already = headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|part| {
+                let name = part.trim().split('=').next().unwrap_or("");
+                name.eq_ignore_ascii_case("private") || name.eq_ignore_ascii_case("no-store")
+            })
+        });
+    if !already {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The session key: the CSRF key put through HMAC, so the two uses never share a key.
+fn key() -> Option<&'static [u8; 32]> {
+    static KEY: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(csrf::key()?).ok()?;
+        mac.update(b"coldforge-session-key");
+        Some(mac.finalize().into_bytes().into())
+    })
+    .as_ref()
+}
+
+fn cipher() -> Option<XChaCha20Poly1305> {
+    XChaCha20Poly1305::new_from_slice(key()?).ok()
+}
+
+/// Encrypt `stored` into a cookie value: a random nonce and the ciphertext, in URL-safe base64.
+fn seal(stored: &Stored) -> Result<String, Error> {
+    let json = serde_json::to_vec(stored)?;
+    let cipher =
+        cipher().ok_or_else(|| Error::internal("sessions need a key, and there is none"))?;
+    let nonce: [u8; NONCE_LEN] =
+        csrf::random().ok_or_else(|| Error::internal("no randomness for a session nonce"))?;
+    let sealed = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &json,
+                aad: COOKIE.as_bytes(),
+            },
+        )
+        .map_err(|_| Error::internal("cannot encrypt the session"))?;
+    let mut bytes = Vec::with_capacity(NONCE_LEN + sealed.len());
+    bytes.extend_from_slice(&nonce);
+    bytes.extend_from_slice(&sealed);
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Decrypt a cookie value, or `None` if this server did not make it or it has expired.
+fn open(value: &str, now: u64) -> Option<Stored> {
+    if value.len() > MAX_COOKIE_LEN {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(value).ok()?;
+    if bytes.len() <= NONCE_LEN {
+        return None;
+    }
+    let (nonce, sealed) = bytes.split_at(NONCE_LEN);
+    let json = cipher()?
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: sealed,
+                aad: COOKIE.as_bytes(),
+            },
+        )
+        .ok()?;
+    let stored: Stored = serde_json::from_slice(&json).ok()?;
+    (stored.exp > now).then_some(stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn set_cookie(response: &Response) -> Option<String> {
+        response
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    /// `cf_session=<value>` from a `Set-Cookie` line.
+    fn pair(set_cookie: &str) -> String {
+        set_cookie.split(';').next().unwrap_or_default().to_owned()
+    }
+
+    fn headers(cookie: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::try_from(cookie).unwrap());
+        headers
+    }
+
+    fn written(session: &Session, now: u64) -> Response {
+        let mut response = Response::new(Body::empty());
+        session.save(&mut response, now).unwrap();
+        response
+    }
+
+    #[test]
+    fn values_round_trip_through_the_cookie() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session.insert("user_id", 42_u32).unwrap();
+        session.insert("name", "Ada").unwrap();
+        let response = written(&session, NOW);
+        let cookie = set_cookie(&response).unwrap();
+        assert!(cookie.starts_with("cf_session="));
+        assert!(cookie.ends_with(&format!(
+            "; Path=/; Max-Age={MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax"
+        )));
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private");
+        // The value is encrypted, not just encoded.
+        assert!(!cookie.contains("Ada"));
+        assert!(!cookie.contains("user_id"));
+
+        let again = Session::load(&headers(&pair(&cookie)), false, NOW + 60);
+        assert_eq!(again.get::<u32>("user_id"), Some(42));
+        assert_eq!(again.get::<String>("name").as_deref(), Some("Ada"));
+        assert_eq!(again.get::<u32>("name"), None, "wrong type reads as none");
+        assert!(!again.contains("missing"));
+        // Read only and fresh: nothing to write back, but the page is private.
+        let response = written(&again, NOW + 60);
+        assert!(set_cookie(&response).is_none());
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private");
+    }
+
+    #[test]
+    fn an_unused_session_leaves_the_response_alone() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        let response = written(&session, NOW);
+        assert!(set_cookie(&response).is_none());
+        assert!(response.headers().get(header::CACHE_CONTROL).is_none());
+    }
+
+    #[test]
+    fn forged_tampered_and_expired_cookies_read_as_empty() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session.insert("user_id", 1).unwrap();
+        let cookie = pair(&set_cookie(&written(&session, NOW)).unwrap());
+        let value = cookie.trim_start_matches("cf_session=");
+
+        let mut tampered = value.to_owned().into_bytes();
+        let last = tampered.len() - 2;
+        tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).unwrap();
+        for bad in [
+            format!("cf_session={tampered}"),
+            "cf_session=".to_owned(),
+            "cf_session=!!!".to_owned(),
+            format!("cf_session={}", URL_SAFE_NO_PAD.encode([0_u8; 80])),
+            format!("other_name={value}"),
+        ] {
+            let loaded = Session::load(&headers(&bad), false, NOW);
+            assert_eq!(loaded.get::<i32>("user_id"), None, "{bad}");
+        }
+        let expired = Session::load(&headers(&cookie), false, NOW + MAX_AGE_SECONDS + 1);
+        assert_eq!(expired.get::<i32>("user_id"), None);
+        // A good cookie next to a bad one still counts.
+        let mixed = Session::load(&headers(&format!("cf_session=junk; {cookie}")), false, NOW);
+        assert_eq!(mixed.get::<i32>("user_id"), Some(1));
+    }
+
+    #[test]
+    fn flash_messages_show_once() {
+        let session = Session::load(&HeaderMap::new(), true, NOW);
+        session.flash("notice", "Saved.");
+        let cookie = set_cookie(&written(&session, NOW)).unwrap();
+        assert!(cookie.ends_with("; Secure"));
+
+        let next = Session::load(&headers(&pair(&cookie)), true, NOW);
+        assert_eq!(next.take_flash("notice").as_deref(), Some("Saved."));
+        assert_eq!(next.take_flash("notice"), None);
+        // Taking the last message empties the session, so the cookie is deleted.
+        let cookie = set_cookie(&written(&next, NOW)).unwrap();
+        assert!(cookie.starts_with("cf_session=; Path=/; Max-Age=0"));
+    }
+
+    #[test]
+    fn clear_deletes_the_cookie_and_remove_takes_one_value() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session.insert("a", 1).unwrap();
+        session.insert("b", 2).unwrap();
+        let cookie = pair(&set_cookie(&written(&session, NOW)).unwrap());
+
+        let next = Session::load(&headers(&cookie), false, NOW);
+        assert_eq!(next.remove::<i32>("a"), Some(1));
+        assert_eq!(next.remove::<i32>("a"), None);
+        let cookie = pair(&set_cookie(&written(&next, NOW)).unwrap());
+        let next = Session::load(&headers(&cookie), false, NOW);
+        assert_eq!(next.get::<i32>("b"), Some(2));
+        assert!(!next.contains("a"));
+
+        next.clear();
+        let cookie = set_cookie(&written(&next, NOW)).unwrap();
+        assert!(cookie.starts_with("cf_session=; Path=/; Max-Age=0"));
+
+        // Clearing a session the browser never had sends nothing.
+        let fresh = Session::load(&HeaderMap::new(), false, NOW);
+        fresh.clear();
+        assert!(set_cookie(&written(&fresh, NOW)).is_none());
+    }
+
+    #[test]
+    fn a_used_session_is_renewed_after_half_its_life() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session.insert("user_id", 7).unwrap();
+        let cookie = pair(&set_cookie(&written(&session, NOW)).unwrap());
+
+        let early = Session::load(&headers(&cookie), false, NOW + 60);
+        assert_eq!(early.get::<i32>("user_id"), Some(7));
+        assert!(set_cookie(&written(&early, NOW + 60)).is_none());
+
+        let late = NOW + MAX_AGE_SECONDS / 2 + 60;
+        let renewed = Session::load(&headers(&cookie), false, late);
+        assert_eq!(renewed.get::<i32>("user_id"), Some(7));
+        let cookie = pair(&set_cookie(&written(&renewed, late)).unwrap());
+        let later = Session::load(&headers(&cookie), false, NOW + MAX_AGE_SECONDS + 60);
+        assert_eq!(later.get::<i32>("user_id"), Some(7));
+    }
+
+    #[test]
+    fn an_oversized_session_is_an_error_not_a_lost_cookie() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session.insert("big", "x".repeat(5000)).unwrap();
+        let mut response = Response::new(Body::empty());
+        let error = session.save(&mut response, NOW).unwrap_err();
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(set_cookie(&response).is_none());
+    }
+
+    #[test]
+    fn debug_shows_names_not_values() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session.insert("token", "secret-value").unwrap();
+        let debug = format!("{session:?}");
+        assert!(debug.contains("token"));
+        assert!(!debug.contains("secret-value"));
+    }
+
+    #[tokio::test]
+    async fn the_layer_shares_one_session_across_a_request_and_saves_it() {
+        async fn sign_in(session: Session) -> &'static str {
+            session.insert("user_id", 5).unwrap();
+            session.flash("notice", "Hi");
+            "ok"
+        }
+        async fn whoami(session: Session) -> String {
+            let notice = session.take_flash("notice").unwrap_or_default();
+            format!("{:?} {notice}", session.get::<i32>("user_id"))
+        }
+        async fn maybe(session: Option<Session>) -> &'static str {
+            if session.is_some() { "some" } else { "none" }
+        }
+        let app = Router::new()
+            .route("/in", get(sign_in))
+            .route("/me", get(whoami))
+            .route("/maybe", get(maybe))
+            .layer(axum::middleware::from_fn(layer));
+        let response = app
+            .clone()
+            .oneshot(axum::http::Request::get("/in").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = pair(&set_cookie(&response).unwrap());
+
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/me")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body, "Some(5) Hi");
+
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/maybe")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body, "some");
+    }
+
+    /// The "signed-in user" extractor from the docs compiles and redirects strangers.
+    #[tokio::test]
+    async fn a_user_extractor_built_on_the_session_redirects_strangers() {
+        use axum::RequestPartsExt;
+
+        #[derive(Clone)]
+        struct AppState;
+
+        struct User {
+            id: u32,
+        }
+
+        impl FromRequestParts<AppState> for User {
+            type Rejection = crate::Redirect;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &AppState,
+            ) -> Result<Self, crate::Redirect> {
+                let to_sign_in = || crate::Redirect::to_url("/sign-in");
+                let session: Session = parts
+                    .extract_with_state(state)
+                    .await
+                    .map_err(|_| to_sign_in())?;
+                let id = session.get("user_id").ok_or_else(to_sign_in)?;
+                Ok(User { id })
+            }
+        }
+
+        async fn account(user: User) -> String {
+            format!("user {}", user.id)
+        }
+        let app = Router::new()
+            .route("/account", get(account))
+            .layer(axum::middleware::from_fn(layer))
+            .with_state(AppState);
+
+        let stranger = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/account")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stranger.status(), StatusCode::SEE_OTHER);
+        assert_eq!(stranger.headers()[header::LOCATION], "/sign-in");
+
+        let session = Session::load(&HeaderMap::new(), false, now());
+        session.insert("user_id", 9).unwrap();
+        let cookie = pair(&set_cookie(&written(&session, now())).unwrap());
+        let member = app
+            .oneshot(
+                axum::http::Request::get("/account")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(member.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body, "user 9");
+    }
+
+    #[tokio::test]
+    async fn without_the_layer_the_extractor_fails_loudly() {
+        async fn page(_: Session) -> &'static str {
+            "unreachable"
+        }
+        let app = Router::new().route("/", get(page));
+        let response = app
+            .oneshot(axum::http::Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+}

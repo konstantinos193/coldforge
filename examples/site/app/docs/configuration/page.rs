@@ -18,7 +18,7 @@ const TOC: &[(&str, &str)] = &[
 const VARIABLES: [(&str, &str, &str); 3] = [
     ("HOST", "127.0.0.1", "The address to listen on. Use 0.0.0.0 to accept outside connections."),
     ("PORT", "3000", "The port to listen on."),
-    ("COLDFORGE_SECRET", "random per process", "Signs CSRF tokens. At least 32 characters."),
+    ("COLDFORGE_SECRET", "random per process", "Signs CSRF tokens and encrypts sessions. At least 32 characters."),
 ];
 
 const SECRET: &str = "# Generate one, then keep it in your secret store
@@ -67,12 +67,13 @@ fn page() -> View {
 
             <h2 id="secret">"COLDFORGE_SECRET"</h2>
             <p>
-                "Every form carries a CSRF token signed with this secret. Set it in production, "
-                "and use the same value on every instance behind a load balancer."
+                "Every form carries a CSRF token signed with this secret, and sessions are "
+                "encrypted with a key derived from it. Set it in production, and use the same "
+                "value on every instance behind a load balancer. Changing it signs everyone out."
             </p>
             <Code lang={Lang::Shell} file="Terminal" code={SECRET} />
             <ul>
-                <li>"Not set: a random key is made when the server starts. Forms rendered before a restart, or by another instance, are refused."</li>
+                <li>"Not set: a random key is made when the server starts. Forms rendered before a restart, or by another instance, are refused, and sessions are lost on restart."</li>
                 <li>"Shorter than 32 characters: it is ignored with an error in the logs, and a random key is used instead."</li>
                 <li>"No randomness available from the system: every action is refused. Protection fails closed, never open."</li>
             </ul>
