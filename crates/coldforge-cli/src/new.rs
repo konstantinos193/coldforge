@@ -120,7 +120,7 @@ const FILES: [(&str, &str); 10] = [
     ("app/layout.rs", LAYOUT_RS),
     ("app/page.rs", PAGE_RS),
     ("app/not_found.rs", NOT_FOUND_RS),
-    ("public/styles.css", STYLES_CSS),
+    ("styles/app.css", STYLES_CSS),
     ("README.md", README_MD),
 ];
 
@@ -179,7 +179,6 @@ async fn layout(children: Children) -> View {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <Head />
-                <link rel="stylesheet" href="/styles.css" />
             </head>
             <body>
                 <header><a href={Route::Home}>"__NAME__"</a></header>
@@ -259,8 +258,9 @@ coldforge routes   # list the URLs the app answers
 ```
 
 Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `not_found.rs`
-is shown for URLs that match no page, and an `error.rs` would show errors. Static files in
-`public/` are served from the root URL.
+is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
+is bundled into one file that every page links through `<Head />`. Static files in `public/`
+are served from the root URL.
 "#;
 
 #[cfg(test)]

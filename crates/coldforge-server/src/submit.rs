@@ -23,7 +23,7 @@ use coldforge_view::escape;
 use tower::ServiceExt;
 
 use crate::invalid::{Invalid, Submission};
-use crate::{Action, Error, Session, csrf};
+use crate::{Action, Error, Session, Stylesheets, csrf};
 
 /// The form field that says which page a form was on.
 const PAGE_FIELD: &str = "_cf_page";
@@ -44,6 +44,7 @@ pub struct FormContext {
     minted: bool,
     page: String,
     secure: bool,
+    stylesheets: &'static [&'static str],
 }
 
 impl FormContext {
@@ -61,7 +62,16 @@ impl FormContext {
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), ToString::to_string),
             secure: is_https(&parts.uri, &parts.headers),
+            stylesheets: parts
+                .extensions
+                .get::<Stylesheets>()
+                .map_or(&[], |stylesheets| stylesheets.0),
         }
+    }
+
+    /// The app's stylesheets, which every page links.
+    pub(crate) fn stylesheets(&self) -> &'static [&'static str] {
+        self.stylesheets
     }
 
     /// The hidden inputs every form on the page gets.
@@ -253,6 +263,7 @@ where
 
     let headers = parts.headers.clone();
     let session = parts.extensions.get::<Session>().cloned();
+    let stylesheets = parts.extensions.get::<Stylesheets>().copied();
     let mut response = handle(Request::from_parts(parts, body)).await;
 
     if let Some(invalid) = response.extensions_mut().remove::<Invalid>() {
@@ -264,7 +275,11 @@ where
             old,
             invalid,
         };
-        return match render_again(&page, headers, session, submission, state, pages).await {
+        let carried = Carried {
+            session,
+            stylesheets,
+        };
+        return match render_again(&page, headers, carried, submission, state, pages).await {
             Some(rendered) => rendered,
             None => response,
         };
@@ -278,13 +293,19 @@ where
     response
 }
 
+/// What the page rendered again after a failed post keeps from the post's request.
+struct Carried {
+    session: Option<Session>,
+    stylesheets: Option<Stylesheets>,
+}
+
 /// Render `page` again for a failed post, as the browser would get it, with `422` instead of
 /// `200`. `None` if `page` is not a page that renders (a `route.rs` handler, or gone). The page
-/// sees the action's session, with anything the action wrote to it.
+/// sees the action's session, with anything the action wrote to it, and the app's stylesheets.
 async fn render_again<S>(
     page: &str,
     headers: HeaderMap,
-    session: Option<Session>,
+    carried: Carried,
     submission: Submission,
     state: &S,
     pages: fn() -> Router<S>,
@@ -304,8 +325,11 @@ where
         request.headers_mut().remove(body_header);
     }
     request.extensions_mut().insert(Arc::new(submission));
-    if let Some(session) = session {
+    if let Some(session) = carried.session {
         request.extensions_mut().insert(session);
+    }
+    if let Some(stylesheets) = carried.stylesheets {
+        request.extensions_mut().insert(stylesheets);
     }
 
     let Ok(mut response) = pages().with_state(state.clone()).oneshot(request).await;

@@ -49,7 +49,7 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, RouterError> {
         .map_err(|error| RouterError::new(format!("cannot read {}: {error}", dir.display())))?;
     if metadata.file_type().is_symlink() {
         return Err(RouterError::new(format!(
-            "{}: symlinks are not allowed in public/ or _components/",
+            "{}: symlinks are not allowed in public/, styles/ or _components/",
             dir.display()
         )));
     }
@@ -138,12 +138,90 @@ pub(crate) fn component_modules(files: &[ComponentFile]) -> Result<TokenStream, 
     )
 }
 
-pub(crate) fn assets(public: &Path) -> Result<TokenStream, RouterError> {
+pub(crate) fn assets(public: &Path) -> Result<Vec<TokenStream>, RouterError> {
     let mut files = Vec::new();
     if public.is_dir() {
         collect_assets(public, public, &mut files)?;
     }
-    Ok(quote! { &[#(#files),*] })
+    Ok(files)
+}
+
+/// The app's stylesheet: every `.css` file under `styles/`, in path order, joined into one file
+/// written to `out_dir`. Returns its asset and its URL, `/_cf/styles.<hash>.css`, or `None`
+/// without a `styles/` folder or any CSS in it.
+///
+/// The URL changes whenever the CSS does, so the file is served with a year-long cache.
+pub(crate) fn stylesheet(
+    styles: &Path,
+    out_dir: &Path,
+) -> Result<Option<(TokenStream, String)>, RouterError> {
+    if !styles.is_dir() {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    collect_css(styles, &mut files)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut css = String::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| RouterError::new(format!("cannot read {}: {e}", file.display())))?;
+        let relative = file.strip_prefix(styles).unwrap_or(file);
+        let name = relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+            .replace("*/", "* /");
+        css.push_str(&format!("/* styles/{name} */\n"));
+        css.push_str(&text);
+        if !text.ends_with('\n') {
+            css.push('\n');
+        }
+    }
+    let digest = format!("{:x}", Sha256::digest(css.as_bytes()));
+    let hash = &digest[..16];
+    let target = out_dir.join("coldforge_styles.css");
+    if std::fs::read_to_string(&target).ok().as_deref() != Some(css.as_str()) {
+        std::fs::write(&target, &css)
+            .map_err(|e| RouterError::new(format!("cannot write {}: {e}", target.display())))?;
+    }
+    let url = format!("/_cf/styles.{hash}.css");
+    let etag = format!("W/\"{digest}\"");
+    let source = target.to_string_lossy();
+    let asset = quote! {
+        ::coldforge::__private::StaticAsset {
+            path: #url,
+            bytes: include_bytes!(#source),
+            etag: #etag,
+            immutable: true,
+        }
+    };
+    Ok(Some((asset, url)))
+}
+
+fn collect_css(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), RouterError> {
+    for path in entries(dir)? {
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| RouterError::new(e.to_string()))?;
+        if meta.file_type().is_symlink() {
+            return Err(RouterError::new(format!(
+                "{}: symlinks are not allowed in styles/",
+                path.display()
+            )));
+        }
+        let hidden = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| name.starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_css(&path, found)?;
+        } else if path.extension().is_some_and(|ext| ext == "css") {
+            found.push(path);
+        }
+    }
+    Ok(())
 }
 
 fn collect_assets(
@@ -177,8 +255,63 @@ fn collect_assets(
                 .map_err(|e| RouterError::new(format!("cannot read {}: {e}", path.display())))?;
             let etag = format!("W/\"{:x}\"", Sha256::digest(&bytes));
             let source = path.to_string_lossy();
-            found.push(quote! { ::coldforge::__private::StaticAsset { path: #url, bytes: include_bytes!(#source), etag: #etag } });
+            found.push(quote! { ::coldforge::__private::StaticAsset { path: #url, bytes: include_bytes!(#source), etag: #etag, immutable: false } });
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests: panics are failures.
+
+    use super::*;
+
+    fn write(root: &Path, file: &str, contents: &str) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn styles_are_joined_in_path_order_under_a_content_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let styles = root.path().join("styles");
+        write(&styles, "b.css", "b {}");
+        write(&styles, "a.css", "a {}\n");
+        write(&styles, "pages/rooms.css", "rooms {}");
+        write(&styles, ".draft.css", "draft {}");
+        write(&styles, "notes.txt", "not css");
+
+        let (_, url) = stylesheet(&styles, out.path()).unwrap().unwrap();
+        assert!(
+            url.starts_with("/_cf/styles.") && url.ends_with(".css"),
+            "{url}"
+        );
+        assert_eq!(url.len(), "/_cf/styles.".len() + 16 + ".css".len());
+        let css = std::fs::read_to_string(out.path().join("coldforge_styles.css")).unwrap();
+        assert_eq!(
+            css,
+            "/* styles/a.css */\na {}\n/* styles/b.css */\nb {}\n\
+             /* styles/pages/rooms.css */\nrooms {}\n"
+        );
+
+        // Same CSS, same URL; any change, a new one.
+        let (_, again) = stylesheet(&styles, out.path()).unwrap().unwrap();
+        assert_eq!(again, url);
+        write(&styles, "b.css", "b { color: red }");
+        let (_, changed) = stylesheet(&styles, out.path()).unwrap().unwrap();
+        assert_ne!(changed, url);
+    }
+
+    #[test]
+    fn no_styles_folder_or_no_css_means_no_stylesheet() {
+        let root = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let styles = root.path().join("styles");
+        assert!(stylesheet(&styles, out.path()).unwrap().is_none());
+        write(&styles, "readme.md", "# styles");
+        assert!(stylesheet(&styles, out.path()).unwrap().is_none());
+    }
 }

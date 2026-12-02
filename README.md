@@ -103,6 +103,10 @@ The generated router installs gzip negotiation, server-generated `x-request-id` 
 
 `Form<T>` in the prelude is Coldforge's, not Axum's. When the body does not fit `T` (a missing field, `two` where `T` wants a number, a field a `deny_unknown_fields` type refuses), it answers `Invalid` instead of a plain `422`, so the form's page renders again with "Fill in this field." or "Enter a valid value." next to the field and the old input kept. Only the first problem is reported, in generic words; for your own messages and every problem at once, take the fields as `String` and validate them in the action.
 
+### Stylesheets
+
+Put CSS in `styles/` next to `app/`. At build time every `.css` file there is joined in path order (`00-reset.css` before `10-layout.css`) into one file served at `/_cf/styles.<hash>.css`, and `<Head />` links it on every page. The URL changes with the CSS, so it is cached for a year (`immutable`). Add page-specific stylesheets with `Metadata::new().stylesheet("/rooms.css")`; they add up from the layouts to the page, each linked once.
+
 ### File uploads
 
 Give the form `files={true}` and read it in the action with `Multipart`:

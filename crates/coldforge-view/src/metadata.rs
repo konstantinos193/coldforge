@@ -10,6 +10,7 @@ pub struct Metadata {
     canonical: Option<String>,
     meta: BTreeMap<String, String>,
     open_graph: BTreeMap<String, String>,
+    stylesheets: Vec<String>,
 }
 
 impl Metadata {
@@ -47,6 +48,16 @@ impl Metadata {
         self
     }
 
+    /// Link a stylesheet. Unlike the other values, stylesheets add up: a page keeps its layouts'
+    /// stylesheets and adds its own after them. Only HTTP(S) URLs and local absolute paths render,
+    /// each once.
+    ///
+    /// The app's own `styles/` folder is linked on every page without this.
+    pub fn stylesheet(mut self, href: impl Into<String>) -> Self {
+        self.stylesheets.push(href.into());
+        self
+    }
+
     #[doc = "Merge child values into this parent's metadata."]
     pub fn merge(mut self, child: Self) -> Self {
         let Self {
@@ -54,11 +65,13 @@ impl Metadata {
             canonical,
             meta,
             open_graph,
+            stylesheets,
         } = child;
         self.title = title.or(self.title);
         self.canonical = canonical.or(self.canonical);
         self.meta.extend(meta);
         self.open_graph.extend(open_graph);
+        self.stylesheets.extend(stylesheets);
         self
     }
 
@@ -69,6 +82,7 @@ impl Metadata {
             canonical,
             meta,
             open_graph,
+            stylesheets,
         } = self;
         let mut out = HtmlWriter::new();
         if let Some(title) = title {
@@ -91,6 +105,16 @@ impl Metadata {
             out.raw("<meta");
             out.attribute("property", &format!("og:{property}"));
             out.attribute("content", &content);
+            out.raw(">");
+        }
+        let mut linked: Vec<&str> = Vec::new();
+        for href in &stylesheets {
+            if !safe_url(href) || linked.contains(&href.as_str()) {
+                continue;
+            }
+            linked.push(href);
+            out.raw("<link rel=\"stylesheet\"");
+            out.attribute("href", href);
             out.raw(">");
         }
         out.finish()
@@ -161,6 +185,24 @@ mod tests {
         assert!(head.contains("property=\"og:type\" content=\"website\""));
         assert!(!head.contains("Parent"));
         assert_eq!(head.matches("og:title").count(), 1);
+    }
+
+    #[test]
+    fn stylesheets_add_up_parents_first_once_each() {
+        let html = Metadata::new()
+            .stylesheet("/_cf/styles.abc.css")
+            .merge(
+                Metadata::new()
+                    .stylesheet("/rooms.css?a=1&b=2")
+                    .stylesheet("/_cf/styles.abc.css")
+                    .stylesheet("javascript:alert(1)"),
+            )
+            .into_view()
+            .into_html();
+        assert_eq!(
+            html,
+            r#"<link rel="stylesheet" href="/_cf/styles.abc.css"><link rel="stylesheet" href="/rooms.css?a=1&amp;b=2">"#
+        );
     }
 
     #[test]

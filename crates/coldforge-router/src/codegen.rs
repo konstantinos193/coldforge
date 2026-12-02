@@ -8,7 +8,12 @@ use quote::{format_ident, quote};
 
 use crate::scan::{ActionRoute, App, BoundaryKind, Fallbacks, PageRoute, Segment};
 
-pub(crate) fn generate(app: &App, assets: TokenStream) -> Result<TokenStream, crate::RouterError> {
+pub(crate) fn generate(
+    app: &App,
+    assets: TokenStream,
+    stylesheet: Option<&str>,
+) -> Result<TokenStream, crate::RouterError> {
+    let stylesheets = stylesheet.into_iter();
     let components = crate::conventions::component_modules(&app.components)?;
     let dispatch = match app.middleware {
         Some(index) => {
@@ -163,6 +168,10 @@ pub(crate) fn generate(app: &App, assets: TokenStream) -> Result<TokenStream, cr
                     }
                 }
             );
+            // Every page links the app's stylesheet from `styles/` through `<Head />`.
+            let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
+                ::coldforge::__private::Stylesheets(&[#(#stylesheets),*]),
+            ));
             ::coldforge::__private::http_layers(dispatch)
         }
     })

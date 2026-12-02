@@ -75,8 +75,9 @@ pub mod __private {
     pub use coldforge_server::path;
     pub use coldforge_server::{
         Action, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment, PageError,
-        StaticAsset, UrlPattern, extract_metadata, fallback_response, finish_page, http_layers,
-        respond, respond_with_metadata, run_action, static_response, tower, trace_routes,
+        StaticAsset, Stylesheets, UrlPattern, extract_metadata, fallback_response, finish_page,
+        http_layers, respond, respond_with_metadata, run_action, static_response, tower,
+        trace_routes,
     };
     pub use coldforge_view as view;
     pub use tokio;

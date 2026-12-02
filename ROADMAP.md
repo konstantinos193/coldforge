@@ -120,7 +120,11 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - `<ActionForm action={upload} files={true}>` renders `enctype="multipart/form-data"`; the hidden fields come first, as in any `ActionForm`.
   - The action runner reads the whole upload (at most `UPLOAD_LIMIT`, 10 MiB, else `413`), takes the token and the page from it, and keeps the text fields as old input, so `Invalid` shows the form again with them filled in.
   - The action reads the fields with `coldforge::Multipart` (built on `multer`), which skips Coldforge's `_cf_` fields. Files are held in memory; streaming large uploads to disk is for later, as is a configurable limit.
-- [ ] Stylesheets: global CSS from `styles/`, content-hashed asset URLs with long cache headers, Tailwind through its standalone CLI.
+- [x] Stylesheets: global CSS from `styles/`, served under a content hash with a year-long cache.
+  - Every `.css` file under `styles/` (hidden files skipped, symlinks refused) is joined in path order into one file at `/_cf/styles.<hash>.css`, embedded in the binary, with `Cache-Control: public, max-age=31536000, immutable`. Name files `00-reset.css`, `10-layout.css` to order them.
+  - `<Head />` links it on every page, error and not-found pages and forms shown again included. `Metadata::stylesheet(href)` adds more; stylesheets add up from layouts to the page, each linked once.
+  - `coldforge new` writes `styles/app.css` instead of a hand-linked `public/styles.css`, and `coldforge dev` watches `styles/`.
+- [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
 - [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.

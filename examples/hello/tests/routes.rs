@@ -190,3 +190,42 @@ async fn every_route_url_resolves() {
         assert_eq!(get(&route.href()).await.0, StatusCode::OK, "{route}");
     }
 }
+
+#[tokio::test]
+async fn every_page_links_the_bundled_stylesheet_which_is_cached_for_a_year() {
+    let (_, home) = get("/").await;
+    let (_, rest) = home
+        .split_once(r#"<link rel="stylesheet" href=""#)
+        .unwrap_or_else(|| panic!("no stylesheet link in {home}"));
+    let href = rest.split_once('"').unwrap().0;
+    assert!(
+        href.starts_with("/_cf/styles.") && href.ends_with(".css"),
+        "{href}"
+    );
+    // Inside <head>, from <Head />.
+    assert!(home.find(href).unwrap() < home.find("</head>").unwrap());
+
+    // The same link on a nested page, and on the not-found page.
+    let (_, room) = get("/rooms/1").await;
+    assert!(room.contains(href), "{room}");
+    let (status, missing) = get("/no/such/page").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(missing.contains(href), "{missing}");
+
+    let app = hello::router().with_state(AppState::demo());
+    let response = app
+        .oneshot(Request::get(href).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers["content-type"], "text/css");
+    assert_eq!(
+        headers["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let css = String::from_utf8(body.to_vec()).unwrap();
+    assert!(css.starts_with("/* styles/app.css */\n"), "{css}");
+    assert!(css.contains(".notice {"), "{css}");
+}
