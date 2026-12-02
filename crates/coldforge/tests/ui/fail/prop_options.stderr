@@ -1,0 +1,17 @@
+error: expected `optional` or `default = expression`
+ --> tests/ui/fail/prop_options.rs:4:19
+  |
+4 | fn Unknown(#[prop(unknown)] title: String) {}
+  |                   ^^^^^^^
+
+error: a prop can have only one default
+ --> tests/ui/fail/prop_options.rs:7:31
+  |
+7 | fn Duplicate(#[prop(optional, default = 1)] count: u32) {}
+  |                               ^^^^^^^
+
+error: prop names starting with __cf are reserved for Coldforge
+  --> tests/ui/fail/prop_options.rs:10:13
+   |
+10 | fn Reserved(__cf_marker: String) {}
+   |             ^^^^^^^^^^^

@@ -97,7 +97,9 @@ async fn catch_all_gets_the_rest_of_the_path() {
         html.contains("<code>guide/getting started</code>"),
         "{html}"
     );
-    assert_eq!(get("/docs").await.0, StatusCode::NOT_FOUND);
+    let empty = Route::DocsSlug { slug: vec![] };
+    assert_eq!(empty.href(), "/docs");
+    assert_eq!(get(&empty.href()).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

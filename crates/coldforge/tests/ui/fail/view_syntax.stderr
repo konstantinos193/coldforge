@@ -1,0 +1,31 @@
+error: text in `view!` must be a string literal: write "text" instead of text
+ --> tests/ui/fail/view_syntax.rs:4:24
+  |
+4 |     let _ = view! { <p>unquoted text</p> };
+  |                        ^^^^^^^^
+
+error: dynamic tag names are not supported
+ --> tests/ui/fail/view_syntax.rs:5:22
+  |
+5 |     let _ = view! { <{tag} /> };
+  |                      ^^^^^
+
+error: HTML elements take no generics
+ --> tests/ui/fail/view_syntax.rs:7:25
+  |
+7 |     let _ = view! { <div<T> /> };
+  |                         ^
+
+error[E0277]: the trait bound `{integer}: SpreadAttributes` is not satisfied
+ --> tests/ui/fail/view_syntax.rs:6:26
+  |
+6 |     let _ = view! { <div {..42} /> };
+  |                          ^^^^^^ the trait `SpreadAttributes` is not implemented for `{integer}`
+  |
+  = help: the following other types implement trait `SpreadAttributes`:
+            &T
+            Attributes
+            BTreeMap<K, V>
+            Vec<(K, V)>
+            [(K, V); N]
+            [(K, V)]

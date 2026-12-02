@@ -193,7 +193,12 @@ impl Generator {
         let attribute = match attribute {
             NodeAttribute::Attribute(attribute) => attribute,
             NodeAttribute::Block(block) => {
-                self.error(block.span(), "spread attributes are not supported yet");
+                if let Some(expr) = spread_expr(block) {
+                    let span = block.span();
+                    self.push_code(quote_spanned! {span=>
+                        ::coldforge::__private::view::SpreadAttributes::render_attributes(&#expr, &mut __cf_out);
+                    });
+                }
                 return;
             }
         };
@@ -246,30 +251,50 @@ impl Generator {
         last.ident = format_ident!("{}Props", last.ident, span = last.ident.span());
 
         let mut fields = Vec::new();
+        let mut seen = HashSet::new();
+        let mut spread = None;
         for attribute in element.attributes() {
             match attribute {
                 NodeAttribute::Attribute(attribute) => {
+                    if !seen.insert(attribute.key.to_string()) {
+                        self.error(attribute.key.span(), "duplicate component prop");
+                        continue;
+                    }
                     if let Some(field) = self.prop(attribute) {
                         fields.push(field);
                     }
                 }
                 NodeAttribute::Block(block) => {
-                    self.error(block.span(), "spread props are not supported yet");
+                    if spread.is_some() {
+                        self.error(block.span(), "a component accepts only one props spread");
+                    } else {
+                        spread = spread_expr(block);
+                    }
                 }
             }
         }
         if !element.children.is_empty() {
+            if seen.contains("children") {
+                self.error(
+                    element.name().span(),
+                    "children were supplied both as a prop and as tag content",
+                );
+            }
             let mut children = Generator::default();
             for child in &element.children {
                 children.node(child, false);
             }
             let body = children.finish();
-            fields.push(quote! { children: { #body } });
+            fields.push(quote! { .children({ #body }) });
         }
 
         let span = element.name().span();
+        let builder = match spread {
+            Some(props) => quote_spanned! {span=> (#props).__cf_builder_from() },
+            None => quote_spanned! {span=> #props_path::__cf_builder() },
+        };
         self.push_code(quote_spanned! {span=>
-            __cf_out.view(#path(#props_path { #(#fields,)* }));
+            __cf_out.view(#path(#builder #(#fields)* .__cf_build()));
         });
     }
 
@@ -319,7 +344,7 @@ impl Generator {
                 return None;
             }
         };
-        Some(quote_spanned! {ident.span()=> #ident: #value })
+        Some(quote_spanned! {ident.span()=> .#ident(#value) })
     }
 }
 
@@ -356,6 +381,21 @@ fn unwrap_block(expr: &Expr) -> TokenStream {
             block_expr(&block.block)
         }
         other => quote! { (#other) },
+    }
+}
+
+fn spread_expr(block: &NodeBlock) -> Option<TokenStream> {
+    let NodeBlock::ValidBlock(block) = block else {
+        return None;
+    };
+    match block.stmts.as_slice() {
+        [Stmt::Expr(Expr::Range(range), None)] if range.start.is_none() => {
+            range.end.as_ref().map(|end| {
+                let span = end.span();
+                quote_spanned! {span=> (#end) }
+            })
+        }
+        _ => Some(block_expr(block)),
     }
 }
 

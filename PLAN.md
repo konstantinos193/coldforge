@@ -5,7 +5,7 @@ Status: idea, nothing built yet
 
 ## 1. The pitch
 
-Next.js conventions, one Rust binary, no Node in production, and React still usable where you need it.
+File-based routing, one Rust binary, no Node in production, and React still usable where you need it.
 
 Pages are "cold": rendered to HTML on the server, zero JavaScript by default. Only the parts marked as islands "heat up" in the browser. When the ecosystem has something Rust does not (charts, rich text editors, date pickers), you drop in an npm component as an island instead of rewriting it.
 

@@ -1,6 +1,6 @@
 //! `<ActionForm>`: a form that posts to a server action.
 
-use coldforge_view::{HtmlWriter, View};
+use coldforge_view::{Attributes, HtmlWriter, SpreadAttributes, View};
 
 use crate::Action;
 
@@ -32,10 +32,16 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
     let ActionFormProps {
         action: _,
         children,
+        attributes,
     } = props;
     let mut out = HtmlWriter::new();
     out.raw(r#"<form method="post""#);
     out.attribute("action", A::PATH);
+    attributes
+        .remove("method")
+        .remove("action")
+        .remove("enctype")
+        .render_attributes(&mut out);
     out.raw(">");
     out.form_fields();
     out.view(children);
@@ -45,11 +51,94 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
 
 /// Props for [`ActionForm`].
 #[derive(Clone, Debug)]
-pub struct ActionFormProps<A: Action> {
+pub struct ActionFormProps<A> {
     /// The action the form posts to: the name of an `#[action]` function.
     pub action: A,
     /// The form's fields and buttons.
     pub children: View,
+    #[doc = "Additional form attributes. Protocol attributes cannot be overridden."]
+    pub attributes: Attributes,
+}
+
+#[doc = "A form props builder that requires a typed action before build."]
+#[must_use]
+pub struct ActionFormPropsBuilder<A> {
+    action: A,
+    children: View,
+    attributes: Attributes,
+}
+
+impl ActionFormProps<()> {
+    #[doc(hidden)]
+    pub fn __cf_builder() -> ActionFormPropsBuilder<()> {
+        ActionFormPropsBuilder {
+            action: (),
+            children: View::empty(),
+            attributes: Attributes::new(),
+        }
+    }
+}
+
+impl<A> ActionFormProps<A> {
+    #[doc(hidden)]
+    pub fn __cf_builder_from(self) -> ActionFormPropsBuilder<A> {
+        let Self {
+            action,
+            children,
+            attributes,
+        } = self;
+        ActionFormPropsBuilder {
+            action,
+            children,
+            attributes,
+        }
+    }
+}
+
+impl<A> ActionFormPropsBuilder<A> {
+    #[doc = "Set the action endpoint."]
+    pub fn action<B: Action>(self, action: B) -> ActionFormPropsBuilder<B> {
+        ActionFormPropsBuilder {
+            action,
+            children: self.children,
+            attributes: self.attributes,
+        }
+    }
+
+    #[doc = "Set form contents."]
+    pub fn children(mut self, children: View) -> Self {
+        self.children = children;
+        self
+    }
+
+    #[doc = "Set the form's CSS class."]
+    pub fn class(mut self, class: String) -> Self {
+        self.attributes = self.attributes.set("class", class);
+        self
+    }
+
+    #[doc = "Set the form's ID."]
+    pub fn id(mut self, id: String) -> Self {
+        self.attributes = self.attributes.set("id", id);
+        self
+    }
+
+    #[doc = "Set additional attributes."]
+    pub fn attributes(mut self, attributes: Attributes) -> Self {
+        self.attributes = attributes;
+        self
+    }
+}
+
+impl<A: Action> ActionFormPropsBuilder<A> {
+    #[doc = "Build a form with its typed action and optional attributes."]
+    pub fn __cf_build(self) -> ActionFormProps<A> {
+        ActionFormProps {
+            action: self.action,
+            children: self.children,
+            attributes: self.attributes,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -70,6 +159,7 @@ mod tests {
     fn renders_a_post_form_to_the_action() {
         let html = ActionForm(ActionFormProps {
             action: Sign,
+            attributes: Attributes::new(),
             children: View::text("<fields>"),
         })
         .into_html();
@@ -85,6 +175,7 @@ mod tests {
         Children.render(&mut children);
         let form = ActionForm(ActionFormProps {
             action: Sign,
+            attributes: Attributes::new(),
             children: children.finish(),
         });
         assert!(form.has_slot());

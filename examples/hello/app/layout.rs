@@ -2,6 +2,10 @@ use coldforge::prelude::*;
 
 use crate::Route;
 
+pub fn metadata() -> Metadata {
+    Metadata::new().title("Coldforge hello")
+}
+
 #[layout]
 async fn layout(children: Children) -> View {
     view! {
@@ -10,7 +14,7 @@ async fn layout(children: Children) -> View {
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
-                <title>"Coldforge hello"</title>
+                <Head />
             </head>
             <body>
                 <nav>

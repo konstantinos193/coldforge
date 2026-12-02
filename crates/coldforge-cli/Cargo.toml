@@ -15,3 +15,9 @@ workspace = true
 name = "coldforge"
 path = "src/main.rs"
 doc = false
+
+[dependencies]
+coldforge-router.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

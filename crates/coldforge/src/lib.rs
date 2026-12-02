@@ -1,4 +1,4 @@
-//! Coldforge: Next.js conventions, one Rust binary.
+//! Coldforge: file-based routing, one Rust binary.
 //!
 //! Pages live in an `app/` folder and the folder is the router. A build script scans it and
 //! generates a typed `Route` enum plus an Axum router, which [`app!`] pulls into your crate.
@@ -27,15 +27,19 @@ pub use {
         Action, ActionForm, ActionFormProps, AppRoute, Children, Error, FormState, IntoSegment,
         Invalid, Redirect, Result, serve,
     },
-    coldforge_view::{AttributeValue, Html, HtmlWriter, Render, View},
+    coldforge_view::{
+        AttributeValue, Attributes, Head, HeadProps, Html, HtmlWriter, Metadata, Render,
+        SpreadAttributes, View,
+    },
 };
 
 /// Everything a page, layout, action or component usually needs.
 #[cfg(feature = "runtime")]
 pub mod prelude {
     pub use crate::{
-        Action, ActionForm, ActionFormProps, AttributeValue, Children, Error, FormState, Html,
-        Invalid, Redirect, Render, Result, View, action, component, layout, page, view,
+        Action, ActionForm, ActionFormProps, AttributeValue, Attributes, Children, Error,
+        FormState, Head, HeadProps, Html, Invalid, Metadata, Redirect, Render, Result, View,
+        action, component, layout, page, view,
     };
     pub use axum::Form;
     pub use axum::extract::{Path, Query, State};
@@ -70,7 +74,11 @@ macro_rules! app {
 pub mod __private {
     pub use axum;
     pub use coldforge_server::path;
-    pub use coldforge_server::{Action, AppRoute, FormContext, IntoSegment, respond, run_action};
+    pub use coldforge_server::{
+        Action, AppRoute, FormContext, IntoMetadata, IntoSegment, StaticAsset, extract_metadata,
+        http_layers, respond, respond_with_metadata, run_action, static_response, tower,
+        trace_routes,
+    };
     pub use coldforge_view as view;
     pub use tokio;
 }

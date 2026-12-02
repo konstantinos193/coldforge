@@ -1,0 +1,43 @@
+error[E0277]: the trait bound `NotRenderable: Render` is not satisfied
+ --> tests/ui/fail/view_types.rs:7:24
+  |
+7 |     let _ = view! { <p>{value}</p> };
+  |                        ^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `Render` is not implemented for `NotRenderable`
+ --> tests/ui/fail/view_types.rs:3:1
+  |
+3 | struct NotRenderable;
+  | ^^^^^^^^^^^^^^^^^^^^
+  = help: the following other types implement trait `Render`:
+            &T
+            ()
+            Arc<T>
+            Box<T>
+            Children
+            Cow<'_, str>
+            Option<T>
+            Rc<T>
+          and $N others
+
+error[E0277]: the trait bound `NotRenderable: AttributeValue` is not satisfied
+ --> tests/ui/fail/view_types.rs:8:30
+  |
+8 |     let _ = view! { <p class={value} /> };
+  |                              ^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `AttributeValue` is not implemented for `NotRenderable`
+ --> tests/ui/fail/view_types.rs:3:1
+  |
+3 | struct NotRenderable;
+  | ^^^^^^^^^^^^^^^^^^^^
+  = help: the following other types implement trait `AttributeValue`:
+            &T
+            Cow<'_, str>
+            Option<T>
+            String
+            bool
+            char
+            f32
+            f64
+          and $N others

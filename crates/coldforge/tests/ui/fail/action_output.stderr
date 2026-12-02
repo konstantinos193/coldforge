@@ -1,0 +1,33 @@
+error[E0277]: the trait bound `bool: IntoResponse` is not satisfied
+ --> tests/ui/fail/action_output.rs:4:14
+  |
+4 | fn save() -> bool {
+  |              ^^^^ the trait `IntoResponse` is not implemented for `bool`
+  |
+  = help: the following other types implement trait `IntoResponse`:
+            ()
+            (R,)
+            (Response<()>, R)
+            (StatusCode, R)
+            (T1, R)
+            (coldforge::axum::http::response::Parts, R)
+            (Response<()>, T1, R)
+            (StatusCode, T1, R)
+          and $N others
+
+error[E0277]: the trait bound `bool: IntoResponse` is not satisfied
+ --> tests/ui/fail/action_output.rs:9:22
+  |
+9 | async fn submit() -> bool {
+  |                      ^^^^ the trait `IntoResponse` is not implemented for `bool`
+  |
+  = help: the following other types implement trait `IntoResponse`:
+            ()
+            (R,)
+            (Response<()>, R)
+            (StatusCode, R)
+            (T1, R)
+            (coldforge::axum::http::response::Parts, R)
+            (Response<()>, T1, R)
+            (StatusCode, T1, R)
+          and $N others

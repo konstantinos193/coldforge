@@ -1,0 +1,10 @@
+error[E0599]: no method named `__cf_build` found for struct `UnitPropsBuilder` in the current scope
+ --> tests/ui/fail/required_unit_prop.rs:9:22
+  |
+3 | #[component]
+  | ------------ method `__cf_build` not found for this struct
+...
+9 |     let _ = view! { <Unit /> };
+  |                      ^^^^ method not found in `UnitPropsBuilder`
+  |
+  = note: the method was found for `UnitPropsBuilder<()>`

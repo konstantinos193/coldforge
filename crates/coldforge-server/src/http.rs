@@ -1,0 +1,267 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{MatchedPath, Request};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn};
+use axum::response::{IntoResponse, Response};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
+use tower_http::trace::TraceLayer;
+
+#[doc = "A build-time public asset. Paths are URL paths, bytes are embedded, and ETags are weak SHA-256 validators."]
+pub struct StaticAsset {
+    #[doc = "The decoded absolute URL path."]
+    pub path: &'static str,
+    #[doc = "Embedded file contents."]
+    pub bytes: &'static [u8],
+    #[doc = "The precomputed weak entity tag."]
+    pub etag: &'static str,
+}
+
+#[doc = "Serve an embedded public file, supporting GET, HEAD and If-None-Match."]
+#[must_use]
+pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Response {
+    let Ok(path) = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(asset) = assets.iter().find(|asset| asset.path == path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET, HEAD")],
+        )
+            .into_response();
+    }
+    let not_modified = request
+        .headers()
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|value| {
+            value.trim() == "*"
+                || value.trim().trim_start_matches("W/") == asset.etag.trim_start_matches("W/")
+        });
+    let mut response = if not_modified {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else if request.method() == Method::HEAD {
+        Response::new(Body::empty())
+    } else {
+        Response::new(Body::from(asset.bytes))
+    };
+    let headers = response.headers_mut();
+    let Ok(etag) = HeaderValue::from_str(asset.etag) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    headers.insert(header::ETAG, etag);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=0, must-revalidate"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if !not_modified {
+        let mime = mime_guess::from_path(asset.path).first_or_octet_stream();
+        if let Ok(content_type) = HeaderValue::from_str(mime.as_ref()) {
+            headers.insert(header::CONTENT_TYPE, content_type);
+        }
+        if let Ok(length) = HeaderValue::from_str(&asset.bytes.len().to_string()) {
+            headers.insert(header::CONTENT_LENGTH, length);
+        }
+    }
+    response
+}
+
+#[derive(Clone)]
+struct PublicCompression;
+
+impl Predicate for PublicCompression {
+    fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
+        !response.headers().contains_key(header::SET_COOKIE)
+            && !response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|value| {
+                    value.split(',').any(|part| {
+                        part.trim().split('=').next().is_some_and(|name| {
+                            name.eq_ignore_ascii_case("private")
+                                || name.eq_ignore_ascii_case("no-store")
+                        })
+                    })
+                })
+            && DefaultPredicate::new().should_compress(response)
+    }
+}
+
+#[doc = "Install compression and request IDs outside application middleware."]
+pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
+    router
+        .layer(CompressionLayer::new().compress_when(PublicCompression))
+        .layer(from_fn(request_context))
+}
+
+#[doc = "Trace matched route templates rather than user-controlled URL paths or queries."]
+pub fn trace_routes<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
+    router.layer(
+        TraceLayer::new_for_http().make_span_with(|request: &Request| {
+            let route = request
+                .extensions()
+                .get::<MatchedPath>()
+                .map_or("<unmatched>", MatchedPath::as_str);
+            let request_id = request
+                .headers()
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            tracing::info_span!("http.request", method = %request.method(), route, request_id)
+        }),
+    )
+}
+
+async fn request_context(mut request: Request, next: Next) -> Response {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let id = format!(
+        "{:x}-{:x}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    let Ok(id) = HeaderValue::from_str(&id) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    request.headers_mut().insert("x-request-id", id.clone());
+    let mut response = next.run(request).await;
+    response.headers_mut().insert("x-request-id", id);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    static ASSETS: &[StaticAsset] = &[StaticAsset {
+        path: "/hello.txt",
+        bytes: b"hello",
+        etag: "W/\"abc\"",
+    }];
+
+    #[tokio::test]
+    async fn static_files_support_get_head_and_conditional_requests() {
+        let request = Request::get("/hello.txt").body(Body::empty()).unwrap();
+        let response = static_response(request, ASSETS);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "5");
+        assert_eq!(response.headers()[header::ETAG], "W/\"abc\"");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "hello"
+        );
+        let response = static_response(
+            Request::head("/hello.txt").body(Body::empty()).unwrap(),
+            ASSETS,
+        );
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "5");
+        assert!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for condition in ["\"other\", \"abc\"", "W/\"abc\"", "*"] {
+            let request = Request::get("/hello.txt")
+                .header(header::IF_NONE_MATCH, condition)
+                .body(Body::empty())
+                .unwrap();
+            let response = static_response(request, ASSETS);
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn static_paths_cannot_escape_the_asset_table() {
+        for path in [
+            "/../secret",
+            "/%2e%2e/secret",
+            "/%5csecret",
+            "/.env",
+            "/missing",
+        ] {
+            assert_eq!(
+                static_response(Request::get(path).body(Body::empty()).unwrap(), ASSETS).status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            static_response(
+                Request::post("/hello.txt").body(Body::empty()).unwrap(),
+                ASSETS
+            )
+            .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
+
+    #[tokio::test]
+    async fn request_ids_are_generated_and_propagated_even_on_not_found() {
+        let router = http_layers(Router::new());
+        let request = || {
+            Request::get("/missing")
+                .header("x-request-id", "untrusted")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let first = router.clone().oneshot(request()).await.unwrap();
+        let second = router.oneshot(request()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::NOT_FOUND);
+        assert_ne!(first.headers()["x-request-id"], "untrusted");
+        assert_ne!(
+            first.headers()["x-request-id"],
+            second.headers()["x-request-id"]
+        );
+    }
+
+    #[tokio::test]
+    async fn compression_negotiates_gzip_but_never_compresses_private_forms() {
+        let text = "public content ".repeat(200);
+        let router = http_layers(
+            Router::new()
+                .route(
+                    "/public",
+                    axum::routing::get({
+                        let text = text.clone();
+                        move || async move { text }
+                    }),
+                )
+                .route(
+                    "/private",
+                    axum::routing::get(move || async move {
+                        ([(header::CACHE_CONTROL, "private")], text)
+                    }),
+                ),
+        );
+        let request = |path| {
+            Request::get(path)
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let public = router.clone().oneshot(request("/public")).await.unwrap();
+        assert_eq!(public.headers()[header::CONTENT_ENCODING], "gzip");
+        let private = router.oneshot(request("/private")).await.unwrap();
+        assert!(!private.headers().contains_key(header::CONTENT_ENCODING));
+    }
+}

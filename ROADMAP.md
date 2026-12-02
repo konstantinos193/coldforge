@@ -80,22 +80,22 @@ Steps 1 and 2 merged in [#5](https://github.com/konstantinos193/coldforge/pull/5
 
 ## Left over from M1
 
-Small items that did not block the milestone. Each is a good first pull request.
+These follow-ups are now implemented. Usage and contracts are in README's routing and rendering conventions.
 
-- [ ] Compile-fail tests (`trybuild`) for macro error messages and spans.
-- [ ] `metadata()` and head management: titles, meta, Open Graph, merged from layouts down to the page (plan 5.3).
-- [ ] Static files from `public/`, compression, ETags, request IDs and `tracing` spans per route (plan 5.4).
-- [ ] `middleware.rs`, which runs before every request (plan 5.4, step 1).
-- [ ] Optional component props with defaults, and spread attributes in `view!`.
-- [ ] Import `_components/` folders without declaring the modules by hand.
-- [ ] `coldforge routes`: print the route table, using `coldforge_router::scan`.
-- [ ] An empty catch-all (`Route::DocsSlug { slug: vec![] }`) builds a URL that does not match. Make the type non-empty, or document it.
+- [x] Compile-fail tests (`trybuild`) for macro error messages and spans. Eleven failing fixtures cover attribute arguments, page/layout/action/component signatures, component props and defaults, markup, rendering types and return types, plus a passing fixture for all five macros. Invalid page, layout and action return types point at the declared return type rather than the macro attribute.
+- [x] `metadata()` and head management (plan 5.3). Sync/async metadata functions accept request-parts extractors and return `Metadata` or `Result<Metadata>`. Titles, canonical URLs, named meta and Open Graph tags merge from layouts to the page and render escaped through `<Head />`.
+- [x] Static files from `public/`, gzip compression, weak SHA-256 ETags with conditional GET/HEAD, generated request IDs and `tracing` spans labelled with route templates (plan 5.4). Public assets are embedded at build time; hidden files are omitted and symlinks rejected. Cookie-setting and private responses are not compressed.
+- [x] `app/middleware.rs` runs before matching every external request, including actions, assets and 404s, with support for `State` and request-parts extractors, early responses and URI rewrites (plan 5.4, step 1).
+- [x] Optional component props with `#[prop(optional)]` or `#[prop(default = expression)]`, typed props spreads and escaped HTML attribute collections in `view!`. Required props remain compile-time checked.
+- [x] Import `_components/` folders without manual module declarations, under `crate::_components`, following the app folder hierarchy. Namespace collisions are build errors.
+- [x] `coldforge routes [project-directory]` prints pages, handlers and stable action URLs using `coldforge_router::scan`.
+- [x] Documented the empty required catch-all contract in README and generated field docs, with an acceptance test: `Vec<String>` stays compatible, but `[...slug]` requires at least one non-empty segment to match; use `[[...slug]]` for an empty path.
 
 ## Left over from M2
 
-- [ ] `<ActionForm>` takes no other attributes (`class`, `id`) until components get optional props (see "Left over from M1"). Style a wrapper inside it for now.
+- [x] `<ActionForm>` accepts optional `class`, `id` and an `attributes` collection. Its method, action and encoding remain reserved, so styling cannot change the POST/CSRF protocol.
 - [ ] `<ActionForm action="/x">` with a string literal fails with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `action={url}` gets the clear message.
-- [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; fold it into the `trybuild` work above.
+- [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; extend the `trybuild` coverage when improving these diagnostics.
 - [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
 - [ ] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again.
 - [ ] Multipart forms (file uploads) are not read by the CSRF check: they must send the token in the `x-cf-csrf` header for now.

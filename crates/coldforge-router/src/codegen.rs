@@ -8,7 +8,20 @@ use quote::{format_ident, quote};
 
 use crate::scan::{ActionRoute, App, PageRoute, Segment};
 
-pub(crate) fn generate(app: &App) -> TokenStream {
+pub(crate) fn generate(app: &App, assets: TokenStream) -> Result<TokenStream, crate::RouterError> {
+    let components = crate::conventions::component_modules(&app.components)?;
+    let dispatch = match app.middleware {
+        Some(index) => {
+            let module = module_name(index);
+            quote! {
+                let routes = routes.clone().with_state(state.clone());
+                let routes = ::coldforge::__private::axum::Router::new()
+                    .fallback_service(routes)
+                    .layer(::coldforge::__private::axum::middleware::from_fn_with_state(state, #module::middleware));
+            }
+        }
+        None => quote! { let routes = routes.clone().with_state(state); },
+    };
     let modules = app.modules.iter().enumerate().map(|(i, file)| {
         let name = module_name(i);
         let path = file.path.to_string_lossy();
@@ -25,7 +38,7 @@ pub(crate) fn generate(app: &App) -> TokenStream {
         .pages
         .iter()
         .enumerate()
-        .map(|(i, page)| page_handler(i, page));
+        .map(|(i, page)| page_handler(i, page, app));
 
     let page_routes = app.pages.iter().enumerate().flat_map(|(i, page)| {
         let handler = format_ident!("__cf_page{i}");
@@ -82,8 +95,10 @@ pub(crate) fn generate(app: &App) -> TokenStream {
     });
     let actions_module = actions_module(app);
 
-    quote! {
+    Ok(quote! {
         #(#modules)*
+
+        #components
 
         #route_enum
 
@@ -101,11 +116,29 @@ pub(crate) fn generate(app: &App) -> TokenStream {
 
         /// The Axum router for every page, `route.rs` handler and action in `app/`.
         pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
-            __cf_page_router()
+            let routes = __cf_page_router()
                 #(#handler_routes)*
                 #(#action_routes)*
+                .fallback(|request: ::coldforge::__private::axum::extract::Request| async move {
+                    ::coldforge::__private::static_response(request, #assets)
+                });
+            let routes = ::coldforge::__private::trace_routes(routes);
+            let dispatch = ::coldforge::__private::axum::Router::new().fallback(
+                move |::coldforge::__private::axum::extract::State(state):
+                    ::coldforge::__private::axum::extract::State<__CfAppState>,
+                    request: ::coldforge::__private::axum::extract::Request| {
+                    #dispatch
+                    async move {
+                        match ::coldforge::__private::tower::ServiceExt::oneshot(routes, request).await {
+                            Ok(response) => response,
+                            Err(never) => match never {},
+                        }
+                    }
+                }
+            );
+            ::coldforge::__private::http_layers(dispatch)
         }
-    }
+    })
 }
 
 /// `__cf_m3::sign`: the action's struct, from the include site.
@@ -145,7 +178,11 @@ fn route_enum(app: &App) -> TokenStream {
         let name = format_ident!("{}", page.variant);
         let doc = format!("`{}`", App::axum_paths(&page.segments).join("` and `"));
         let fields = param_fields(page).map(|(field, ty, folder)| {
-            let doc = format!("The `{folder}` segment.");
+            let doc = if folder.starts_with("[...") {
+                format!("The `{folder}` segment. Supply at least one non-empty segment. An empty Vec builds the base URL, which does not match this required catch-all; use [[...name]] to allow an empty path.")
+            } else {
+                format!("The `{folder}` segment.")
+            };
             quote! { #[doc = #doc] #field: #ty }
         });
         if page.param_types.is_empty() {
@@ -280,8 +317,31 @@ fn display_arm(page: &PageRoute) -> TokenStream {
 }
 
 /// The Axum handler for one page: run every layout and the page concurrently, then compose.
-fn page_handler(index: usize, page: &PageRoute) -> TokenStream {
+fn page_handler(index: usize, page: &PageRoute, app: &App) -> TokenStream {
     let handler = format_ident!("__cf_page{index}");
+    let metadata_calls: Vec<_> = page.layouts.iter().chain(std::iter::once(&page.module))
+        .filter_map(|index| app.metadata.iter().find(|(module, _, _)| module == index))
+        .map(|(index, is_async, count)| {
+            let module = module_name(*index);
+            let await_call = is_async.then(|| quote! { .await });
+            let args: Vec<_> = (0..*count).map(|i| format_ident!("__cf_arg{i}")).collect();
+            let parts = (*count > 0).then(|| quote! { let mut parts = __cf_metadata_parts.clone(); });
+            quote! { async {
+                #parts
+                #(let #args = ::coldforge::__private::extract_metadata(&mut parts, &__cf_state).await?;)*
+                ::coldforge::__private::IntoMetadata::into_metadata(#module::metadata(#(#args),*) #await_call)
+            } }
+        }).collect();
+    let metadata_values: Vec<_> = (0..metadata_calls.len())
+        .map(|i| format_ident!("__cf_meta{i}"))
+        .collect();
+    let metadata_parts = app
+        .metadata
+        .iter()
+        .any(|(module, _, count)| {
+            *count > 0 && (page.module == *module || page.layouts.contains(module))
+        })
+        .then(|| quote! { let __cf_metadata_parts = __cf_parts.clone(); });
     let modules: Vec<_> = page
         .layouts
         .iter()
@@ -308,17 +368,22 @@ fn page_handler(index: usize, page: &PageRoute) -> TokenStream {
             __cf_request: ::coldforge::__private::axum::extract::Request,
         ) -> ::coldforge::__private::axum::response::Response {
             let (__cf_parts, _) = __cf_request.into_parts();
+            #metadata_parts
             let __cf_form = ::coldforge::__private::FormContext::from_parts(&__cf_parts);
             #(let mut #cloned_parts = __cf_parts.clone();)*
             let mut #last_parts = __cf_parts;
             match ::coldforge::__private::tokio::try_join!(
                 #(#modules::__cf_segment(&mut #parts, &__cf_state),)*
+                #(#metadata_calls,)*
             ) {
-                ::core::result::Result::Ok((#(#views,)*)) => {
-                    ::coldforge::__private::respond(
+                ::core::result::Result::Ok((#(#views,)* #(#metadata_values,)*)) => {
+                    let metadata = ::coldforge::__private::view::Metadata::new()
+                        #(.merge(#metadata_values))*;
+                    ::coldforge::__private::respond_with_metadata(
                         ::std::vec![#(#layout_views),*],
                         #page_view,
                         &__cf_form,
+                        metadata,
                     )
                 }
                 ::core::result::Result::Err(response) => response,

@@ -1,0 +1,11 @@
+error: #[action] functions cannot be generic
+ --> tests/ui/fail/action_signatures.rs:4:8
+  |
+4 | fn save<T>() {}
+  |        ^
+
+error: #[action] functions cannot take `self`
+  --> tests/ui/fail/action_signatures.rs:10:15
+   |
+10 |     fn submit(&self) {}
+   |               ^

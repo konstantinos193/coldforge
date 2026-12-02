@@ -1,0 +1,39 @@
+error[E0599]: no method named `__cf_build` found for struct `CardPropsBuilder` in the current scope
+ --> tests/ui/fail/component_props.rs:9:22
+  |
+3 | #[component]
+  | ------------ method `__cf_build` not found for this struct
+...
+9 |     let _ = view! { <Card /> };
+  |                      ^^^^ method not found in `CardPropsBuilder`
+  |
+  = note: the method was found for `CardPropsBuilder<String>`
+
+error[E0599]: no method named `typo` found for struct `CardPropsBuilder<__CfP0>` in the current scope
+  --> tests/ui/fail/component_props.rs:10:41
+   |
+ 3 | #[component]
+   | ------------ method `typo` not found for this struct
+...
+10 |     let _ = view! { <Card title="Hello" typo={true} /> };
+   |                                         ^^^^ method not found in `CardPropsBuilder<String>`
+
+error[E0308]: mismatched types
+  --> tests/ui/fail/component_props.rs:11:34
+   |
+11 |     let _ = view! { <Card title={42} /> };
+   |                           -----  ^^ expected `String`, found integer
+   |                           |
+   |                           arguments to this method are incorrect
+   |
+note: method defined here
+  --> tests/ui/fail/component_props.rs:4:9
+   |
+ 3 | #[component]
+   | ------------
+ 4 | fn Card(title: String) -> View {
+   |         ^^^^^
+help: try using a conversion method
+   |
+11 |     let _ = view! { <Card title={42.to_string()} /> };
+   |                                    ++++++++++++
