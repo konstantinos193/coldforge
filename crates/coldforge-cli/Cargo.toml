@@ -1,0 +1,16 @@
+[package]
+name = "coldforge-cli"
+description = "The coldforge command line: new, dev, build, start, routes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+[[bin]]
+name = "coldforge"
+path = "src/main.rs"

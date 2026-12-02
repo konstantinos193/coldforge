@@ -1,0 +1,13 @@
+/target
+**/target
+**/node_modules
+**/dist
+*.pdb
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.claude/settings.local.json

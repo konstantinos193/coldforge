@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in Coldforge does not work as documented.
+labels: [bug, triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems do not belong here. See SECURITY.md and report them privately.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest reproduction
+      description: The smallest app or code that shows the problem. A link to a repo is fine.
+      render: rust
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Coldforge version or commit
+    validations:
+      required: true
+  - type: input
+    id: rustc
+    attributes:
+      label: Output of `rustc --version`
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output or logs
+      render: text

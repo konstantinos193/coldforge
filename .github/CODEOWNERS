@@ -1,0 +1,8 @@
+# Every change needs a review from a code owner (enforced by the main branch ruleset).
+*                   @konstantinos193
+
+# Rules, CI and licensing: maintainers only.
+/.github/           @konstantinos193
+/LICENSE-*          @konstantinos193
+/GOVERNANCE.md      @konstantinos193
+/SECURITY.md        @konstantinos193

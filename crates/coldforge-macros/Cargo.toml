@@ -1,0 +1,16 @@
+[package]
+name = "coldforge-macros"
+description = "Procedural macros for Coldforge: view!, #[page], #[layout], #[action], #[island]."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
