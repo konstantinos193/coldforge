@@ -8,7 +8,7 @@ Last updated: 02/12/2026
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
-| M2 | Actions | Done, in review |
+| M2 | Actions | Done |
 | M3 | Islands | Planned |
 | M4 | Dev loop | Planned |
 | M5 | Streaming and errors | Planned |
@@ -49,7 +49,7 @@ Merged on 02/12/2026 in [#3](https://github.com/konstantinos193/coldforge/pull/3
 
 Done when: a form posts, validates, shows field errors, redirects, works with JS off, and CSRF is enforced.
 
-Steps 1 and 2 merged in [#5](https://github.com/konstantinos193/coldforge/pull/5) and [#6](https://github.com/konstantinos193/coldforge/pull/6); steps 3 to 6 are in review. `examples/hello` shows all of it: open `/rooms/1` and send the booking form.
+Steps 1 and 2 merged in [#5](https://github.com/konstantinos193/coldforge/pull/5) and [#6](https://github.com/konstantinos193/coldforge/pull/6); steps 3 to 6 merged straight to `main` on 02/12/2026. `examples/hello` shows all of it: open `/rooms/1` and send the booking form.
 
 - [x] `#[action]`: a POST endpoint at `/_cf/action/<stable-hash>`, with serde types for its input ([#5](https://github.com/konstantinos193/coldforge/pull/5)).
   - `#[action] async fn sign(...)` makes `sign` a unit struct: `sign::PATH` is the URL, `sign::call(...)` runs the function, and `action={sign}` renders the URL in markup.
