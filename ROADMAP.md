@@ -8,7 +8,7 @@ Last updated: 02/12/2026
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
-| M2 | Actions | In progress (3 of 6) |
+| M2 | Actions | Done, in review |
 | M3 | Islands | Planned |
 | M4 | Dev loop | Planned |
 | M5 | Streaming and errors | Planned |
@@ -45,6 +45,39 @@ Merged on 02/12/2026 in [#3](https://github.com/konstantinos193/coldforge/pull/3
 - **Example**: `examples/hello` (`cargo run -p hello`, then <http://127.0.0.1:3000>).
 - **Tests**: 52, including a barrier test that hangs if layouts and pages ever run one after the other.
 
+### M2: Actions
+
+Done when: a form posts, validates, shows field errors, redirects, works with JS off, and CSRF is enforced.
+
+Steps 1 and 2 merged in [#5](https://github.com/konstantinos193/coldforge/pull/5) and [#6](https://github.com/konstantinos193/coldforge/pull/6); steps 3 to 6 are in review. `examples/hello` shows all of it: open `/rooms/1` and send the booking form.
+
+- [x] `#[action]`: a POST endpoint at `/_cf/action/<stable-hash>`, with serde types for its input ([#5](https://github.com/konstantinos193/coldforge/pull/5)).
+  - `#[action] async fn sign(...)` makes `sign` a unit struct: `sign::PATH` is the URL, `sign::call(...)` runs the function, and `action={sign}` renders the URL in markup.
+  - The hash is FNV-1a of the name only, so moving an action to another file keeps its URL. It is pinned by a test.
+  - Arguments are Axum extractors; a body extractor like `Form<T>` goes last.
+  - Actions live in `page.rs`, `layout.rs`, `route.rs` or a new `actions.rs`, and are re-exported as `crate::actions::<name>`. Two actions with one name fail the build, naming both files.
+- [x] Typed redirects: `Redirect::to(Route::Booking { id })` ([#6](https://github.com/konstantinos193/coldforge/pull/6)).
+  - `Redirect::to` takes only the generated `Route`, so a typo does not compile and a redirect cannot leave the site by accident. Passing a string says to use `Redirect::to_url`.
+  - `to` and `to_url` answer `303 See Other`, so a reload after a form post does not post again. `Redirect::permanent` answers `308`.
+  - A `to_url` that is not a valid header value answers `500`, never a split header.
+- [x] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
+  - `<ActionForm action={sign}>` renders `<form method="post" action="/_cf/action/<hash>">` around its children, plus two hidden fields filled in per request: the CSRF token and the page's own URL (`_cf_page`).
+  - `action` takes only an `#[action]`: a URL string does not compile.
+- [x] CSRF: a signed double-submit token, on for every action, with no switch to turn it off.
+  - The token is 32 random bytes plus their HMAC-SHA256 under `COLDFORGE_SECRET` (at least 32 characters). It sits in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` behind HTTPS) and in the form; both must match and be signed by the server. A cookie planted from a sibling subdomain fails the signature.
+  - A post that the browser marks `Sec-Fetch-Site: cross-site` is refused even with a valid token.
+  - Scripts send the token in an `x-cf-csrf` header. Webhooks and other cross-site callers belong in `route.rs`, not in actions.
+  - The cookie is set only by pages that render a form, and those pages get `Cache-Control: private`, so a shared cache never serves one visitor's token to another.
+  - Without `COLDFORGE_SECRET`, a random key per process is used and `serve()` says so: forms then stop working across restarts. Without randomness, every action is refused (fails closed).
+  - The `_cf_` fields are taken out before the action reads the form, so `#[serde(deny_unknown_fields)]` works.
+- [x] Validation errors return to the same page with field errors and the old input.
+  - An action returns `Invalid` (directly, or `invalid.check()?` through `Error`). The page the form came from renders again, layouts and all, with status `422`.
+  - The page reads errors and old input with the `FormState<sign>` extractor: `form.error("name")`, `form.old("name")`, `form.message()`. It is typed by the action, so two forms on one page never mix their errors.
+  - The re-render happens in the same request, so the old input never goes into a cookie or session. Outside a form post, `Invalid` answers `422` with one error per line.
+- [x] After an action: `Redirect::to(route)`, or `Redirect::back()` to the page the form was on, which renders again with fresh data.
+  - `_cf_page` is accepted only as a local path (not `//host`, `/\host` or a full URL), so it cannot make an open redirect. Anything else falls back to `/`.
+- **Tests**: a no-JavaScript "browser" in the pipeline tests reads each form's method, action and hidden fields from the HTML, keeps the cookie, and posts. Seven forged or cross-site posts are each refused with `403`. The `hello` acceptance test walks the booking form from bad input to redirect.
+
 ## Left over from M1
 
 Small items that did not block the milestone. Each is a good first pull request.
@@ -58,38 +91,16 @@ Small items that did not block the milestone. Each is a good first pull request.
 - [ ] `coldforge routes`: print the route table, using `coldforge_router::scan`.
 - [ ] An empty catch-all (`Route::DocsSlug { slug: vec![] }`) builds a URL that does not match. Make the type non-empty, or document it.
 
-## In progress: M2, Actions
-
-Done when: a form posts, validates, shows field errors, redirects, works with JS off, and CSRF is enforced.
-
-In build order, since each step uses the one before it:
-
-- [x] `#[action]`: a POST endpoint at `/_cf/action/<stable-hash>`, with serde types for its input ([#5](https://github.com/konstantinos193/coldforge/pull/5)).
-  - `#[action] async fn sign(...)` makes `sign` a unit struct: `sign::PATH` is the URL, `sign::call(...)` runs the function, and `action={sign}` renders the URL in markup.
-  - The hash is FNV-1a of the name only, so moving an action to another file keeps its URL. It is pinned by a test.
-  - Arguments are Axum extractors; a body extractor like `Form<T>` goes last.
-  - Actions live in `page.rs`, `layout.rs`, `route.rs` or a new `actions.rs`, and are re-exported as `crate::actions::<name>`. Two actions with one name fail the build, naming both files.
-- [x] Typed redirects: `Redirect::to(Route::Booking { id })` ([#6](https://github.com/konstantinos193/coldforge/pull/6)).
-  - `Redirect::to` takes only the generated `Route`, so a typo does not compile and a redirect cannot leave the site by accident. Passing a string says to use `Redirect::to_url`.
-  - `to` and `to_url` answer `303 See Other`, so a reload after a form post does not post again. `Redirect::permanent` answers `308`.
-  - A `to_url` that is not a valid header value answers `500`, never a split header.
-- [x] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
-  - `<ActionForm action={sign}>` renders `<form method="post" action="/_cf/action/<hash>">` around its children. It is in the prelude.
-  - `action` takes only an `#[action]`: a URL string does not compile. CSRF and field errors attach to this component in the next steps.
-  - Tested end to end the way a browser with scripts off does it: read `method` and `action` from the rendered page, post the fields, follow the 303.
-- [ ] CSRF: signed double-submit token, on by default and hard to turn off by accident.
-- [ ] Validation errors return to the same page with field errors and the old input.
-- [ ] After an action: redirect, or re-render the page.
-
-Known gaps from step 1:
-
-- [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; fold it into the `trybuild` work above.
-- [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
-
-Known gaps from step 3:
+## Left over from M2
 
 - [ ] `<ActionForm>` takes no other attributes (`class`, `id`) until components get optional props (see "Left over from M1"). Style a wrapper inside it for now.
 - [ ] `<ActionForm action="/x">` with a string literal fails with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `action={url}` gets the clear message.
+- [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; fold it into the `trybuild` work above.
+- [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
+- [ ] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again.
+- [ ] Multipart forms (file uploads) are not read by the CSRF check: they must send the token in the `x-cf-csrf` header for now.
+- [ ] After a failed post the address bar shows `/_cf/action/<hash>`, as with any form re-rendered from a POST. Relative links on such a page resolve against it; use `Route` links.
+- [ ] Two tabs opened at the same moment on a first visit can each be given a different token; the one whose cookie lost is refused once and works after a reload.
 
 ## Later milestones
 

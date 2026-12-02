@@ -19,6 +19,11 @@ use crate::Action;
 /// urlencoded, the action reads them with `Form<T>`, and the action's response (usually a
 /// [`Redirect`](crate::Redirect)) is what the browser shows next.
 ///
+/// When the page is sent, the form gets two hidden fields: the CSRF token, without which the
+/// action refuses the post, and the page's URL, where [`Invalid`](crate::Invalid) renders again
+/// and [`Redirect::back`](crate::Redirect::back) goes. Read errors and old input on the page with
+/// [`FormState`](crate::FormState).
+///
 /// `action` takes only an action, never a URL string, so a form cannot post somewhere nothing
 /// answers.
 #[allow(non_snake_case)]
@@ -32,6 +37,7 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
     out.raw(r#"<form method="post""#);
     out.attribute("action", A::PATH);
     out.raw(">");
+    out.form_fields();
     out.view(children);
     out.raw("</form>");
     out.finish()

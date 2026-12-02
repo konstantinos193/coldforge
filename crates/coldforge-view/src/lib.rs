@@ -8,6 +8,10 @@
 //!
 //! A view can hold a *slot*: the place where a layout puts its children. Layouts and pages render
 //! concurrently, each to its own view, and [`View::fill_slot`] composes them afterwards.
+//!
+//! A view can also hold *form fields*: the place where a form gets the hidden inputs that only
+//! the request knows (a CSRF token, the page it was rendered on). The server fills them in with
+//! [`View::into_html_with_form_fields`] when it sends the page.
 
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
@@ -24,6 +28,7 @@ pub struct View {
 enum Segment {
     Html(String),
     Slot,
+    FormFields,
 }
 
 impl View {
@@ -49,6 +54,14 @@ impl View {
         self.segments.iter().any(|s| matches!(s, Segment::Slot))
     }
 
+    /// Whether this view contains a place for form fields (it renders a form).
+    #[must_use]
+    pub fn has_form_fields(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|s| matches!(s, Segment::FormFields))
+    }
+
     /// Put `child` where this view's first slot is and return the result.
     ///
     /// Any further slots render nothing. If there is no slot, `child` is dropped: a layout that
@@ -65,22 +78,33 @@ impl View {
                         out.view(child);
                     }
                 }
+                Segment::FormFields => out.form_fields(),
             }
         }
         out.finish()
     }
 
-    /// The HTML as a string. Unfilled slots render nothing.
+    /// The HTML as a string. Unfilled slots and form fields render nothing.
     #[must_use]
     pub fn into_html(self) -> String {
+        self.into_html_with_form_fields("")
+    }
+
+    /// The HTML as a string, with `fields` (trusted markup) written wherever a form asked for
+    /// its fields. Unfilled slots render nothing.
+    #[must_use]
+    pub fn into_html_with_form_fields(self, fields: &str) -> String {
         match <[Segment; 1]>::try_from(self.segments) {
             Ok([Segment::Html(html)]) => html,
             Ok([Segment::Slot]) => String::new(),
+            Ok([Segment::FormFields]) => fields.to_owned(),
             Err(segments) => {
                 let mut html = String::new();
                 for segment in segments {
-                    if let Segment::Html(part) = segment {
-                        html.push_str(&part);
+                    match segment {
+                        Segment::Html(part) => html.push_str(&part),
+                        Segment::FormFields => html.push_str(fields),
+                        Segment::Slot => {}
                     }
                 }
                 html
@@ -96,6 +120,7 @@ impl fmt::Debug for View {
             match segment {
                 Segment::Html(html) => list.entry(html),
                 Segment::Slot => list.entry(&format_args!("<slot>")),
+                Segment::FormFields => list.entry(&format_args!("<form fields>")),
             };
         }
         list.finish()
@@ -168,12 +193,20 @@ impl HtmlWriter {
         self.done.push(Segment::Slot);
     }
 
-    /// Append another view, keeping its slots.
+    /// Append the place where a form's request-specific hidden inputs go. The server fills it
+    /// when it sends the page; anywhere else it renders nothing.
+    pub fn form_fields(&mut self) {
+        self.flush();
+        self.done.push(Segment::FormFields);
+    }
+
+    /// Append another view, keeping its slots and form fields.
     pub fn view(&mut self, view: View) {
         for segment in view.segments {
             match segment {
                 Segment::Html(html) => self.current.push_str(&html),
                 Segment::Slot => self.slot(),
+                Segment::FormFields => self.form_fields(),
             }
         }
     }
@@ -524,6 +557,31 @@ mod tests {
             .fill_slot(wrap("main").fill_slot(View::text("page")))
             .into_html();
         assert_eq!(html, "<html><main>page</main></html>");
+    }
+
+    #[test]
+    fn form_fields_survive_composition_and_fill_on_request() {
+        let mut form = HtmlWriter::new();
+        form.raw("<form>");
+        form.form_fields();
+        form.raw("</form>");
+        let form = form.finish();
+
+        let mut layout = HtmlWriter::new();
+        layout.raw("<body>");
+        layout.form_fields();
+        layout.slot();
+        layout.raw("</body>");
+        let page = layout.finish().fill_slot(form);
+
+        assert!(page.has_form_fields());
+        assert!(!page.has_slot());
+        assert_eq!(
+            page.clone().into_html_with_form_fields("<i>"),
+            "<body><i><form><i></form></body>"
+        );
+        assert_eq!(page.into_html(), "<body><form></form></body>");
+        assert!(!View::text("x").has_form_fields());
     }
 
     #[test]

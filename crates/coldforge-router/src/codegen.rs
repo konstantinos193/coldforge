@@ -49,6 +49,8 @@ pub(crate) fn generate(app: &App) -> TokenStream {
             })
     });
 
+    // Every action runs behind the CSRF check, and renders its form's page again (through the
+    // page router) when it answers `Invalid`.
     let action_handlers = app.actions.iter().enumerate().map(|(i, action)| {
         let handler = format_ident!("__cf_action{i}");
         let action = action_path(action);
@@ -58,7 +60,13 @@ pub(crate) fn generate(app: &App) -> TokenStream {
                     ::coldforge::__private::axum::extract::State<__CfAppState>,
                 __cf_request: ::coldforge::__private::axum::extract::Request,
             ) -> ::coldforge::__private::axum::response::Response {
-                #action::__cf_handle(__cf_request, &__cf_state).await
+                ::coldforge::__private::run_action::<#action, _, _>(
+                    __cf_request,
+                    &__cf_state,
+                    |__cf_request| #action::__cf_handle(__cf_request, &__cf_state),
+                    __cf_page_router,
+                )
+                .await
             }
         }
     });
@@ -85,10 +93,15 @@ pub(crate) fn generate(app: &App) -> TokenStream {
 
         #(#action_handlers)*
 
-        /// The Axum router for every page, `route.rs` handler and action in `app/`.
-        pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
+        /// Only the pages: actions render a form's page again through it.
+        fn __cf_page_router() -> ::coldforge::__private::axum::Router<__CfAppState> {
             ::coldforge::__private::axum::Router::new()
                 #(#page_routes)*
+        }
+
+        /// The Axum router for every page, `route.rs` handler and action in `app/`.
+        pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
+            __cf_page_router()
                 #(#handler_routes)*
                 #(#action_routes)*
         }
@@ -295,13 +308,18 @@ fn page_handler(index: usize, page: &PageRoute) -> TokenStream {
             __cf_request: ::coldforge::__private::axum::extract::Request,
         ) -> ::coldforge::__private::axum::response::Response {
             let (__cf_parts, _) = __cf_request.into_parts();
+            let __cf_form = ::coldforge::__private::FormContext::from_parts(&__cf_parts);
             #(let mut #cloned_parts = __cf_parts.clone();)*
             let mut #last_parts = __cf_parts;
             match ::coldforge::__private::tokio::try_join!(
                 #(#modules::__cf_segment(&mut #parts, &__cf_state),)*
             ) {
                 ::core::result::Result::Ok((#(#views,)*)) => {
-                    ::coldforge::__private::respond(::std::vec![#(#layout_views),*], #page_view)
+                    ::coldforge::__private::respond(
+                        ::std::vec![#(#layout_views),*],
+                        #page_view,
+                        &__cf_form,
+                    )
                 }
                 ::core::result::Result::Err(response) => response,
             }

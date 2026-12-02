@@ -1,6 +1,6 @@
 [package]
 name = "hello"
-description = "Coldforge example: nested layouts, typed dynamic routes, a component and an API route."
+description = "Coldforge example: nested layouts, typed dynamic routes, a component, an API route and a form."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,12 +9,14 @@ publish = false
 
 [dependencies]
 coldforge = { path = "../../crates/coldforge" }
+serde.workspace = true
 tokio.workspace = true
 
 [build-dependencies]
 coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
 
 [dev-dependencies]
+serde_urlencoded.workspace = true
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

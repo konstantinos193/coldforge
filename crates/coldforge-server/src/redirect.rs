@@ -34,6 +34,7 @@ impl<T: AppRoute + ?Sized> AppRoute for &T {}
 pub struct Redirect {
     status: StatusCode,
     location: String,
+    back: bool,
 }
 
 impl Redirect {
@@ -42,6 +43,17 @@ impl Redirect {
         Self {
             status: StatusCode::SEE_OTHER,
             location: route.to_string(),
+            back: false,
+        }
+    }
+
+    /// From an action: go back to the page the form was on with `303 See Other`, so it renders
+    /// again with fresh data. Goes to `/` when the post did not come from an `<ActionForm>`.
+    pub fn back() -> Self {
+        Self {
+            status: StatusCode::SEE_OTHER,
+            location: "/".to_owned(),
+            back: true,
         }
     }
 
@@ -51,6 +63,7 @@ impl Redirect {
         Self {
             status: StatusCode::PERMANENT_REDIRECT,
             location: route.to_string(),
+            back: false,
         }
     }
 
@@ -62,6 +75,7 @@ impl Redirect {
         Self {
             status: StatusCode::SEE_OTHER,
             location: url.into(),
+            back: false,
         }
     }
 
@@ -71,7 +85,8 @@ impl Redirect {
         self.status
     }
 
-    /// Where it sends the browser.
+    /// Where it sends the browser. For [`Redirect::back`] that is `/` until the action runner
+    /// fills in the form's page.
     #[must_use]
     pub fn location(&self) -> &str {
         &self.location
@@ -81,7 +96,13 @@ impl Redirect {
 impl IntoResponse for Redirect {
     fn into_response(self) -> Response {
         match HeaderValue::try_from(self.location) {
-            Ok(location) => (self.status, [(header::LOCATION, location)]).into_response(),
+            Ok(location) => {
+                let mut response = (self.status, [(header::LOCATION, location)]).into_response();
+                if self.back {
+                    response.extensions_mut().insert(crate::submit::Back);
+                }
+                response
+            }
             Err(_) => crate::Error::internal("redirect to a URL that is not a valid header value")
                 .into_response(),
         }
@@ -125,6 +146,16 @@ mod tests {
         let response = Redirect::permanent(&page).into_response();
         assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
         assert_eq!(location(&response), Some("/about"));
+    }
+
+    #[test]
+    fn back_is_marked_for_the_action_runner() {
+        let response = Redirect::back().into_response();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), Some("/"));
+        assert!(response.extensions().get::<crate::submit::Back>().is_some());
+        let to = Redirect::to(Page("/x")).into_response();
+        assert!(to.extensions().get::<crate::submit::Back>().is_none());
     }
 
     #[test]

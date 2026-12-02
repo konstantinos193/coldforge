@@ -1,5 +1,6 @@
 //! Fixture app for request pipeline tests. See `tests/pipeline.rs` and `tests/actions.rs`.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
@@ -13,6 +14,8 @@ pub struct AppState {
     pub barrier: Arc<Barrier>,
     /// Names signed into `/guestbook`, oldest first.
     pub guestbook: Arc<Mutex<Vec<String>>>,
+    /// How many times `/guestbook`'s wave button was pressed.
+    pub waves: Arc<AtomicU32>,
 }
 
 impl AppState {
@@ -22,6 +25,7 @@ impl AppState {
         Self {
             barrier: Arc::new(Barrier::new(2)),
             guestbook: Arc::default(),
+            waves: Arc::default(),
         }
     }
 
@@ -32,6 +36,17 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Count one wave.
+    pub fn wave(&self) {
+        self.waves.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The waves so far.
+    #[must_use]
+    pub fn waves(&self) -> u32 {
+        self.waves.load(Ordering::Relaxed)
     }
 
     /// Change the guestbook.
@@ -51,8 +66,10 @@ impl Default for AppState {
     }
 }
 
-/// The form `/guestbook` posts to its `sign` action.
+/// The form `/guestbook` posts to its `sign` action. Unknown fields are refused, which proves the
+/// action never sees Coldforge's own `_cf_` fields.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     /// Who is signing.
     pub name: String,

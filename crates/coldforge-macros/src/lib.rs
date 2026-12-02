@@ -53,16 +53,21 @@ pub fn layout(args: TokenStream, item: TokenStream) -> TokenStream {
 /// ```ignore
 /// #[action]
 /// async fn sign(State(db): State<Db>, Form(entry): Form<Entry>) -> Result<Redirect> {
+///     let entry = entry.validate()?; // an `Invalid` with field errors
 ///     db.add(entry).await?;
 ///     Ok(Redirect::to(Route::Guestbook))
 /// }
 /// ```
 ///
 /// - Arguments are extractors, as in an Axum handler. A body extractor like `Form<T>` goes last.
-/// - It returns anything that turns into a response.
+/// - It returns anything that turns into a response. After a form post that is usually
+///   `Redirect::to(route)`, `Redirect::back()` to the form's page, or an `Invalid`, which shows
+///   the form's page again with the errors and old input (read them with `FormState<sign>`).
 /// - `sign` becomes a unit struct standing for the endpoint. Post to it with
-///   `<ActionForm action={sign}>`, and call the function as written with `sign::call`. It also
-///   renders as its URL in any attribute (`<form method="post" action={sign}>`).
+///   `<ActionForm action={sign}>`, and call the function as written with `sign::call`.
+/// - Every post must carry the page's CSRF token, which `<ActionForm>` adds. A hand-written
+///   `<form action={sign}>` has none and is refused with `403`. Scripts send the token in an
+///   `x-cf-csrf` header. Endpoints other sites call (webhooks) belong in `route.rs` instead.
 /// - Put actions in `page.rs`, `layout.rs` or `actions.rs` anywhere in `app/`. The router mounts
 ///   each one and re-exports it as `crate::actions::sign`, so names must be unique in the app.
 /// - The hash comes from the name only: moving an action to another file keeps its URL.

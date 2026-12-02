@@ -12,7 +12,13 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 coldforge-view.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+serde_urlencoded.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 tokio.workspace = true
+tower.workspace = true
 tracing.workspace = true
 
 [lints]
