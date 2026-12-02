@@ -65,7 +65,7 @@ async fn page(Path(id): Path<u32>, db: State<Db>) -> Result<View> {
 | M7 | Caching and static |
 | M8 | Ship v0.1 |
 
-Details and "done when" criteria for each are in [PLAN.md](PLAN.md#6-milestones).
+Progress, what is left over and what comes next are in [ROADMAP.md](ROADMAP.md). The "done when" criteria for each milestone are in [PLAN.md](PLAN.md#6-milestones).
 
 ## Contributing
 
