@@ -20,6 +20,14 @@ pub struct StaticAsset {
     pub etag: &'static str,
 }
 
+/// Whether `request` is for a file in `assets`, or has a path that is not valid UTF-8 once
+/// decoded (which [`static_response`] answers with `400`).
+pub(crate) fn is_asset_request(request: &Request, assets: &[StaticAsset]) -> bool {
+    percent_encoding::percent_decode_str(request.uri().path())
+        .decode_utf8()
+        .map_or(true, |path| assets.iter().any(|asset| asset.path == path))
+}
+
 #[doc = "Serve an embedded public file, supporting GET, HEAD and If-None-Match."]
 #[must_use]
 pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Response {

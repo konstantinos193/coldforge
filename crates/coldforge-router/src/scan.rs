@@ -70,6 +70,44 @@ pub struct PageRoute {
     pub variant: String,
     /// Rust type of each parameter field, in URL order.
     pub param_types: Vec<String>,
+    /// Where each layout, then the page, falls back to when it fails.
+    pub fallbacks: Vec<Fallbacks>,
+}
+
+/// Which file a [`Boundary`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundaryKind {
+    /// `not_found.rs`: shown for a `404`, and for URLs that match no route.
+    NotFound,
+    /// `error.rs`: shown for any other `4xx` or `5xx`.
+    Error,
+}
+
+/// A `not_found.rs` or `error.rs`: a page shown in place of one that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Boundary {
+    /// Which file it is.
+    pub kind: BoundaryKind,
+    /// URL segments of its folder.
+    pub segments: Vec<Segment>,
+    /// The layouts it renders inside (its folder's and above), outermost first.
+    pub layouts: Vec<usize>,
+    /// Where each of those layouts falls back to when it fails.
+    pub layout_fallbacks: Vec<Fallbacks>,
+    /// Its module, an index into [`App::modules`].
+    pub module: usize,
+}
+
+/// The nearest boundaries for one layout or page, as indices into [`App::boundaries`].
+///
+/// A page's are in its own folder or above. A layout's are strictly above its folder, since a
+/// boundary renders inside the layout of its own folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fallbacks {
+    /// The nearest `not_found.rs`.
+    pub not_found: Option<usize>,
+    /// The nearest `error.rs`.
+    pub error: Option<usize>,
 }
 
 /// A plain handler: `route.rs` with `get`, `post` and friends.
@@ -110,6 +148,8 @@ pub struct App {
     pub middleware: Option<usize>,
     #[doc = "Automatically imported files from _components folders."]
     pub components: Vec<crate::conventions::ComponentFile>,
+    /// Every `not_found.rs` and `error.rs`, parents before children.
+    pub boundaries: Vec<Boundary>,
 }
 
 impl App {
@@ -198,7 +238,7 @@ pub(crate) fn scan(app_dir: &Path) -> Result<App, RouterError> {
     let mut scanner = Scanner {
         app: App::default(),
     };
-    scanner.walk(app_dir, "app", &[], &[])?;
+    scanner.walk(app_dir, "app", &[], &[], &[], Fallbacks::default())?;
     check_conflicts(&scanner.app)?;
     Ok(scanner.app)
 }
@@ -268,8 +308,11 @@ impl Scanner {
         display: &str,
         segments: &[Segment],
         layouts: &[usize],
+        layout_fallbacks: &[Fallbacks],
+        inherited: Fallbacks,
     ) -> Result<(), RouterError> {
         let mut layouts = layouts.to_vec();
+        let mut layout_fallbacks = layout_fallbacks.to_vec();
         self.app
             .components
             .extend(crate::conventions::components(dir, display)?);
@@ -298,6 +341,35 @@ impl Scanner {
             self.add_actions(module, source.as_ref());
             self.add_metadata(module, source.as_ref())?;
             layouts.push(module);
+            layout_fallbacks.push(inherited);
+        }
+
+        let mut current = inherited;
+        for (file, kind) in [
+            ("not_found.rs", BoundaryKind::NotFound),
+            ("error.rs", BoundaryKind::Error),
+        ] {
+            let path = dir.join(file);
+            if !path.is_file() {
+                continue;
+            }
+            let shown = format!("{display}/{file}");
+            let source = require_attribute(&path, &shown, "page")?;
+            let module = self.add_module(path, shown);
+            self.add_actions(module, source.as_ref());
+            self.add_metadata(module, source.as_ref())?;
+            let index = self.app.boundaries.len();
+            self.app.boundaries.push(Boundary {
+                kind,
+                segments: segments.to_vec(),
+                layouts: layouts.clone(),
+                layout_fallbacks: layout_fallbacks.clone(),
+                module,
+            });
+            match kind {
+                BoundaryKind::NotFound => current.not_found = Some(index),
+                BoundaryKind::Error => current.error = Some(index),
+            }
         }
 
         let page = dir.join("page.rs");
@@ -316,12 +388,15 @@ impl Scanner {
             let module = self.add_module(page, shown);
             self.add_actions(module, source.as_ref());
             self.add_metadata(module, source.as_ref())?;
+            let mut fallbacks = layout_fallbacks.clone();
+            fallbacks.push(current);
             self.app.pages.push(PageRoute {
                 segments: segments.to_vec(),
                 layouts: layouts.clone(),
                 module,
                 variant,
                 param_types,
+                fallbacks,
             });
         }
         if route.is_file() {
@@ -367,7 +442,14 @@ impl Scanner {
                 }
                 child_segments.push(segment);
             }
-            self.walk(&path, &child_display, &child_segments, &layouts)?;
+            self.walk(
+                &path,
+                &child_display,
+                &child_segments,
+                &layouts,
+                &layout_fallbacks,
+                current,
+            )?;
         }
         Ok(())
     }

@@ -111,7 +111,7 @@ fn dependencies(source: &Source) -> Result<(String, String), String> {
     ))
 }
 
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 10] = [
     ("Cargo.toml", CARGO_TOML),
     (".gitignore", "/target\n"),
     ("build.rs", BUILD_RS),
@@ -119,6 +119,7 @@ const FILES: [(&str, &str); 9] = [
     ("src/main.rs", MAIN_RS),
     ("app/layout.rs", LAYOUT_RS),
     ("app/page.rs", PAGE_RS),
+    ("app/not_found.rs", NOT_FOUND_RS),
     ("public/styles.css", STYLES_CSS),
     ("README.md", README_MD),
 ];
@@ -201,6 +202,25 @@ fn page() -> View {
 }
 "#;
 
+const NOT_FOUND_RS: &str = r#"//! Shown inside the layout, with status 404, for any URL that matches no page.
+
+use coldforge::prelude::*;
+
+use crate::Route;
+
+pub fn metadata() -> Metadata {
+    Metadata::new().title("Not found")
+}
+
+#[page]
+fn page() -> View {
+    view! {
+        <h1>"Page not found"</h1>
+        <p>"Nothing lives at this address. " <a href={Route::Home}>"Go home"</a></p>
+    }
+}
+"#;
+
 const STYLES_CSS: &str = r#"* { box-sizing: border-box; }
 
 body {
@@ -238,7 +258,8 @@ coldforge start    # build, then run the release binary
 coldforge routes   # list the URLs the app answers
 ```
 
-Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. Static files in
+Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `not_found.rs`
+is shown for URLs that match no page, and an `error.rs` would show errors. Static files in
 `public/` are served from the root URL.
 "#;
 

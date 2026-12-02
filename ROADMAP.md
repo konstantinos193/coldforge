@@ -10,8 +10,8 @@ Last updated: 02/12/2026
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
 | M3 | Islands | Planned |
-| M4 | Dev loop | In progress: step 1 done |
-| M5 | Streaming and errors | Planned |
+| M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
+| M5 | Streaming and errors | In progress: step 1 done |
 | M6 | npm bridge | Planned |
 | M7 | Caching and static | Planned |
 | M8 | Ship v0.1 | Planned |
@@ -131,8 +131,14 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 ### M5: Streaming and errors
 
-- [ ] Out-of-order streaming: the shell first, then `<Await>` blocks as they resolve.
-- [ ] `loading.rs`, `error.rs` and `not_found.rs`, each taking effect from its folder down.
+- [x] `error.rs` and `not_found.rs`, each taking effect from its folder down (step 1). Usage is in README's "Error and not-found pages".
+  - Both are pages: a `#[page]` function with any extractors, and an optional `metadata()`. The `PageError` extractor gives the status and the message; a 5xx never shows its cause.
+  - A failing page or layout shows the nearest boundary inside the layouts above it, which already rendered, keeping the failure's status and headers. A `404` goes to `not_found.rs`, anything else to `error.rs`. A layout falls back strictly above its own folder; when several segments fail, the outermost decides.
+  - Layouts and the page now all run to completion (`join!` rather than `try_join!`), so a failure no longer cancels its siblings: the boundary needs the layouts' views.
+  - A `GET` or `HEAD` to a URL no route takes shows the `not_found.rs` of the deepest folder matching its start, with status `404`. The request goes through a router mounting that file on its folder's URL, so layouts' `Path` extractors work as on a page there.
+  - Redirects and form errors pass through. No boundary, or a boundary that fails too, sends the original response.
+- [ ] `loading.rs` and out-of-order streaming: the shell first, then `<Await>` blocks as they resolve (step 2).
+- [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL), and `coldforge routes` does not list boundaries.
 
 ### M6: npm bridge
 

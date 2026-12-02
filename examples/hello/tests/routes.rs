@@ -82,6 +82,62 @@ async fn unknown_room_is_404_and_bad_id_is_400() {
 }
 
 #[tokio::test]
+async fn a_missing_room_shows_the_nearest_not_found_inside_the_layouts_above_it() {
+    // `app/rooms/not_found.rs`, inside the root and rooms layouts.
+    let (status, html) = get("/rooms/999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+    assert!(
+        html.contains(
+            r#"<section class="rooms"><h2>Rooms</h2><p class="missing">There is no such room."#
+        ),
+        "{html}"
+    );
+    // The root layout's title: rooms/not_found.rs has no metadata of its own.
+    assert!(html.contains("<title>Coldforge hello</title>"), "{html}");
+}
+
+#[tokio::test]
+async fn an_unknown_url_shows_the_not_found_of_its_deepest_folder() {
+    let (status, html) = get("/nope/deeper").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(html.contains("<main><h1>Page not found</h1>"), "{html}");
+    assert!(html.contains("<title>Not found</title>"), "{html}");
+    assert!(!html.contains("class=\"rooms\""), "{html}");
+
+    let (status, html) = get("/rooms/1/photos").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(html.contains(r#"<p class="missing">"#), "{html}");
+
+    // HEAD gets the status without a body; other methods get a plain 404.
+    let app = hello::router().with_state(AppState::demo());
+    let head = Request::head("/nope").body(Body::empty()).unwrap();
+    assert_eq!(
+        app.clone().oneshot(head).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let post = Request::post("/nope").body(Body::empty()).unwrap();
+    let response = app.oneshot(post).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("<html"));
+}
+
+#[tokio::test]
+async fn other_errors_show_error_rs_with_their_status() {
+    let (status, html) = get("/rooms/abc").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        html.contains("<main><h1>Something went wrong</h1>"),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<p class="error">400 Bad Request</p>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn group_folder_adds_no_segment() {
     let (status, html) = get("/about").await;
     assert_eq!(status, StatusCode::OK);

@@ -35,6 +35,7 @@ fn new_project_compiles_as_generated() {
         "src/main.rs",
         "app/layout.rs",
         "app/page.rs",
+        "app/not_found.rs",
         "public/styles.css",
         "README.md",
     ] {

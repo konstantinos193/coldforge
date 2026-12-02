@@ -8,8 +8,9 @@
 //! - `fn router()`, the Axum router with every page, handler and action mounted;
 //! - `mod actions`, re-exporting every `#[action]` by name, when there are any.
 //!
-//! Files: `page.rs`, `layout.rs`, `route.rs` for plain handlers, and `actions.rs` for actions
-//! (which may also live in the other three).
+//! Files: `page.rs`, `layout.rs`, `route.rs` for plain handlers, `actions.rs` for actions
+//! (which may also live in the other three), and `not_found.rs` and `error.rs`, pages shown in
+//! place of a failed one from their folder down.
 //!
 //! Folder conventions:
 //!
@@ -31,7 +32,9 @@ mod scan;
 
 pub use conventions::ComponentFile;
 
-pub use scan::{ActionRoute, App, HandlerRoute, PageRoute, Segment};
+pub use scan::{
+    ActionRoute, App, Boundary, BoundaryKind, Fallbacks, HandlerRoute, PageRoute, Segment,
+};
 
 /// A problem with the `app/` folder, naming the files involved.
 #[derive(Debug, Clone, PartialEq, Eq)]
