@@ -8,7 +8,7 @@ Last updated: 02/12/2026
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
-| M2 | Actions | In progress (1 of 6) |
+| M2 | Actions | In progress (2 of 6) |
 | M3 | Islands | Planned |
 | M4 | Dev loop | Planned |
 | M5 | Streaming and errors | Planned |
@@ -69,7 +69,10 @@ In build order, since each step uses the one before it:
   - The hash is FNV-1a of the name only, so moving an action to another file keeps its URL. It is pinned by a test.
   - Arguments are Axum extractors; a body extractor like `Form<T>` goes last.
   - Actions live in `page.rs`, `layout.rs`, `route.rs` or a new `actions.rs`, and are re-exported as `crate::actions::<name>`. Two actions with one name fail the build, naming both files.
-- [ ] Typed redirects: `Redirect::to(Route::Booking { id })`.
+- [x] Typed redirects: `Redirect::to(Route::Booking { id })` ([#6](https://github.com/konstantinos193/coldforge/pull/6)).
+  - `Redirect::to` takes only the generated `Route`, so a typo does not compile and a redirect cannot leave the site by accident. Passing a string says to use `Redirect::to_url`.
+  - `to` and `to_url` answer `303 See Other`, so a reload after a form post does not post again. `Redirect::permanent` answers `308`.
+  - A `to_url` that is not a valid header value answers `500`, never a split header.
 - [ ] `<ActionForm>`: a real `<form method="post">` that works without JavaScript.
 - [ ] CSRF: signed double-submit token, on by default and hard to turn off by accident.
 - [ ] Validation errors return to the same page with field errors and the old input.

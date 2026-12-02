@@ -23,7 +23,7 @@ pub use coldforge_router::{RouterError, build, generate};
 pub use {
     axum,
     coldforge_macros::{action, component, layout, page, view},
-    coldforge_server::{Action, Children, Error, IntoSegment, Result, serve},
+    coldforge_server::{Action, AppRoute, Children, Error, IntoSegment, Redirect, Result, serve},
     coldforge_view::{AttributeValue, Html, HtmlWriter, Render, View},
 };
 
@@ -31,8 +31,8 @@ pub use {
 #[cfg(feature = "runtime")]
 pub mod prelude {
     pub use crate::{
-        Action, AttributeValue, Children, Error, Html, Render, Result, View, action, component,
-        layout, page, view,
+        Action, AttributeValue, Children, Error, Html, Redirect, Render, Result, View, action,
+        component, layout, page, view,
     };
     pub use axum::Form;
     pub use axum::extract::{Path, Query, State};
@@ -67,7 +67,7 @@ macro_rules! app {
 pub mod __private {
     pub use axum;
     pub use coldforge_server::path;
-    pub use coldforge_server::{Action, IntoSegment, respond};
+    pub use coldforge_server::{Action, AppRoute, IntoSegment, respond};
     pub use coldforge_view as view;
     pub use tokio;
 }
