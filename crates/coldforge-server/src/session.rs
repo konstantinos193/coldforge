@@ -260,7 +260,7 @@ impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Session {
 /// The layer that loads the session before the app runs and saves it after.
 pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
     let now = now();
-    let secure = crate::submit::is_https(request.uri(), request.headers());
+    let secure = crate::submit::is_https(request.uri(), request.headers(), request.extensions());
     let session = Session::load(request.headers(), secure, now);
     request.extensions_mut().insert(session.clone());
     let mut response = next.run(request).await;

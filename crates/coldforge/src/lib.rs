@@ -68,6 +68,10 @@ macro_rules! app {
     };
 }
 
+/// HTTPS with post-quantum key exchange: the provider and config `serve()` uses.
+#[cfg(feature = "tls")]
+pub use coldforge_server::tls;
+
 #[doc(hidden)]
 #[cfg(feature = "runtime")]
 pub mod __private {

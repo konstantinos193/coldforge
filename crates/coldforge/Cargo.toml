@@ -16,6 +16,9 @@ runtime = ["dep:axum", "dep:coldforge-macros", "dep:coldforge-server", "dep:cold
 # `coldforge::build()` for build.rs. Use it as
 # `[build-dependencies] coldforge = { version = "...", default-features = false, features = ["build"] }`.
 build = ["dep:coldforge-router"]
+# HTTPS in `serve()` when COLDFORGE_TLS_CERT and COLDFORGE_TLS_KEY are set, accepting hybrid
+# post-quantum key exchange (X25519MLKEM768). Builds aws-lc, so it needs a C compiler.
+tls = ["runtime", "coldforge-server/tls"]
 
 [dependencies]
 axum = { workspace = true, optional = true }
