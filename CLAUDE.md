@@ -1,0 +1,51 @@
+# Coldforge: working notes for Claude
+
+A Rust web framework: file-based routing in `app/`, server-rendered views, actions with CSRF, one binary. The design is in [PLAN.md](PLAN.md); progress, decisions and rejected ideas are in [ROADMAP.md](ROADMAP.md), the single source of truth for direction. Code rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Standing rules
+
+- Discuss before building; build after an explicit go-ahead.
+- Work on a branch and open a pull request: `main` is protected and merged by squash. The pull request title becomes the commit on `main`.
+- Every change comes with tests. A bug fix includes a test that fails without it.
+- Log shipped work in ROADMAP.md under its section, open items as `- [ ]`, and rejected ideas in "Decided against" with a one-line reason.
+- Dependencies: prefer crates already in the tree, pin new ones with `=`, and give the reason in the pull request.
+- Heavy optional dependencies (like aws-lc for `tls`) go behind a feature, never in dev-dependencies, which cannot be optional.
+
+## Run, test, check
+
+```sh
+cargo run -p hello                     # http://127.0.0.1:3000
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p coldforge-server -p coldforge --all-targets --features tls -- -D warnings
+cargo test --workspace --all-targets
+cargo test -p coldforge-server --lib --features tls
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo +1.85 check --workspace --all-targets   # MSRV
+```
+
+HTTPS locally, with the test certificate (trusted by nothing):
+
+```sh
+cargo build -p hello --features coldforge/tls
+cd examples/hello && PORT=3443 \
+  COLDFORGE_TLS_CERT=../../crates/coldforge-server/tests/fixtures/tls-test-cert.pem \
+  COLDFORGE_TLS_KEY=../../crates/coldforge-server/tests/fixtures/tls-test-key.pem \
+  ../../target/debug/hello
+openssl s_client -connect 127.0.0.1:3443 -groups X25519MLKEM768 </dev/null | grep Negotiated
+```
+
+`cargo test` prints an "unused workspace dependency `serde_path_to_error`" warning; it predates the HTTPS work and is harmless.
+
+## Deploy
+
+Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS directly with the `tls` feature (see README, "HTTPS and post-quantum key exchange"). Set `COLDFORGE_SECRET` (32+ random characters) in production.
+
+## Current state
+
+- Version 0.0.0, not published. M0 to M2 done; M4 and M5 in progress; "Ready for a first app" items being worked through.
+- Latest: HTTPS with hybrid post-quantum key exchange (X25519MLKEM768), `tls` feature.
+
+## Next
+
+See ROADMAP.md: Tailwind and hashed `public/` files, config and deploy basics (health endpoint, Dockerfile), a SQLite pattern.
