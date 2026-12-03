@@ -27,9 +27,20 @@ serde_urlencoded.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 tokio.workspace = true
+hyper-util = { version = "=0.1.21", features = ["server-auto", "server-graceful", "service", "tokio", "http1"], optional = true }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
 tower.workspace = true
 tower-http = { version = "=0.6.6", features = ["compression-gzip", "trace"] }
 tracing.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# HTTPS in `serve()` with rustls (aws-lc-rs), accepting hybrid post-quantum key exchange
+# (X25519MLKEM768), which current browsers choose. Off by default: most deployments terminate TLS at a proxy.
+tls = ["dep:hyper-util", "dep:rustls", "dep:tokio-rustls", "tokio/time"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "time"] }

@@ -17,7 +17,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use coldforge_view::escape;
 use tower::ServiceExt;
@@ -61,7 +61,7 @@ impl FormContext {
                 .uri
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), ToString::to_string),
-            secure: is_https(&parts.uri, &parts.headers),
+            secure: is_https(&parts.uri, &parts.headers, &parts.extensions),
             stylesheets: parts
                 .extensions
                 .get::<Stylesheets>()
@@ -97,8 +97,17 @@ impl FormContext {
     }
 }
 
+/// Put on every request that `serve()` received over its own TLS listener. An HTTP/1.1 request
+/// line carries no scheme, so without it such requests would look like plain HTTP. Being an
+/// extension, a client cannot send it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ServedOverTls;
+
 /// Whether the request reached us over HTTPS, directly or through a proxy that says so.
-pub(crate) fn is_https(uri: &Uri, headers: &HeaderMap) -> bool {
+pub(crate) fn is_https(uri: &Uri, headers: &HeaderMap, extensions: &Extensions) -> bool {
+    if extensions.get::<ServedOverTls>().is_some() {
+        return true;
+    }
     let forwarded_proto = headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
@@ -388,7 +397,7 @@ mod tests {
 
     #[test]
     fn https_is_read_from_the_request_or_the_proxy() {
-        let https = |parts: Parts| is_https(&parts.uri, &parts.headers);
+        let https = |parts: Parts| is_https(&parts.uri, &parts.headers, &parts.extensions);
         assert!(!https(parts(axum::http::Request::get("/"))));
         let proxied = parts(axum::http::Request::get("/").header("x-forwarded-proto", "https"));
         assert!(https(proxied));
@@ -397,6 +406,8 @@ mod tests {
         assert!(https(forwarded));
         let direct = parts(axum::http::Request::get("https://example.com/"));
         assert!(https(direct));
+        let own_tls = parts(axum::http::Request::get("/").extension(ServedOverTls));
+        assert!(https(own_tls));
     }
 
     #[test]

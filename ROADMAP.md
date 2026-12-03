@@ -2,7 +2,7 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 02/12/2026
+Last updated: 04/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
@@ -124,10 +124,18 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Every `.css` file under `styles/` (hidden files skipped, symlinks refused) is joined in path order into one file at `/_cf/styles.<hash>.css`, embedded in the binary, with `Cache-Control: public, max-age=31536000, immutable`. Name files `00-reset.css`, `10-layout.css` to order them.
   - `<Head />` links it on every page, error and not-found pages and forms shown again included. `Metadata::stylesheet(href)` adds more; stylesheets add up from layouts to the page, each linked once.
   - `coldforge new` writes `styles/app.css` instead of a hand-linked `public/styles.css`, and `coldforge dev` watches `styles/`.
+- [x] HTTPS with post-quantum key exchange, behind the `tls` feature.
+  - With `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY` (PEM files), `serve()` answers HTTPS through rustls and aws-lc-rs. It accepts hybrid X25519MLKEM768 (ML-KEM, FIPS 203) and SECP256R1MLKEM768, and falls back to X25519 and the NIST curves. The group list is pinned in `coldforge_server::tls::KX_GROUPS`, so a rustls upgrade cannot drop the hybrids.
+  - TLS 1.3 follows the client's order of groups, so the server cannot force the hybrid; browsers list it first and get it. A test checks that a client offering only X25519MLKEM768 connects, and that OpenSSL 4.1 negotiates it against `examples/hello`.
+  - HTTP/2 and HTTP/1.1 through ALPN. The handshake times out after 10 s. Ctrl+C or SIGTERM finishes open requests, as without TLS.
+  - Requests from the TLS listener carry a private marker, so cookies get `Secure` over HTTP/1.1 too, whose request line has no scheme.
+  - Only one variable set, or both set in a build without the feature, stops the server with an error rather than serving plain HTTP.
+  - README's "HTTPS and post-quantum key exchange" also covers the proxy setup (Caddy, nginx with OpenSSL 3.5+).
 - [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
 - [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
+- [ ] HTTPS, later: reload certificates without a restart, and a `Strict-Transport-Security` header when serving HTTPS directly.
 
 ## Later milestones
 
@@ -185,3 +193,10 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 - [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
 - [ ] Final name check: GitHub org, domains, trademark.
+
+## Decided against
+
+- **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
+- **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.
+- **Pure ML-KEM (without X25519) in TLS.** Browsers offer only the hybrids, and the hybrid stays safe if either half holds.
+- **HTTPS on by default.** Most deployments end TLS at a proxy or load balancer, and the feature adds a C build (aws-lc), so it is opt-in.

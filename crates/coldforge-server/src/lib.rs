@@ -37,6 +37,8 @@ pub mod path;
 mod redirect;
 mod session;
 mod submit;
+#[cfg(feature = "tls")]
+pub mod tls;
 
 pub use body::Form;
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
@@ -290,9 +292,14 @@ pub fn respond_with_metadata(
 ///
 /// Listens on `HOST:PORT` from the environment, by default `127.0.0.1:3000`.
 ///
+/// With `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY` (paths to a PEM certificate chain and
+/// private key) it serves HTTPS instead, accepting hybrid post-quantum key exchange
+/// (X25519MLKEM768), which current browsers choose. That needs the `tls` feature, which adds the `tls` module.
+///
 /// # Errors
 ///
-/// Fails if the address is invalid or cannot be bound.
+/// Fails if the address is invalid or cannot be bound, if only one of the TLS variables is set,
+/// if they are set without the `tls` feature, or if the certificate or key cannot be loaded.
 pub async fn serve(router: Router) -> std::io::Result<()> {
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_owned());
@@ -302,19 +309,59 @@ pub async fn serve(router: Router) -> std::io::Result<()> {
             format!("invalid HOST/PORT `{host}:{port}`: {error}"),
         )
     })?;
+    let tls = tls_paths()?;
+    #[cfg(feature = "tls")]
+    let tls = match tls {
+        Some((cert, key)) => Some(tls::config(cert.as_ref(), key.as_ref())?),
+        None => None,
+    };
     let listener = tokio::net::TcpListener::bind(address).await?;
     let address = listener.local_addr()?;
-    tracing::info!(%address, "coldforge listening");
-    println!("coldforge listening on http://{address}");
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    tracing::info!(%address, scheme, "coldforge listening");
+    println!("coldforge listening on {scheme}://{address}");
     if std::env::var_os("COLDFORGE_SECRET").is_none() {
         println!(
             "note: COLDFORGE_SECRET is not set, so forms stop working when the server restarts. \
              Set it to 32 or more random characters in production."
         );
     }
+    #[cfg(feature = "tls")]
+    if let Some(config) = tls {
+        return tls::serve(listener, router, config, shutdown_signal()).await;
+    }
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await
+}
+
+/// `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY`: both or neither.
+fn tls_paths() -> std::io::Result<Option<(std::ffi::OsString, std::ffi::OsString)>> {
+    tls_paths_from(
+        std::env::var_os("COLDFORGE_TLS_CERT"),
+        std::env::var_os("COLDFORGE_TLS_KEY"),
+    )
+}
+
+fn tls_paths_from(
+    cert: Option<std::ffi::OsString>,
+    key: Option<std::ffi::OsString>,
+) -> std::io::Result<Option<(std::ffi::OsString, std::ffi::OsString)>> {
+    let invalid =
+        |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, message.to_owned());
+    match (cert, key) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(invalid(
+            "set both COLDFORGE_TLS_CERT and COLDFORGE_TLS_KEY, or neither",
+        )),
+        #[cfg(feature = "tls")]
+        (Some(cert), Some(key)) => Ok(Some((cert, key))),
+        #[cfg(not(feature = "tls"))]
+        (Some(_), Some(_)) => Err(invalid(
+            "COLDFORGE_TLS_CERT is set but this build has no HTTPS: enable the `tls` feature \
+             of the `coldforge` crate, or unset it and terminate TLS at a proxy",
+        )),
+    }
 }
 
 async fn shutdown_signal() {
@@ -350,6 +397,19 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_variables_come_in_pairs() {
+        assert!(tls_paths_from(None, None).unwrap().is_none());
+        let half = tls_paths_from(Some("cert.pem".into()), None).unwrap_err();
+        assert!(half.to_string().contains("both"), "{half}");
+        assert!(tls_paths_from(None, Some("key.pem".into())).is_err());
+        let both = tls_paths_from(Some("cert.pem".into()), Some("key.pem".into()));
+        #[cfg(feature = "tls")]
+        assert!(both.unwrap().is_some());
+        #[cfg(not(feature = "tls"))]
+        assert!(both.unwrap_err().to_string().contains("`tls` feature"));
+    }
 
     fn layout(tag: &str) -> View {
         let mut out = HtmlWriter::new();

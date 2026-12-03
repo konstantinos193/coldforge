@@ -156,6 +156,24 @@ async fn layout(children: Children, session: Session) -> View {
 
 The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`: the visitor can neither read nor change it, and there is no store to run. Keep ids in it, not records; a session over the 4 KB cookie limit fails the request with a 500 instead of losing data. It lasts 14 days after the last write and is renewed when used after half of that; changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax` and `Secure` behind HTTPS, is written only when the session changes, and any page that uses the session is sent `Cache-Control: private`.
 
+### HTTPS and post-quantum key exchange
+
+Coldforge's own cryptography is symmetric: sessions use XChaCha20-Poly1305 and CSRF tokens use HMAC-SHA256, each with a 256-bit key, and a quantum computer does not break either. The public-key part of a site is the TLS handshake, and traffic recorded today could be decrypted once large quantum computers exist. Close that gap with hybrid key exchange, X25519 together with ML-KEM-768 (FIPS 203), in one of two ways.
+
+**Behind a proxy** (the usual setup): Coldforge serves plain HTTP and the proxy terminates TLS. Use one that supports `X25519MLKEM768`: Caddy built with Go 1.24 or later offers it by default; nginx built against OpenSSL 3.5 or later needs `ssl_ecdh_curve X25519MLKEM768:X25519;`. Have the proxy send `X-Forwarded-Proto: https` so cookies get `Secure`.
+
+**Directly**: enable the `tls` feature and point two variables at PEM files.
+
+```toml
+coldforge = { git = "...", features = ["tls"] }
+```
+
+```sh
+COLDFORGE_TLS_CERT=cert.pem COLDFORGE_TLS_KEY=key.pem ./my-app   # listening on https://...
+```
+
+`serve()` then uses rustls with aws-lc-rs, accepts X25519MLKEM768 (and the P-256 hybrid), and falls back to X25519 for clients without it. Browsers choose the group, and current Chrome, Firefox and Safari choose the hybrid. HTTP/2 and HTTP/1.1 are offered through ALPN, and cookies get `Secure`. Setting only one of the variables, or setting them in a build without the feature, stops the server with an error instead of serving plain HTTP. The feature builds aws-lc, so it needs a C compiler. Certificates are read at start-up; restart to renew.
+
 ### Components and attributes
 
 Component props are required unless marked with `#[prop(optional)]` (uses `Default`) or `#[prop(default = expression)]`:
