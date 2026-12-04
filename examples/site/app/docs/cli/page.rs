@@ -17,7 +17,7 @@ const TOC: &[(&str, &str)] = &[
     ("routes", "coldforge routes"),
 ];
 
-const INSTALL: &str = "cargo install --git https://github.com/konstantinos193/coldforge coldforge-cli";
+const INSTALL: &str = "cargo install coldforge-cli";
 
 const NEW: &str = "coldforge new my-app
 
@@ -62,8 +62,9 @@ fn page() -> View {
             <h2 id="new">"coldforge new"</h2>
             <p>
                 "Creates a project in a new folder, named after the folder. The project compiles "
-                "and runs as generated. It depends on the GitHub repository, or on a local checkout "
-                "with " <code>"--coldforge-path"</code> ". It refuses a folder that is not empty."
+                "and runs as generated. It depends on Coldforge from crates.io at the command's own "
+                "version, on the GitHub repository with " <code>"--git"</code> ", or on a local "
+                "checkout with " <code>"--coldforge-path"</code> ". It refuses a folder that is not empty."
             </p>
             <Code lang={Lang::Shell} file="Terminal" code={NEW} />
 

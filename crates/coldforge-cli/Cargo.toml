@@ -7,7 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish.workspace = true
+keywords = ["web", "framework", "cli", "coldforge"]
+categories = ["command-line-utilities", "web-programming"]
+readme = "../../README.md"
 
 [lints]
 workspace = true

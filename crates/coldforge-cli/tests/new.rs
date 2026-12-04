@@ -68,17 +68,30 @@ fn new_project_compiles_as_generated() {
 }
 
 #[test]
-fn new_depends_on_the_repository_by_default() {
+fn new_depends_on_crates_io_at_its_own_version_by_default() {
     let parent = tempfile::tempdir().unwrap();
     let project = parent.path().join("site");
     assert!(new(&project, &[]).status.success());
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    let dependency = format!(
+        "coldforge = {{ version = \"{}\" }}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(manifest.contains(&dependency), "{manifest}");
+    assert!(manifest.contains("[workspace]"), "{manifest}");
+}
+
+#[test]
+fn new_with_git_depends_on_the_repository() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("site");
+    assert!(new(&project, &["--git"]).status.success());
     let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
     assert!(
         manifest
             .contains(r#"coldforge = { git = "https://github.com/konstantinos193/coldforge" }"#),
         "{manifest}"
     );
-    assert!(manifest.contains("[workspace]"), "{manifest}");
 }
 
 #[test]

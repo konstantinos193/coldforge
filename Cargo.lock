@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "coldforge-macros",
@@ -212,15 +212,15 @@ dependencies = [
 
 [[package]]
 name = "coldforge-bridge"
-version = "0.0.0"
+version = "0.0.1"
 
 [[package]]
 name = "coldforge-cache"
-version = "0.0.0"
+version = "0.0.1"
 
 [[package]]
 name = "coldforge-cli"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "coldforge-router",
  "notify",
@@ -231,11 +231,11 @@ dependencies = [
 
 [[package]]
 name = "coldforge-island"
-version = "0.0.0"
+version = "0.0.1"
 
 [[package]]
 name = "coldforge-macros"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-pipeline-tests"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "coldforge",
  "serde",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-router"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-server"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "base64",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-view"
-version = "0.0.0"
+version = "0.0.1"
 
 [[package]]
 name = "compression-codecs"
@@ -553,7 +553,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hello"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "coldforge",
  "serde",
@@ -1118,7 +1118,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "site"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "coldforge",
  "tokio",

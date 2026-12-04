@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "examples/*", "tests/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -13,10 +13,10 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-coldforge-router = { path = "crates/coldforge-router" }
-coldforge-macros = { path = "crates/coldforge-macros" }
-coldforge-view = { path = "crates/coldforge-view" }
-coldforge-server = { path = "crates/coldforge-server" }
+coldforge-router = { path = "crates/coldforge-router", version = "0.0.1" }
+coldforge-macros = { path = "crates/coldforge-macros", version = "0.0.1" }
+coldforge-view = { path = "crates/coldforge-view", version = "0.0.1" }
+coldforge-server = { path = "crates/coldforge-server", version = "0.0.1" }
 
 # Runtime
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "tokio", "query", "matched-path"] }
