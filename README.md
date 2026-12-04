@@ -160,7 +160,7 @@ The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Pol
 
 ### HTTPS and post-quantum key exchange
 
-Coldforge's own cryptography is symmetric: sessions use XChaCha20-Poly1305 and CSRF tokens use HMAC-SHA256, each with a 256-bit key, and a quantum computer does not break either. The public-key part of a site is the TLS handshake, and traffic recorded today could be decrypted once large quantum computers exist. Close that gap with hybrid key exchange, X25519 together with ML-KEM-768 (FIPS 203), in one of two ways.
+Coldforge's own cryptography is symmetric: sessions use XChaCha20-Poly1305 and CSRF tokens use HMAC-SHA256, each with a 256-bit key, and a quantum computer does not break either. The public-key part of a site is the TLS handshake, and traffic recorded today could be decrypted once large quantum computers exist. Close that gap with hybrid key exchange, X25519 together with ML-KEM-768 (FIPS 203), standardised for TLS 1.3 in RFC 10024, in one of two ways. The key stays secret unless both halves are broken, so Coldforge never accepts pure ML-KEM. Why this setup, how to check it, and what is not post-quantum yet: [Post-quantum HTTPS](https://coldforge.app/docs/encryption) on the website.
 
 **Behind a proxy** (the usual setup): Coldforge serves plain HTTP and the proxy terminates TLS. Use one that supports `X25519MLKEM768`: Caddy built with Go 1.24 or later offers it by default; nginx built against OpenSSL 3.5 or later needs `ssl_ecdh_curve X25519MLKEM768:X25519;`. Have the proxy send `X-Forwarded-Proto: https` so cookies get `Secure`.
 
