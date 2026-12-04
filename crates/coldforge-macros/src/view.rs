@@ -1,8 +1,16 @@
-//! `view!`: JSX-like markup compiled to string building.
+//! `view!`: JSX-like markup compiled to string building on the server, and to hydration code in
+//! WebAssembly.
 //!
-//! Static markup is escaped and merged at compile time, so a view with no `{expr}` is a single
-//! `push_str`. Every dynamic part is a trait call spanned on the user's expression, so a type
-//! error points at the expression, not at the macro.
+//! Server: static markup is escaped and merged at compile time, so a view with no `{expr}` is a
+//! single `push_str`. Every dynamic part is a trait call spanned on the user's expression, so a
+//! type error points at the expression, not at the macro. Inside an island the writer also wraps
+//! each dynamic part in `<!--[-->` / `<!--]-->` markers (decided at run time: outside islands
+//! the calls write nothing).
+//!
+//! WebAssembly (only ever compiled for an `#[island]` crate): the same markup becomes code that
+//! walks the DOM the server rendered, stepping over static nodes and binding the dynamic ones:
+//! reactive text, reactive attributes and `on:` event listeners. Expressions are evaluated
+//! where they are written, as on the server.
 
 use std::collections::HashSet;
 
@@ -24,6 +32,9 @@ const VOID_ELEMENTS: [&str; 14] = [
 /// Elements whose text content is not HTML: literal text inside them is written unescaped.
 const RAW_TEXT_ELEMENTS: [&str; 2] = ["script", "style"];
 
+/// Attributes starting with this attach an event listener in an island: `on:click={handler}`.
+const EVENT_PREFIX: &str = "on:";
+
 pub fn expand(input: TokenStream) -> TokenStream {
     let config = ParserConfig::new()
         .recover_block(true)
@@ -35,10 +46,15 @@ pub fn expand(input: TokenStream) -> TokenStream {
         generator.node(node, false);
     }
     let errors = diagnostics.into_iter().map(|d| d.emit_as_expr_tokens());
-    let body = generator.finish();
+    let server = generator.finish();
+    let browser = hydrate_view(&nodes);
     quote! {{
         #(#errors;)*
-        #body
+        #[cfg(not(target_arch = "wasm32"))]
+        let __cf_view = { #server };
+        #[cfg(target_arch = "wasm32")]
+        let __cf_view = #browser;
+        __cf_view
     }}
 }
 
@@ -129,10 +145,16 @@ impl Generator {
             // rstml already reported the parse error inside the braces.
             return;
         };
-        let expr = block_expr(block);
         let span = block.span();
+        // A closure renders its current value; in the browser it is what makes the part reactive.
+        let value = match closure(block) {
+            Some(closure) => quote_spanned! {span=> ::coldforge::__private::view::call(#closure) },
+            None => block_expr(block),
+        };
         self.push_code(quote_spanned! {span=>
-            ::coldforge::__private::view::Render::render(&#expr, &mut __cf_out);
+            __cf_out.dynamic_start();
+            ::coldforge::__private::view::Render::render(&#value, &mut __cf_out);
+            __cf_out.dynamic_end();
         });
     }
 
@@ -203,6 +225,10 @@ impl Generator {
             }
         };
         let name = attribute.key.to_string();
+        if let Some(event) = name.strip_prefix(EVENT_PREFIX) {
+            self.event(attribute, event);
+            return;
+        }
         if !valid_attribute_name(&name) {
             self.error(
                 attribute.key.span(),
@@ -230,8 +256,13 @@ impl Generator {
                         self.push_static(&format!(" {name}=\"{}\"", escape(&text)));
                     }
                     None => {
-                        let expr = unwrap_block(value);
                         let span = value.span();
+                        let expr = match value_closure(value) {
+                            Some(closure) => {
+                                quote_spanned! {span=> ::coldforge::__private::view::call(#closure) }
+                            }
+                            None => unwrap_block(value),
+                        };
                         self.push_code(quote_spanned! {span=>
                             ::coldforge::__private::view::AttributeValue::render_attribute(
                                 &#expr, #name, &mut __cf_out,
@@ -243,109 +274,393 @@ impl Generator {
         }
     }
 
-    fn component(&mut self, element: &NodeElement<rstml::Infallible>, path: &syn::ExprPath) {
-        let mut props_path = path.path.clone();
-        let Some(last) = props_path.segments.last_mut() else {
+    /// `on:click={handler}`: nothing in the HTML. The handler is still type-checked, so it
+    /// fails the server build too when it does not compile.
+    fn event(&mut self, attribute: &KeyedAttribute, event: &str) {
+        if !valid_event_name(event) {
+            self.error(
+                attribute.key.span(),
+                format!("`{event}` is not a valid event name"),
+            );
+            return;
+        }
+        let Some(value) = attribute.value() else {
+            self.error(
+                attribute.key.span(),
+                "an event attribute needs a handler: on:click={move |_| ...}",
+            );
             return;
         };
-        last.ident = format_ident!("{}Props", last.ident, span = last.ident.span());
+        let span = value.span();
+        let handler = argument(value);
+        self.push_code(quote_spanned! {span=>
+            let _ = ::coldforge::__private::island::event(#handler);
+        });
+    }
 
-        let mut fields = Vec::new();
-        let mut seen = HashSet::new();
-        let mut spread = None;
-        for attribute in element.attributes() {
-            match attribute {
-                NodeAttribute::Attribute(attribute) => {
-                    if !seen.insert(attribute.key.to_string()) {
-                        self.error(attribute.key.span(), "duplicate component prop");
-                        continue;
-                    }
-                    if let Some(field) = self.prop(attribute) {
-                        fields.push(field);
-                    }
-                }
-                NodeAttribute::Block(block) => {
-                    if spread.is_some() {
-                        self.error(block.span(), "a component accepts only one props spread");
-                    } else {
-                        spread = spread_expr(block);
-                    }
-                }
-            }
-        }
-        if !element.children.is_empty() {
-            if seen.contains("children") {
-                self.error(
-                    element.name().span(),
-                    "children were supplied both as a prop and as tag content",
-                );
-            }
+    fn component(&mut self, element: &NodeElement<rstml::Infallible>, path: &syn::ExprPath) {
+        let mut errors = Vec::new();
+        let children = (!element.children.is_empty()).then(|| {
             let mut children = Generator::default();
             for child in &element.children {
                 children.node(child, false);
             }
-            let body = children.finish();
-            fields.push(quote! { .children({ #body }) });
-        }
-
-        let span = element.name().span();
-        let builder = match spread {
-            Some(props) => quote_spanned! {span=> (#props).__cf_builder_from() },
-            None => quote_spanned! {span=> #props_path::__cf_builder() },
+            children.finish()
+        });
+        let call = component_call(element, path, children, &mut errors);
+        self.errors.extend(errors);
+        let Some(call) = call else {
+            return;
         };
+        let span = element.name().span();
         self.push_code(quote_spanned! {span=>
-            __cf_out.view(#path(#builder #(#fields)* .__cf_build()));
+            __cf_out.dynamic_start();
+            __cf_out.view(#call);
+            __cf_out.dynamic_end();
         });
     }
+}
 
-    fn prop(&mut self, attribute: &KeyedAttribute) -> Option<TokenStream> {
-        let NodeName::Path(key) = &attribute.key else {
-            self.error(
-                attribute.key.span(),
-                "component props must be plain identifiers",
-            );
-            return None;
-        };
-        let Some(ident) = key.path.get_ident() else {
-            self.error(
-                attribute.key.span(),
-                "component props must be plain identifiers",
-            );
-            return None;
-        };
-        let value = match &attribute.possible_value {
-            // A string literal converts into the prop's type, so `title="Hi"` fills a `String`.
-            // Anything else is passed as written: wrapping it in `Into::into` would break type
-            // inference (`count={5}` would become an `i32`).
-            KeyedAttributeValue::Value(_) => match attribute.value() {
-                Some(Expr::Lit(ExprLit {
-                    lit: Lit::Str(text),
-                    ..
-                })) => {
-                    quote_spanned! {text.span()=> ::core::convert::Into::into(#text) }
+/// The call that renders a component tag: `Card(CardProps::__cf_builder().title(..).__cf_build())`.
+/// `children` is the view built from the tag's content, if it has any.
+fn component_call(
+    element: &NodeElement<rstml::Infallible>,
+    path: &syn::ExprPath,
+    children: Option<TokenStream>,
+    errors: &mut Vec<syn::Error>,
+) -> Option<TokenStream> {
+    let mut props_path = path.path.clone();
+    let last = props_path.segments.last_mut()?;
+    last.ident = format_ident!("{}Props", last.ident, span = last.ident.span());
+
+    let mut fields = Vec::new();
+    let mut seen = HashSet::new();
+    let mut spread = None;
+    for attribute in element.attributes() {
+        match attribute {
+            NodeAttribute::Attribute(attribute) => {
+                if !seen.insert(attribute.key.to_string()) {
+                    errors.push(syn::Error::new(
+                        attribute.key.span(),
+                        "duplicate component prop",
+                    ));
+                    continue;
                 }
-                // Struct field values need no parentheses (and must not get them: they would
-                // trigger `unused_parens` in the user's crate).
-                Some(Expr::Block(block)) if block.attrs.is_empty() && block.label.is_none() => {
-                    match block.block.stmts.as_slice() {
-                        [Stmt::Expr(expr, None)] => expr.to_token_stream(),
-                        _ => block.block.to_token_stream(),
+                match prop(attribute) {
+                    Ok(Some(field)) => fields.push(field),
+                    Ok(None) => {}
+                    Err(error) => errors.push(error),
+                }
+            }
+            NodeAttribute::Block(block) => {
+                if spread.is_some() {
+                    errors.push(syn::Error::new(
+                        block.span(),
+                        "a component accepts only one props spread",
+                    ));
+                } else {
+                    spread = spread_expr(block);
+                }
+            }
+        }
+    }
+    if let Some(body) = children {
+        if seen.contains("children") {
+            errors.push(syn::Error::new(
+                element.name().span(),
+                "children were supplied both as a prop and as tag content",
+            ));
+        }
+        fields.push(quote! { .children({ #body }) });
+    }
+
+    let span = element.name().span();
+    let builder = match spread {
+        Some(props) => quote_spanned! {span=> (#props).__cf_builder_from() },
+        None => quote_spanned! {span=> #props_path::__cf_builder() },
+    };
+    Some(quote_spanned! {span=> #path(#builder #(#fields)* .__cf_build()) })
+}
+
+fn prop(attribute: &KeyedAttribute) -> syn::Result<Option<TokenStream>> {
+    let not_ident = || {
+        syn::Error::new(
+            attribute.key.span(),
+            "component props must be plain identifiers",
+        )
+    };
+    let NodeName::Path(key) = &attribute.key else {
+        return Err(not_ident());
+    };
+    let Some(ident) = key.path.get_ident() else {
+        return Err(not_ident());
+    };
+    let value = match &attribute.possible_value {
+        // A string literal converts into the prop's type, so `title="Hi"` fills a `String`.
+        // Anything else is passed as written: wrapping it in `Into::into` would break type
+        // inference (`count={5}` would become an `i32`).
+        KeyedAttributeValue::Value(_) => match attribute.value() {
+            Some(Expr::Lit(ExprLit {
+                lit: Lit::Str(text),
+                ..
+            })) => {
+                quote_spanned! {text.span()=> ::core::convert::Into::into(#text) }
+            }
+            // Struct field values need no parentheses (and must not get them: they would
+            // trigger `unused_parens` in the user's crate).
+            Some(Expr::Block(block)) if block.attrs.is_empty() && block.label.is_none() => {
+                match block.block.stmts.as_slice() {
+                    [Stmt::Expr(expr, None)] => expr.to_token_stream(),
+                    _ => block.block.to_token_stream(),
+                }
+            }
+            Some(value) => value.to_token_stream(),
+            None => return Ok(None),
+        },
+        KeyedAttributeValue::None => quote_spanned! {ident.span()=> true },
+        KeyedAttributeValue::Binding(binding) => {
+            return Err(syn::Error::new(
+                binding.span(),
+                "function bindings are not supported on components",
+            ));
+        }
+    };
+    Ok(Some(quote_spanned! {ident.span()=> .#ident(#value) }))
+}
+
+/// The browser side of a view: an expression of the island `View` type that hydrates `nodes`.
+///
+/// Errors are not reported here: the server side reports the same ones, and is always
+/// compiled first.
+fn hydrate_view(nodes: &[Node]) -> TokenStream {
+    let mut hydrator = Hydrator::default();
+    let items = hydrator.items(nodes);
+    let steps = steps(&items, false);
+    let evals = hydrator.evals;
+    quote! {{
+        #(#evals)*
+        ::coldforge::__private::island::View::new(move |__cf_c: ::coldforge::__private::island::dom::Cursor| {
+            use ::coldforge::__private::island::dom as __cf_dom;
+            #steps
+            ::core::result::Result::Ok(__cf_c)
+        })
+    }}
+}
+
+/// The DOM nodes a view produces, as far as hydration needs to know them.
+enum Item {
+    /// Static text: one text node.
+    Text,
+    /// An element; `dynamic` when it or anything inside it needs binding.
+    Element {
+        attributes: Vec<proc_macro2::Ident>,
+        events: Vec<(String, proc_macro2::Ident)>,
+        children: Vec<Item>,
+        dynamic: bool,
+    },
+    /// A dynamic part between markers, bound with the prepared value in this variable.
+    Block(proc_macro2::Ident),
+}
+
+impl Item {
+    fn dynamic(&self) -> bool {
+        match self {
+            Item::Text => false,
+            Item::Element { dynamic, .. } => *dynamic,
+            Item::Block(_) => true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Hydrator {
+    /// `let` statements evaluating every expression in the view, in source order.
+    evals: Vec<TokenStream>,
+}
+
+impl Hydrator {
+    fn variable(&mut self) -> proc_macro2::Ident {
+        format_ident!("__cf_d{}", self.evals.len())
+    }
+
+    fn items(&mut self, nodes: &[Node]) -> Vec<Item> {
+        let mut flat = Vec::new();
+        flatten(nodes, &mut flat);
+        let mut items = Vec::new();
+        // Adjacent text, with only comments between, is one text node in the browser.
+        let mut text = String::new();
+        for node in flat {
+            if let Node::Text(literal) = node {
+                text.push_str(&literal.value_string());
+                continue;
+            }
+            if !text.is_empty() {
+                items.push(Item::Text);
+                text.clear();
+            }
+            match node {
+                Node::Element(element) => {
+                    if let Some(item) = self.element(element) {
+                        items.push(item);
                     }
                 }
-                Some(value) => value.to_token_stream(),
-                None => return None,
-            },
-            KeyedAttributeValue::None => quote_spanned! {ident.span()=> true },
-            KeyedAttributeValue::Binding(binding) => {
-                self.error(
-                    binding.span(),
-                    "function bindings are not supported on components",
-                );
-                return None;
+                Node::Block(NodeBlock::ValidBlock(block)) => {
+                    let variable = self.variable();
+                    let span = block.span();
+                    let value = match closure(block) {
+                        Some(closure) => quote_spanned! {span=>
+                            ::coldforge::__private::island::reactive(#closure)
+                        },
+                        None => block_argument(block),
+                    };
+                    self.evals.push(quote_spanned! {span=>
+                        let #variable = ::coldforge::__private::island::dom::Hydrate::prepare(#value);
+                    });
+                    items.push(Item::Block(variable));
+                }
+                // Doctypes, raw text and invalid blocks render nothing an island can contain
+                // (and the server side already reported the errors).
+                _ => {}
             }
-        };
-        Some(quote_spanned! {ident.span()=> .#ident(#value) })
+        }
+        if !text.is_empty() {
+            items.push(Item::Text);
+        }
+        items
     }
+
+    fn element(&mut self, element: &NodeElement<rstml::Infallible>) -> Option<Item> {
+        if let Some(path) = component_path(element.name()) {
+            let children = (!element.children.is_empty()).then(|| hydrate_view(&element.children));
+            let call = component_call(element, path, children, &mut Vec::new())?;
+            let variable = self.variable();
+            let span = element.name().span();
+            self.evals.push(quote_spanned! {span=>
+                let #variable = ::coldforge::__private::island::dom::Hydrate::prepare(#call);
+            });
+            return Some(Item::Block(variable));
+        }
+        let name = match element.name() {
+            NodeName::Block(_) => return None,
+            name => name.to_string(),
+        };
+        let mut attributes = Vec::new();
+        let mut events = Vec::new();
+        for attribute in element.attributes() {
+            let attribute = match attribute {
+                NodeAttribute::Attribute(attribute) => attribute,
+                NodeAttribute::Block(block) => {
+                    // Spread attributes render once, on the server.
+                    if let Some(expr) = spread_expr(block) {
+                        self.evals.push(quote! { let _ = #expr; });
+                    }
+                    continue;
+                }
+            };
+            let key = attribute.key.to_string();
+            let Some(value) = attribute.value() else {
+                continue;
+            };
+            if let Some(event) = key.strip_prefix(EVENT_PREFIX) {
+                let variable = self.variable();
+                let span = value.span();
+                let handler = argument(value);
+                self.evals.push(quote_spanned! {span=>
+                    let #variable = ::coldforge::__private::island::event(#handler);
+                });
+                events.push((event.to_owned(), variable));
+                continue;
+            }
+            if static_value(value).is_some() {
+                continue;
+            }
+            let variable = self.variable();
+            let span = value.span();
+            let value = match value_closure(value) {
+                Some(closure) => quote_spanned! {span=>
+                    ::coldforge::__private::island::reactive(#closure)
+                },
+                None => argument(value),
+            };
+            self.evals.push(quote_spanned! {span=>
+                let #variable =
+                    ::coldforge::__private::island::dom::HydrateAttribute::prepare(#value, #key);
+            });
+            attributes.push(variable);
+        }
+        let children = if VOID_ELEMENTS.contains(&name.as_str())
+            || RAW_TEXT_ELEMENTS.contains(&name.as_str())
+        {
+            Vec::new()
+        } else {
+            self.items(&element.children)
+        };
+        let dynamic =
+            !attributes.is_empty() || !events.is_empty() || children.iter().any(Item::dynamic);
+        Some(Item::Element {
+            attributes,
+            events,
+            children,
+            dynamic,
+        })
+    }
+}
+
+/// Fragments flattened and comments dropped: the sibling nodes the server writes, in order.
+fn flatten<'a>(nodes: &'a [Node], out: &mut Vec<&'a Node>) {
+    for node in nodes {
+        match node {
+            Node::Fragment(fragment) => flatten(&fragment.children, out),
+            Node::Comment(_) => {}
+            node => out.push(node),
+        }
+    }
+}
+
+/// Code that walks `items` from the cursor `__cf_c`, leaving `__cf_c` after them. Inside an
+/// element (`inner`), walking stops after the last dynamic item: nothing later needs the cursor.
+fn steps(items: &[Item], inner: bool) -> TokenStream {
+    let needed = if inner {
+        items
+            .iter()
+            .rposition(Item::dynamic)
+            .map_or(0, |last| last + 1)
+    } else {
+        items.len()
+    };
+    let steps = items.iter().take(needed).map(|item| match item {
+        Item::Text => quote! { let __cf_c = __cf_dom::text(__cf_c)?; },
+        Item::Element { dynamic: false, .. } => quote! { let __cf_c = __cf_dom::skip(__cf_c)?; },
+        Item::Element {
+            attributes,
+            events,
+            children,
+            ..
+        } => {
+            let events = events.iter().map(|(event, handler)| {
+                quote! { __cf_dom::on(&__cf_el, #event, #handler); }
+            });
+            let children = children.iter().any(Item::dynamic).then(|| {
+                let steps = steps(children, true);
+                quote! {
+                    let __cf_c = __cf_dom::first_child(&__cf_el);
+                    #steps
+                    let _ = __cf_c;
+                }
+            });
+            quote! {
+                let __cf_c = {
+                    let __cf_el = __cf_dom::element(&__cf_c)?;
+                    #(__cf_dom::attr(&__cf_el, #attributes);)*
+                    #(#events)*
+                    #children
+                    __cf_dom::next(&__cf_el)
+                };
+            }
+        }
+        Item::Block(part) => quote! { let __cf_c = __cf_dom::block(__cf_c, #part)?; },
+    });
+    quote! { #(#steps)* }
 }
 
 /// `Some(path)` when the tag names a component: its last segment starts with a capital letter.
@@ -358,6 +673,25 @@ fn component_path(name: &NodeName) -> Option<&syn::ExprPath> {
         .to_string()
         .starts_with(|c: char| c.is_ascii_uppercase())
         .then_some(path)
+}
+
+/// The closure in `{move || ...}`, which makes a part reactive in an island.
+fn closure(block: &syn::Block) -> Option<&syn::ExprClosure> {
+    match block.stmts.as_slice() {
+        [Stmt::Expr(Expr::Closure(closure), None)] if closure.inputs.is_empty() => Some(closure),
+        _ => None,
+    }
+}
+
+/// The closure in an attribute value `name={move || ...}`.
+fn value_closure(value: &Expr) -> Option<&syn::ExprClosure> {
+    match value {
+        Expr::Block(block) if block.attrs.is_empty() && block.label.is_none() => {
+            closure(&block.block)
+        }
+        Expr::Closure(closure) if closure.inputs.is_empty() => Some(closure),
+        _ => None,
+    }
 }
 
 /// The text of a literal attribute value, which can be escaped at compile time.
@@ -381,6 +715,23 @@ fn unwrap_block(expr: &Expr) -> TokenStream {
             block_expr(&block.block)
         }
         other => quote! { (#other) },
+    }
+}
+
+/// `{expr}` as a function argument: the bare expression, which needs no parentheses there.
+fn argument(expr: &Expr) -> TokenStream {
+    match expr {
+        Expr::Block(block) if block.attrs.is_empty() && block.label.is_none() => {
+            block_argument(&block.block)
+        }
+        other => other.to_token_stream(),
+    }
+}
+
+fn block_argument(block: &syn::Block) -> TokenStream {
+    match block.stmts.as_slice() {
+        [Stmt::Expr(expr, None)] => expr.to_token_stream(),
+        _ => block.to_token_stream(),
     }
 }
 
@@ -424,6 +775,13 @@ fn valid_attribute_name(name: &str) -> bool {
                 && !c.is_control()
                 && !matches!(c, '"' | '\'' | '>' | '/' | '=' | '<')
         })
+}
+
+fn valid_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
 }
 
 fn escape(text: &str) -> String {

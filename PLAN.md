@@ -164,7 +164,7 @@ Also: static files from `public/`, compression, ETags, graceful shutdown, reques
 
 ### 5.6 Islands runtime (`coldforge-island`)
 
-- Fine-grained signals (`signal`, `memo`, `effect`). Decide in M0: reuse Leptos's `reactive_graph` crate or write a small one.
+- Fine-grained signals (`signal`, `memo`, `effect`): a small core of our own (see section 8).
 - Hydration: find `<cf-island>` markers, read props JSON, attach to existing DOM without re-rendering.
 - One WASM bundle for all islands in v0. Per-route splitting later.
 - Load islands lazily: on visible, on idle, or on interaction (`#[island(load = "visible")]`).
@@ -240,11 +240,11 @@ Target: markup edit visible in under 300 ms, logic edit in under 3 s on the `roo
 
 ## 8. Decisions to make in M0
 
-- [ ] Reactive core: reuse `reactive_graph` (Leptos) or write our own? Deferred to M3, where it is first needed.
+- [x] Reactive core: our own, small and single-threaded, in `coldforge-island`. `reactive_graph` is built for multi-threaded SSR, which costs wasm size, and follows Leptos's releases. Decided 05/12/2026 (M3).
 - [x] `view!` syntax: JSX-like (`<div>`), parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust. Decided 02/12/2026.
 - [ ] Bundler for the npm bridge: esbuild (stable) or Rolldown (Rust, could be linked in later)? Deferred to M6.
 - [ ] React or Preact as the default target for JS islands? Deferred to M6.
-- [x] Minimum supported Rust version: 1.85 (first with edition 2024). No let-chains until it is raised to 1.88.
+- [x] Minimum supported Rust version: 1.85 (first with edition 2024), raised to 1.86 in M3 for wasm-bindgen's post-processor. No let-chains until it is raised to 1.88.
 - [x] License: MIT OR Apache-2.0 dual.
 - [ ] Final name check: GitHub org, coldforge.dev / coldforge.rs domains, trademark search. (crates.io and npm were free on 02/12/2026.)
 

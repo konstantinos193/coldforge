@@ -12,9 +12,15 @@
 //! A view can also hold *form fields*: the place where a form gets the hidden inputs that only
 //! the request knows (a CSRF token, the page it was rendered on). The server fills them in with
 //! [`View::into_html_with_form_fields`] when it sends the page.
+//!
+//! Inside an island (see [`enter_island`]) every dynamic part is wrapped in `<!--[-->` and
+//! `<!--]-->` comments, so the browser can find it again when it hydrates the island. Outside
+//! islands no markers are written.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt::{self, Write as _};
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -25,6 +31,54 @@ pub use metadata::{Head, HeadProps, Metadata};
 
 #[doc(hidden)]
 pub struct MissingProp;
+
+thread_local! {
+    static ISLAND_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The comment opening a dynamic part inside an island.
+pub const MARKER_OPEN: &str = "<!--[-->";
+/// The comment closing a dynamic part inside an island.
+pub const MARKER_CLOSE: &str = "<!--]-->";
+
+/// Mark the current thread as rendering an island until the guard is dropped.
+///
+/// While it lives, views wrap every dynamic part in hydration markers. Islands render
+/// synchronously, so the guard never crosses an `.await`.
+#[doc(hidden)]
+#[must_use]
+pub fn enter_island() -> IslandGuard {
+    ISLAND_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    IslandGuard {
+        _not_send: PhantomData,
+    }
+}
+
+/// Whether the current thread is rendering an island on the server.
+#[doc(hidden)]
+#[must_use]
+pub fn rendering_island() -> bool {
+    ISLAND_DEPTH.with(|depth| depth.get() > 0)
+}
+
+/// Call `f`. `view!` renders a `{move || ...}` on the server with this: the closure's current
+/// value, once. (Calling it in place would trip Clippy in the user's crate.)
+#[doc(hidden)]
+pub fn call<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+/// Returned by [`enter_island`].
+#[doc(hidden)]
+pub struct IslandGuard {
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for IslandGuard {
+    fn drop(&mut self) {
+        ISLAND_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
 
 /// Rendered HTML, possibly with a slot for children.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -38,6 +92,9 @@ enum Segment {
     Slot,
     FormFields,
     Head,
+    /// Renders nothing: records that the view contains an island, so the page loads the
+    /// islands script.
+    Islands,
 }
 
 impl View {
@@ -71,6 +128,18 @@ impl View {
             .any(|s| matches!(s, Segment::FormFields))
     }
 
+    /// Whether this view contains an island, which needs the islands script to hydrate.
+    #[must_use]
+    pub fn has_islands(&self) -> bool {
+        self.segments.iter().any(|s| matches!(s, Segment::Islands))
+    }
+
+    /// Whether this view contains a `<Head />` placeholder.
+    #[must_use]
+    pub fn has_head(&self) -> bool {
+        self.segments.iter().any(|s| matches!(s, Segment::Head))
+    }
+
     /// Put `child` where this view's first slot is and return the result.
     ///
     /// Any further slots render nothing. If there is no slot, `child` is dropped: a layout that
@@ -89,6 +158,7 @@ impl View {
                 }
                 Segment::FormFields => out.form_fields(),
                 Segment::Head => out.head(),
+                Segment::Islands => out.islands(),
             }
         }
         out.finish()
@@ -109,6 +179,7 @@ impl View {
                         out.view(head);
                     }
                 }
+                Segment::Islands => out.islands(),
             }
         }
         out.finish()
@@ -126,7 +197,7 @@ impl View {
     pub fn into_html_with_form_fields(self, fields: &str) -> String {
         match <[Segment; 1]>::try_from(self.segments) {
             Ok([Segment::Html(html)]) => html,
-            Ok([Segment::Slot | Segment::Head]) => String::new(),
+            Ok([Segment::Slot | Segment::Head | Segment::Islands]) => String::new(),
             Ok([Segment::FormFields]) => fields.to_owned(),
             Err(segments) => {
                 let mut html = String::new();
@@ -134,7 +205,7 @@ impl View {
                     match segment {
                         Segment::Html(part) => html.push_str(&part),
                         Segment::FormFields => html.push_str(fields),
-                        Segment::Slot | Segment::Head => {}
+                        Segment::Slot | Segment::Head | Segment::Islands => {}
                     }
                 }
                 html
@@ -152,6 +223,7 @@ impl fmt::Debug for View {
                 Segment::Slot => list.entry(&format_args!("<slot>")),
                 Segment::FormFields => list.entry(&format_args!("<form fields>")),
                 Segment::Head => list.entry(&format_args!("<head>")),
+                Segment::Islands => list.entry(&format_args!("<islands>")),
             };
         }
         list.finish()
@@ -237,6 +309,31 @@ impl HtmlWriter {
         self.done.push(Segment::Head);
     }
 
+    /// Record that this view contains an island. Renders nothing.
+    #[doc(hidden)]
+    pub fn islands(&mut self) {
+        if !self.done.contains(&Segment::Islands) {
+            self.flush();
+            self.done.push(Segment::Islands);
+        }
+    }
+
+    /// Open a dynamic part: inside an island, write the comment hydration looks for.
+    #[doc(hidden)]
+    pub fn dynamic_start(&mut self) {
+        if rendering_island() {
+            self.current.push_str(MARKER_OPEN);
+        }
+    }
+
+    /// Close a dynamic part opened with [`dynamic_start`](Self::dynamic_start).
+    #[doc(hidden)]
+    pub fn dynamic_end(&mut self) {
+        if rendering_island() {
+            self.current.push_str(MARKER_CLOSE);
+        }
+    }
+
     /// Append another view, keeping its slots and form fields.
     pub fn view(&mut self, view: View) {
         for segment in view.segments {
@@ -245,6 +342,7 @@ impl HtmlWriter {
                 Segment::Slot => self.slot(),
                 Segment::FormFields => self.form_fields(),
                 Segment::Head => self.head(),
+                Segment::Islands => self.islands(),
             }
         }
     }
@@ -438,8 +536,12 @@ impl<T: Render> Render for Option<T> {
 
 impl<T: Render> Render for [T] {
     fn render(&self, out: &mut HtmlWriter) {
+        // Inside an island each item is its own dynamic part, so adjacent text items stay
+        // separate nodes in the browser.
         for item in self {
+            out.dynamic_start();
             item.render(out);
+            out.dynamic_end();
         }
     }
 }
@@ -620,6 +722,52 @@ mod tests {
         );
         assert_eq!(page.into_html(), "<body><form></form></body>");
         assert!(!View::text("x").has_form_fields());
+    }
+
+    #[test]
+    fn markers_only_inside_islands() {
+        let render_list = || {
+            let mut out = HtmlWriter::new();
+            out.dynamic_start();
+            vec!["a", "b"].render(&mut out);
+            out.dynamic_end();
+            out.finish().into_html()
+        };
+        assert_eq!(render_list(), "ab");
+        {
+            let _island = enter_island();
+            assert!(rendering_island());
+            assert_eq!(
+                render_list(),
+                "<!--[--><!--[-->a<!--]--><!--[-->b<!--]--><!--]-->"
+            );
+        }
+        assert!(!rendering_island());
+        assert_eq!(render_list(), "ab");
+    }
+
+    #[test]
+    fn islands_marker_survives_composition_and_renders_nothing() {
+        let mut island = HtmlWriter::new();
+        island.islands();
+        island.raw("<cf-island></cf-island>");
+        island.islands();
+        let island = island.finish();
+        assert!(island.has_islands());
+
+        let mut layout = HtmlWriter::new();
+        layout.raw("<body>");
+        layout.head();
+        layout.slot();
+        layout.raw("</body>");
+        let layout = layout.finish();
+        assert!(layout.has_head());
+        assert!(!layout.has_islands());
+
+        let page = layout.fill_slot(island).fill_head(Metadata::new());
+        assert!(page.has_islands());
+        assert!(!page.has_head());
+        assert_eq!(page.into_html(), "<body><cf-island></cf-island></body>");
     }
 
     #[test]

@@ -2,14 +2,14 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 04/12/2026
+Last updated: 05/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
-| M3 | Islands | Planned |
+| M3 | Islands | In progress: step 1 done |
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
 | M5 | Streaming and errors | In progress: step 1 done |
 | M6 | npm bridge | Planned |
@@ -24,7 +24,7 @@ Last updated: 04/12/2026
 - CI on Linux, Windows and macOS: format, Clippy with warnings as errors, tests, docs, MSRV.
 - Project rules: CONTRIBUTING, GOVERNANCE, SECURITY, Code of Conduct, issue and pull request templates, CODEOWNERS, Dependabot.
 - License: MIT OR Apache-2.0.
-- MSRV: Rust 1.85, the first with edition 2024.
+- MSRV: Rust 1.85, the first with edition 2024. Raised to 1.86 in M3: wasm-bindgen's post-processor needs it.
 - `view!` syntax: JSX-like, parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust.
 
 ### M1: Routing and SSR
@@ -67,8 +67,8 @@ Steps 1 and 2 merged in [#5](https://github.com/konstantinos193/coldforge/pull/5
   - The token is 32 random bytes plus their HMAC-SHA256 under `COLDFORGE_SECRET` (at least 32 characters). It sits in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` behind HTTPS) and in the form; both must match and be signed by the server. A cookie planted from a sibling subdomain fails the signature.
   - A post that the browser marks `Sec-Fetch-Site: cross-site` is refused even with a valid token.
   - Scripts send the token in an `x-cf-csrf` header. Webhooks and other cross-site callers belong in `route.rs`, not in actions.
-  - The cookie is set only by pages that render a form, and those pages get `Cache-Control: private`, so a shared cache never serves one visitor's token to another.
-  - Without `COLDFORGE_SECRET`, a random key per process is used and `serve()` says so: forms then stop working across restarts. Without randomness, every action is refused (fails closed).
+  - Pages that render a form can set the cookie and receive `Cache-Control: private, no-store`.
+  - Development uses a random key per process when `COLDFORGE_SECRET` is absent. Production requires the secret at startup.
   - The `_cf_` fields are taken out before the action reads the form, so `#[serde(deny_unknown_fields)]` works.
 - [x] Validation errors return to the same page with field errors and the old input.
   - An action returns `Invalid` (directly, or `invalid.check()?` through `Error`). The page the form came from renders again, layouts and all, with status `422`.
@@ -110,7 +110,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Kept in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET` (HMAC, so it never equals the CSRF key). No store to run; every instance with the secret reads it.
   - Loaded once per request by the generated router, before `middleware.rs`; written back only when it changed. A form re-rendered after `Invalid` sees the action's session.
   - Lasts 14 days after the last write, renewed when used after half of that. Over 4000 bytes as a cookie answers `500` rather than dropping data.
-  - Any page that uses it gets `Cache-Control: private`, so it is neither shared-cached nor compressed.
+  - Responses that use it receive `Cache-Control: private, no-store` and skip compression.
   - `examples/hello` flashes a note after a booking request; the acceptance test checks it shows once.
 - [x] A form whose `Form<T>` cannot parse shows the form again with errors, not Axum's plain `422`.
   - `coldforge::Form` (now the one in the prelude) reads the body like Axum's, but a missing field answers `Invalid` with "Fill in this field." on that field, a value of the wrong type "Enter a valid value.", and a field the type denies a message about the whole form. The action runner then renders the page again, as for any `Invalid`.
@@ -140,10 +140,10 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Form bodies must arrive within 30 s and uploads within 120 s, else `408`.
   - The build fails when `public/` holds what looks like a secret, key, database, backup or repository (`.env*`, `.git`, `*.pem`, `*.key`, `*.sql`, `*.sqlite`, `*.bak`, `*~`, `id_rsa`, `credentials.json` and the like), naming the file. `public/.well-known/` is now served (it was skipped with every other dotfile, which broke `security.txt`).
   - `tests/pipeline/tests/attacks.rs` replays 310 probe paths from those logs (`attack-corpus.txt`, paths only) with GET, HEAD and POST, plus injection payloads, junk methods and forged actions: nothing served, nothing above `405`, nothing leaked, every answer with the headers.
-- [ ] Rate limits configurable per app (and for `route.rs` handlers), once `coldforge.toml` lands.
+- [ ] Rate limits configurable per app in `coldforge.toml` (and for `route.rs` handlers).
 - [ ] HTTP/2 idle timeout: a client that sends one request over HTTP/2 and then stays connected keeps its slot until keep-alive pings fail.
 - [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
-- [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
+- [x] Config and deploy basics: `coldforge.toml` plus environment, production concurrency and handler deadlines, `/_cf/health` liveness, a bounded shutdown wait, and a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
 - [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
@@ -153,12 +153,31 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
 
 ### M3: Islands
 
-- [ ] Decide the reactive core: reuse Leptos's `reactive_graph`, or write a small one.
-- [ ] `signal`, `memo`, `effect`.
-- [ ] `#[island]`: props become `Serialize + Deserialize`, and the server output is wrapped in a `<cf-island>` marker.
-- [ ] Hydration: attach to the server's DOM without re-rendering.
-- [ ] Load on visible, on idle or on interaction.
-- [ ] Budget: a hello-world island under 60 KB gzipped.
+Step 1 is the milestone's "done when": a counter island hydrates on a server page, under budget. `examples/hello` shows it at `/counter`; usage is in README's "Islands".
+
+- [x] Reactive core: our own, in `coldforge-island` (step 1). `reactive_graph` is built for multi-threaded SSR (`Arc`, `RwLock`, an async spawner), which costs wasm size and ties the API to Leptos releases. Islands need neither: the browser runs them on one thread, and the server renders each once.
+  - `signal`, `memo` (wakes dependents only when its value changes) and `effect`, as `Copy` handles into a thread-local arena. Changes run dependents from a queue in creation order, and a memo read while out of date recomputes first, so effects never see a stale memo and a diamond runs its effect once.
+  - A rerun drops what the last run created; on the server each island renders inside a scope freed afterwards. Effects do not run on the server.
+- [x] `#[island]` (step 1): a component whose props derive `Serialize + Deserialize`. On the server it renders inside `<cf-island data-cf="Name" data-props="{json}" style="display:contents">`; compiled to wasm it hydrates that element, and exports `__cf_island_Name` for the islands script.
+  - No children (they cannot travel as JSON), no generics, no `async`.
+- [x] Hydration without rendering again (step 1). `view!` compiles to both: HTML on the server, and in wasm code that steps over static nodes and binds the dynamic ones.
+  - Inside islands every dynamic part (and each list item) is wrapped in `<!--[-->` / `<!--]-->`, so it can be found even where its text merged with its neighbours. Pages outside islands get no markers.
+  - `{signal}`, `{memo}` and `{move || ...}` are reactive text; attribute values written the same way are reactive attributes (`value`, `checked`, `selected` set as properties). `on:event={handler}` attaches a listener, type-checked on the server too. Everything else renders once.
+  - Values are evaluated where they are written, as on the server, and static ones are dropped at once, so an island can render `{name.as_str()}`.
+  - A mismatch (invalid nesting the browser rewrote) logs to the console and leaves the island static.
+- [x] Build (step 1): the app's `islands/` crate is a crate of its own, so server code cannot reach the browser. `coldforge::build()` (feature `build-islands`) compiles it with a nested `cargo rustc --crate-type cdylib --target wasm32-unknown-unknown` in its own target directory, runs wasm-bindgen as a library, and embeds the wasm and the script under content hashes. No CLI to install, no Node.
+  - Profile `cfislands`, set through the environment: `opt-level = "z"`, `panic = "abort"`, fat LTO in release builds only.
+  - Every source the wasm was built from (per its dep-info file) is reported to cargo, so editing an island or the runtime rebuilds it, and nothing else does.
+  - Only pages that render an island load the script, in `<Head />`, or at the end of the page without one. `COLDFORGE_SKIP_ISLANDS=1` skips the wasm build.
+- [x] Budget: the hello counter is 37.5 KB gzipped in a release build (33.7 KB wasm, 3.8 KB script), without `wasm-opt`. A release-only test fails over 60 KB.
+- [x] Tests: the runtime's reactivity and server rendering; markers only inside islands; the hello page's HTML, script and wasm; and a Playwright check in CI that the counter hydrates in Chromium, keeps the server's nodes, and reacts.
+- [ ] Load on visible, on idle or on interaction (`#[island(load = "visible")]`). Today every island hydrates when the script loads.
+- [ ] Reactive structure: a `{move || ...}` that returns a view (show and hide), and keyed lists. Today closures in text position must return text.
+- [ ] Actions from islands: a typed client stub for `#[action]`, and `<ActionForm>` upgraded to `fetch` when the island loads (PLAN 5.5).
+- [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
+- [ ] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
+- [ ] Smaller wasm: run `wasm-opt` when installed, and look at what `serde_json` and the panic machinery cost.
+- [ ] Left over: `#[wasm_bindgen(module = ...)]` and inline JavaScript in islands are refused (the script is one file).
 
 ### M4: Dev loop
 
@@ -201,12 +220,15 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 ### M8: Ship v0.1
 
-- [ ] One binary with every asset embedded, and a generated distroless Dockerfile.
+- [x] One binary with every asset embedded, and a generated distroless Dockerfile.
 - [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
 - [ ] Final name check: GitHub org, domains, trademark.
 
 ## Decided against
+
+- **Leptos's `reactive_graph` for signals.** Built for multi-threaded server rendering, which islands do not need, at a cost in wasm size, and its API follows Leptos's releases. Our own core is a few hundred lines (M3).
+- **A separate CLI build step for islands (as cargo-leptos and Trunk do).** The app's build script builds them, so `cargo build` and `cargo test` alone produce a working binary.
 
 - **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.

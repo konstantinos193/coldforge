@@ -21,7 +21,10 @@ cargo clippy -p coldforge-server -p coldforge --all-targets --features tls -- -D
 cargo test --workspace --all-targets
 cargo test -p coldforge-server --lib --features tls
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo +1.85 check --workspace --all-targets   # MSRV
+cargo +1.86 check --workspace --all-targets   # MSRV
+cargo clippy -p coldforge-router --all-targets --features islands -- -D warnings
+cargo clippy -p coldforge-island -p hello-islands --target wasm32-unknown-unknown -- -D warnings
+cargo test -p hello --release --test islands  # islands budget (release only)
 ```
 
 HTTPS locally, with the test certificate (trusted by nothing):
@@ -39,13 +42,13 @@ openssl s_client -connect 127.0.0.1:3443 -groups X25519MLKEM768 </dev/null | gre
 
 ## Deploy
 
-Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS directly with the `tls` feature (see README, "HTTPS and post-quantum key exchange"). Set `COLDFORGE_SECRET` (32+ random characters) in production.
+Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS directly with the `tls` feature (see README, "HTTPS and post-quantum key exchange"). Settings come from `coldforge.toml` with environment overrides; production (`COLDFORGE_ENV=production`, the generated Dockerfile's default) refuses to start without `COLDFORGE_SECRET` (32+ random characters). `GET /_cf/health` is the liveness probe.
 
 ## Current state
 
-- Version 0.0.0, not published. M0 to M2 done; M4 and M5 in progress; "Ready for a first app" items being worked through.
-- Latest: HTTPS with hybrid post-quantum key exchange (X25519MLKEM768), `tls` feature.
+- Version 0.0.1 on crates.io. M0 to M2 done; M3, M4 and M5 in progress; "Ready for a first app" items being worked through.
+- Latest: islands, step 1 (M3). `examples/hello/islands` is a crate of its own; hello's build script compiles it to wasm (needs `rustup target add wasm32-unknown-unknown`; `COLDFORGE_SKIP_ISLANDS=1` skips it). The counter is at `/counter`. The browser check: run hello, then `node examples/hello/tests/browser/counter.mjs http://127.0.0.1:3000` after `npm ci` there.
 
 ## Next
 
-See ROADMAP.md: Tailwind and hashed `public/` files, config and deploy basics (health endpoint, Dockerfile), a SQLite pattern.
+See ROADMAP.md: M3's open items (lazy loading, reactive structure, actions from islands), Tailwind and hashed `public/` files, a SQLite pattern.

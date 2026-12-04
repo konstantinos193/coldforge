@@ -11,6 +11,8 @@ pub fn metadata() -> Metadata {
 const TOC: &[(&str, &str)] = &[
     ("build", "Build a release"),
     ("run", "Run it"),
+    ("container", "Container"),
+    ("health", "Liveness"),
     ("https", "HTTPS and proxies"),
     ("shutdown", "Restarts and shutdown"),
     ("logs", "Logs and tracing"),
@@ -21,7 +23,12 @@ const BUILD: &str = "coldforge build
 # The whole app, public/ included, is in one file:
 # coldforge: built /home/me/my-app/target/release/my-app";
 
-const RUN: &str = "COLDFORGE_SECRET=<your secret> HOST=0.0.0.0 PORT=8080 ./my_app";
+const RUN: &str = "# Supply COLDFORGE_SECRET through your runtime's secret configuration
+COLDFORGE_ENV=production HOST=127.0.0.1 PORT=8080 ./my_app";
+
+const CONTAINER: &str = "cargo generate-lockfile
+docker build -t my-app .
+docker run --env COLDFORGE_SECRET -p 127.0.0.1:8080:8080 my-app";
 
 const PROXY: &str = "location / {
     proxy_pass http://127.0.0.1:8080;
@@ -52,7 +59,7 @@ fn page() -> View {
             <p>
                 "Build on the same operating system and CPU type as the server, or cross-compile "
                 "for it. " <code>"coldforge build"</code> " runs " <code>"cargo build --release"</code>
-                ", so a plain cargo build works too. A generated Dockerfile is planned for v0.1."
+                ". Use " <code>"cargo build --locked --release"</code> " to build from a committed lockfile."
             </p>
 
             <h2 id="run">"Run it"</h2>
@@ -63,19 +70,39 @@ fn page() -> View {
                 "runtime, so it starts on boot and restarts if it stops."
             </p>
 
+            <h2 id="container">"Container"</h2>
+            <p>
+                <code>"coldforge new"</code> " generates a multi-stage Dockerfile with a non-root "
+                "distroless runtime. The image defaults to production mode and port 8080. Export "
+                <code>"COLDFORGE_SECRET"</code> " before running the container. Commit "
+                <code>"Cargo.lock"</code> " after generating it."
+            </p>
+            <Code lang={Lang::Shell} file="Terminal" code={CONTAINER} />
+
+            <h2 id="health">"Liveness"</h2>
+            <p>
+                "Point liveness probes at " <code>"/_cf/health"</code> ". GET and HEAD respond "
+                "with 200 outside application middleware. Add a readiness route for checks that "
+                "depend on a database or another service."
+            </p>
+            <p>
+                "The production router returns 503 when all handler slots are occupied and 504 "
+                "when a handler exceeds its deadline to produce a response. Liveness remains "
+                "available at capacity."
+            </p>
+
             <h2 id="https">"HTTPS and proxies"</h2>
             <p>
-                "Put a reverse proxy or load balancer in front for TLS. Have it pass "
-                <code>"X-Forwarded-Proto"</code> " or " <code>"Forwarded"</code>
-                ", so Coldforge knows the visitor used HTTPS and marks its cookies "
-                <code>"Secure"</code> "."
+                "Terminate TLS at a reverse proxy or load balancer. In production mode, Coldforge "
+                "always marks framework cookies " <code>"Secure"</code> "."
             </p>
             <Code lang={Lang::Plain} file="nginx" code={PROXY} />
 
             <h2 id="shutdown">"Restarts and shutdown"</h2>
             <p>
                 "On Ctrl+C, and on SIGTERM on Unix, the server stops accepting connections and "
-                "finishes the requests already running before it exits. With "
+                "waits up to 30 seconds for in-flight requests by default. Change that with "
+                <code>"COLDFORGE_SHUTDOWN_TIMEOUT"</code> ". With "
                 <code>"COLDFORGE_SECRET"</code> " set, forms that visitors opened before a restart "
                 "still work after it."
             </p>
@@ -95,9 +122,9 @@ fn page() -> View {
             <h2 id="checklist">"Checklist"</h2>
             <ul>
                 <li>"Build with " <code>"--release"</code> "."</li>
-                <li>"Set " <code>"COLDFORGE_SECRET"</code> " to 32 or more random characters, the same on every instance."</li>
+                <li>"Set " <code>"COLDFORGE_ENV=production"</code> " and use the same secret of at least 32 bytes on every instance."</li>
                 <li>"Set " <code>"HOST"</code> " and " <code>"PORT"</code> " for your setup."</li>
-                <li>"Terminate TLS in front and forward the protocol header."</li>
+                <li>"Terminate TLS in front and configure a liveness probe."</li>
                 <li>"Install a tracing subscriber so errors reach your logs."</li>
             </ul>
         </DocPage>

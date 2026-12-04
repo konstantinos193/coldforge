@@ -18,12 +18,19 @@ runtime = ["dep:axum", "dep:coldforge-macros", "dep:coldforge-server", "dep:cold
 # `coldforge::build()` for build.rs. Use it as
 # `[build-dependencies] coldforge = { version = "...", default-features = false, features = ["build"] }`.
 build = ["dep:coldforge-router"]
+# For the app's `islands/` crate: `#[island]`, signals and `view!`, on the server and in wasm. Use it
+# as `coldforge = { version = "...", default-features = false, features = ["island"] }`.
+island = ["dep:coldforge-island", "dep:coldforge-macros", "dep:coldforge-view"]
+# `coldforge::build()` also compiles the app's `islands/` crate to WebAssembly and embeds it. Pulls
+# in wasm-bindgen's post-processor, so it is only for apps with islands.
+build-islands = ["build", "coldforge-router/islands"]
 # HTTPS in `serve()` when COLDFORGE_TLS_CERT and COLDFORGE_TLS_KEY are set, accepting hybrid
 # post-quantum key exchange (X25519MLKEM768). Builds aws-lc, so it needs a C compiler.
 tls = ["runtime", "coldforge-server/tls"]
 
 [dependencies]
 axum = { workspace = true, optional = true }
+coldforge-island = { workspace = true, optional = true }
 coldforge-macros = { workspace = true, optional = true }
 coldforge-router = { workspace = true, optional = true }
 coldforge-server = { workspace = true, optional = true }

@@ -144,10 +144,8 @@ fn page() -> View {
                 </li>
                 <li>
                     "The cookie is " <code>"HttpOnly"</code> " and " <code>"SameSite=Lax"</code>
-                    ", and " <code>"Secure"</code> " behind HTTPS. It is written only when the "
-                    "session changes, and any page that uses the session is sent "
-                    <code>"Cache-Control: private"</code> " so a shared cache never shows one "
-                    "visitor's page to another."
+                    ", and " <code>"Secure"</code> " in production or behind HTTPS. Responses "
+                    "that use the session receive " <code>"Cache-Control: private, no-store"</code> "."
                 </li>
             </ul>
         </DocPage>

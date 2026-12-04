@@ -85,7 +85,7 @@ struct Inner {
 ///
 /// The data is encrypted, so the visitor cannot read or forge it, but it lives in a cookie: keep it
 /// small (ids, not records). A session lasts 14 days after it was last written, and is renewed
-/// when used after half of that. Any page that uses it is sent `Cache-Control: private`.
+/// when used after half of that. Responses that use it receive `Cache-Control: private, no-store`.
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<Mutex<Inner>>,
@@ -190,13 +190,15 @@ impl Session {
     }
 
     /// Write the session into `response`: the cookie if it changed (or is due for renewal), and
-    /// `Cache-Control: private` if the page used it.
+    /// `Cache-Control: private, no-store` if the page used it.
     pub(crate) fn save(&self, response: &mut Response, now: u64) -> Result<(), Error> {
         let mut inner = self.lock_quiet();
         if !inner.used {
             return Ok(());
         }
-        mark_private(response.headers_mut());
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, crate::http::PRIVATE_NO_STORE);
         let renew = inner.from_cookie && inner.stored.exp.saturating_sub(now) < MAX_AGE_SECONDS / 2;
         if !inner.changed && !renew {
             return Ok(());
@@ -260,29 +262,20 @@ impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Session {
 /// The layer that loads the session before the app runs and saves it after.
 pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
     let now = now();
-    let secure = crate::submit::is_https(request.uri(), request.headers(), request.extensions());
+    let secure =
+        crate::submit::secure_cookies(request.extensions(), request.uri(), request.headers());
     let session = Session::load(request.headers(), secure, now);
     request.extensions_mut().insert(session.clone());
     let mut response = next.run(request).await;
     match session.save(&mut response, now) {
         Ok(()) => response,
-        Err(error) => error.into_response(),
-    }
-}
-
-/// Make sure no shared cache keeps a page that depends on who asked for it.
-fn mark_private(headers: &mut HeaderMap) {
-    let already = headers
-        .get(header::CACHE_CONTROL)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|part| {
-                let name = part.trim().split('=').next().unwrap_or("");
-                name.eq_ignore_ascii_case("private") || name.eq_ignore_ascii_case("no-store")
-            })
-        });
-    if !already {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
+        Err(error) => {
+            let mut response = error.into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, crate::http::PRIVATE_NO_STORE);
+            response
+        }
     }
 }
 
@@ -399,7 +392,10 @@ mod tests {
         assert!(cookie.ends_with(&format!(
             "; Path=/; Max-Age={MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax"
         )));
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         // The value is encrypted, not just encoded.
         assert!(!cookie.contains("Ada"));
         assert!(!cookie.contains("user_id"));
@@ -412,7 +408,10 @@ mod tests {
         // Read only and fresh: nothing to write back, but the page is private.
         let response = written(&again, NOW + 60);
         assert!(set_cookie(&response).is_none());
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
     }
 
     #[test]

@@ -10,18 +10,17 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt;
-use std::net::SocketAddr;
 
-use axum::Router;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
 mod body;
 mod boundary;
 mod client_ip;
+mod config;
 mod conn;
 mod csrf;
 pub mod dev;
@@ -39,6 +38,7 @@ pub use tower;
 pub mod path;
 mod rate_limit;
 mod redirect;
+mod serve;
 mod session;
 mod submit;
 #[cfg(feature = "tls")]
@@ -47,11 +47,13 @@ pub mod tls;
 pub use body::Form;
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use client_ip::ClientIp;
+pub use config::ServerConfig;
 pub use form::{ActionForm, ActionFormProps};
 pub use headers::CspNonce;
 pub use invalid::{FormState, Invalid};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
+pub use serve::serve;
 pub use session::Session;
 pub use submit::{FormContext, run_action};
 
@@ -248,11 +250,16 @@ pub trait Action: Copy + Send + Sync + 'static {
 #[derive(Clone, Copy, Debug)]
 pub struct Stylesheets(pub &'static [&'static str]);
 
+/// The URL of the app's islands script, loaded by every page that renders an island. The
+/// generated router attaches it to each request when the app has an `islands/` crate.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct IslandsScript(pub &'static str);
+
 /// Compose `layouts` (outermost first) around `page` and answer with the HTML.
 ///
 /// When the page renders a form, its hidden fields are filled in from `form`, the CSRF cookie is
-/// set if the browser had none, and the response is marked `Cache-Control: private` so a shared
-/// cache never hands one visitor's token to another.
+/// set if the browser had none, and the response is marked `Cache-Control: private, no-store`.
 #[must_use]
 pub fn respond(layouts: Vec<View>, page: View, form: &FormContext) -> Response {
     respond_with_metadata(layouts, page, form, coldforge_view::Metadata::new())
@@ -276,160 +283,45 @@ pub fn respond_with_metadata(
     let view = layouts
         .into_iter()
         .rev()
-        .fold(page, |child, layout| layout.fill_slot(child))
-        .fill_head(metadata);
-    if !view.has_form_fields() {
-        let mut html = view.into_html();
-        dev::inject(&mut html, form.nonce());
-        return Html(html).into_response();
+        .fold(page, |child, layout| layout.fill_slot(child));
+    // Only pages that render an island load the islands script.
+    let islands = form.islands_script().filter(|_| view.has_islands());
+    let (metadata, script_without_head) = match islands {
+        Some(src) if view.has_head() => (metadata.module_script(src), None),
+        Some(src) => (metadata, Some(src)),
+        None => (metadata, None),
+    };
+    let view = view.fill_head(metadata);
+    let has_form = view.has_form_fields();
+    let mut html = if has_form {
+        view.into_html_with_form_fields(&form.hidden_fields())
+    } else {
+        view.into_html()
+    };
+    // A layout without `<Head />` still gets its islands hydrated.
+    if let Some(src) = script_without_head {
+        html.push_str(&format!(
+            r#"<script type="module" src="{}"></script>"#,
+            coldforge_view::escape(src)
+        ));
     }
-    let mut html = view.into_html_with_form_fields(&form.hidden_fields());
-    dev::inject(&mut html, form.nonce());
+    if cfg!(debug_assertions) && !form.is_production() {
+        dev::inject(&mut html, form.nonce());
+    }
     let mut response = Html(html).into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
-    if let Some(cookie) = form.set_cookie() {
-        headers.append(header::SET_COOKIE, cookie);
+    if has_form {
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, http::PRIVATE_NO_STORE);
+        if let Some(cookie) = form.set_cookie() {
+            headers.append(header::SET_COOKIE, cookie);
+        }
     }
     response
-}
-
-/// Serve `router` until Ctrl+C or SIGTERM, then finish in-flight requests and return.
-///
-/// Listens on `HOST:PORT` from the environment, by default `127.0.0.1:3000`.
-///
-/// Every connection, plain or HTTPS, must send its request headers within 10 seconds and in at
-/// most 64 KiB (else `431`), and at most 10,000 are open at once. Behind a proxy, set
-/// `COLDFORGE_TRUSTED_PROXIES` to its addresses (see [`ClientIp`]) so the action rate limit sees
-/// visitors rather than the proxy.
-///
-/// With `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY` (paths to a PEM certificate chain and
-/// private key) it serves HTTPS instead, accepting hybrid post-quantum key exchange
-/// (X25519MLKEM768), which current browsers choose. That needs the `tls` feature, which adds the `tls` module.
-///
-/// # Errors
-///
-/// Fails if the address is invalid or cannot be bound, if only one of the TLS variables is set,
-/// if they are set without the `tls` feature, if the certificate or key cannot be loaded, or if
-/// `COLDFORGE_TRUSTED_PROXIES` holds something that is not an IP address or CIDR range.
-pub async fn serve(router: Router) -> std::io::Result<()> {
-    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
-    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_owned());
-    let address: SocketAddr = format!("{host}:{port}").parse().map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("invalid HOST/PORT `{host}:{port}`: {error}"),
-        )
-    })?;
-    // A typo in the proxy list would otherwise trust nobody (or the wrong hosts) silently.
-    client_ip::trusted_proxies()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    let tls = tls_paths()?;
-    #[cfg(feature = "tls")]
-    let tls = match tls {
-        Some((cert, key)) => Some(tls::config(cert.as_ref(), key.as_ref())?),
-        None => None,
-    };
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    let address = listener.local_addr()?;
-    let scheme = if tls.is_some() { "https" } else { "http" };
-    tracing::info!(%address, scheme, "coldforge listening");
-    println!("coldforge listening on {scheme}://{address}");
-    if std::env::var_os("COLDFORGE_SECRET").is_none() {
-        println!(
-            "note: COLDFORGE_SECRET is not set, so forms stop working when the server restarts. \
-             Set it to 32 or more random characters in production."
-        );
-    }
-    #[cfg(feature = "tls")]
-    if let Some(config) = tls {
-        return tls::serve(listener, router, config, shutdown_signal()).await;
-    }
-    conn::serve(
-        listener,
-        router,
-        conn::Accept::Plain,
-        conn::Limits::DEFAULT,
-        shutdown_signal(),
-    )
-    .await
-}
-
-/// `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY`: both or neither.
-fn tls_paths() -> std::io::Result<Option<(std::ffi::OsString, std::ffi::OsString)>> {
-    tls_paths_from(
-        std::env::var_os("COLDFORGE_TLS_CERT"),
-        std::env::var_os("COLDFORGE_TLS_KEY"),
-    )
-}
-
-fn tls_paths_from(
-    cert: Option<std::ffi::OsString>,
-    key: Option<std::ffi::OsString>,
-) -> std::io::Result<Option<(std::ffi::OsString, std::ffi::OsString)>> {
-    let invalid =
-        |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, message.to_owned());
-    match (cert, key) {
-        (None, None) => Ok(None),
-        (Some(_), None) | (None, Some(_)) => Err(invalid(
-            "set both COLDFORGE_TLS_CERT and COLDFORGE_TLS_KEY, or neither",
-        )),
-        #[cfg(feature = "tls")]
-        (Some(cert), Some(key)) => Ok(Some((cert, key))),
-        #[cfg(not(feature = "tls"))]
-        (Some(_), Some(_)) => Err(invalid(
-            "COLDFORGE_TLS_CERT is set but this build has no HTTPS: enable the `tls` feature \
-             of the `coldforge` crate, or unset it and terminate TLS at a proxy",
-        )),
-    }
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::error!(%error, "cannot listen for Ctrl+C");
-            std::future::pending::<()>().await;
-        }
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(error) => {
-                tracing::error!(%error, "cannot listen for SIGTERM");
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
-    }
-    tracing::info!("shutting down");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tls_variables_come_in_pairs() {
-        assert!(tls_paths_from(None, None).unwrap().is_none());
-        let half = tls_paths_from(Some("cert.pem".into()), None).unwrap_err();
-        assert!(half.to_string().contains("both"), "{half}");
-        assert!(tls_paths_from(None, Some("key.pem".into())).is_err());
-        let both = tls_paths_from(Some("cert.pem".into()), Some("key.pem".into()));
-        #[cfg(feature = "tls")]
-        assert!(both.unwrap().is_some());
-        #[cfg(not(feature = "tls"))]
-        assert!(both.unwrap_err().to_string().contains("`tls` feature"));
-    }
 
     fn layout(tag: &str) -> View {
         let mut out = HtmlWriter::new();
@@ -475,7 +367,7 @@ mod tests {
         assert!(cookie.to_str().unwrap().starts_with("cf_csrf="));
         assert_eq!(
             response.headers().get(header::CACHE_CONTROL).unwrap(),
-            "private"
+            "private, no-store"
         );
     }
 

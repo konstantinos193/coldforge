@@ -7,7 +7,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. The `coldforge` command creates projects and runs them with rebuild on save and live reload. Markup hot reload and islands are next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
+> **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. The `coldforge` command creates projects and runs them with rebuild on save and live reload. Islands (M3) have started: a Rust `#[island]` renders on the server and hydrates in the browser from a small WebAssembly bundle. Markup hot reload is next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
 >
 > Try it:
 >
@@ -101,6 +101,28 @@ Files in `public/` are served at the root URL, with content types, GET/HEAD supp
 
 The generated router installs gzip negotiation, server-generated `x-request-id` headers, and `http.request` tracing spans labelled with matched route templates, not raw URLs or queries. Responses with `Set-Cookie`, `Cache-Control: private` or `no-store` are not compressed, including CSRF-bearing forms. Install a tracing subscriber in your executable to collect spans.
 
+### Deploying
+
+Build with `cargo build --locked --release` and run the binary behind a TLS-terminating reverse proxy. Coldforge embeds `public/` and `styles/` in the binary. `coldforge new` also writes a Dockerfile that builds the app from its lockfile and runs it in a non-root distroless image. Generate and commit a lockfile before building the image.
+
+`coldforge::serve` reads `coldforge.toml` from the process working directory when the file is present.
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 3000
+mode = "development"
+shutdown_timeout_seconds = 30
+request_timeout_seconds = 60
+max_concurrent_requests = 64
+```
+
+`HOST`, `PORT`, `COLDFORGE_ENV`, `COLDFORGE_SHUTDOWN_TIMEOUT`, `COLDFORGE_REQUEST_TIMEOUT`, and `COLDFORGE_MAX_CONCURRENT_REQUESTS` override the corresponding settings. Restart `coldforge dev` after changing the listen address. In production, set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through the process environment. Use the same randomly generated secret of at least 32 bytes across instances and restarts. Production mode requires a secret at startup, sets `Secure` on framework cookies, and disables the dev indicator.
+
+Use `GET /_cf/health` or `HEAD /_cf/health` as a liveness probe. The generated router responds with `200` independently of application middleware and concurrency. It reserves `/_cf` for framework endpoints and assets. Add an application readiness endpoint for dependencies such as a database.
+
+In production, the generated router returns `503` when all handler slots are occupied and `504` when an async handler exceeds its deadline to produce a response. Configure streaming body and background job lifetimes in the app. On Ctrl+C or Unix SIGTERM, `serve` stops accepting connections and waits up to the configured shutdown timeout for in-flight requests.
+
 ### Forms that do not fit their type
 
 `Form<T>` in the prelude is Coldforge's, not Axum's. When the body does not fit `T` (a missing field, `two` where `T` wants a number, a field a `deny_unknown_fields` type refuses), it answers `Invalid` instead of a plain `422`, so the form's page renders again with "Fill in this field." or "Enter a valid value." next to the field and the old input kept. Only the first problem is reported, in generic words; for your own messages and every problem at once, take the fields as `String` and validate them in the action.
@@ -156,7 +178,7 @@ async fn layout(children: Children, session: Session) -> View {
 
 `get` reads a value back as the type asked for (`None` if missing or another type), `remove` takes it out, and `clear` forgets everything and deletes the cookie, for signing out. A "signed-in user" extractor built on `Session` is in the website's Sessions page.
 
-The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`: the visitor can neither read nor change it, and there is no store to run. Keep ids in it, not records; a session over the 4 KB cookie limit fails the request with a 500 instead of losing data. It lasts 14 days after the last write and is renewed when used after half of that; changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax` and `Secure` behind HTTPS, is written only when the session changes, and any page that uses the session is sent `Cache-Control: private`.
+The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. Store IDs to stay within the 4 KB cookie limit. An oversized cookie fails the request with a 500. Sessions last 14 days after the last write and renew when used after half of that time. Changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production or behind HTTPS. Responses that use the session receive `Cache-Control: private, no-store`.
 
 ### HTTPS and post-quantum key exchange
 
@@ -219,6 +241,46 @@ HTML elements accept attribute collections: `<button {..attributes}>"Book"</butt
 
 Files inside `_components/` are declared automatically under `crate::_components`. For example, `app/_components/badge.rs` is imported with `use crate::_components::badge::*;`, and `app/rooms/_components/card.rs` with `use crate::_components::rooms::card::*;`. No manual `mod` declarations are needed. The glob import brings both the component and its generated props type into scope. Route folder names form the namespace, with brackets/parentheses removed and hyphens replaced by underscores; names must remain valid Rust identifiers, and collisions are build errors.
 
+### Islands
+
+A page ships no JavaScript. The interactive parts are islands: components in the app's `islands/` crate, marked `#[island]`. The server renders them into the page like any component, and the browser hydrates that HTML. It binds the buttons and the changing parts without rendering anything again.
+
+```rust
+// islands/src/lib.rs
+use coldforge::prelude::*;
+
+#[island]
+pub fn Counter(start: i32) -> View {
+    let count = signal(start);
+    let doubled = memo(move || count.get() * 2);
+    view! {
+        <button on:click={move |_| count.update(|n| *n -= 1)}>"−"</button>
+        <output>{count}</output>
+        <button on:click={move |_| count.update(|n| *n += 1)}>"+"</button>
+        <p>"Doubled: " {doubled}</p>
+        <button disabled={move || count.get() == start} on:click={move |_| count.set(start)}>"Reset"</button>
+    }
+}
+```
+
+A page uses it as a tag: `<Counter start={3} />`. The setup:
+
+- `islands/` is a crate of its own (`coldforge = { ..., default-features = false, features = ["island"] }`), and the app depends on it. Server code cannot leak into the browser, because the islands crate cannot reach the app.
+- The app's build script, `coldforge::build()` with the `build-islands` feature, compiles that crate to WebAssembly (`rustup target add wasm32-unknown-unknown`) and runs wasm-bindgen on it. The wasm and a small script are embedded in the binary under content hashes. No other tool is needed, and Node never is.
+- Only pages that render an island load the script, through `<Head />` (or at the end of the page without it). The counter in `examples/hello` (`/counter`) is 38 KB gzipped, script included, in a release build.
+
+In an island's `view!`:
+
+- `signal(value)` holds state; `memo(f)` derives from it; `effect(f)` runs code when they change, in the browser only.
+- `{count}`, `{doubled}` and `{move || ...}` are text that follows the signals they read. Attribute values written the same way follow them too: `disabled={move || busy.get()}`.
+- `on:click={move |event| ...}` attaches a listener. The handler gets a `web_sys::Event`, and it is type-checked in the server build too.
+- Anything else, like `{name}` or `{items.len()}`, renders once on the server and stays as it is.
+- Props travel to the browser as JSON, so they must be `Serialize + Deserialize`. Islands take no children and no generics, and their names must be unique in the crate.
+
+Hydration finds the dynamic parts by the `<!--[-->` and `<!--]-->` comments the server writes around them inside islands (pages outside islands get none). If the HTML no longer matches, for example because the browser rewrote invalid nesting like a `<div>` in a `<p>`, the island logs an error to the console and stays static.
+
+Set `COLDFORGE_SKIP_ISLANDS=1` to build without compiling the islands: pages still render them, they just do not hydrate.
+
 ### Inspecting routes and catch-all links
 
 Run `cargo run -p coldforge-cli -- routes examples/hello` to print the route table, including HTTP handlers and stable action URLs. From an installed CLI inside a project, use `coldforge routes`; an optional directory argument selects another project.
@@ -234,7 +296,7 @@ A required `[...slug]` field remains `Vec<String>` for compatibility. Supply at 
 | `coldforge-macros` | `view!`, `#[page]`, `#[layout]`, `#[action]`, `#[island]` |
 | `coldforge-view` | `View` type, HTML rendering, escaping, streaming |
 | `coldforge-server` | Axum integration and request pipeline |
-| `coldforge-island` | WASM runtime: signals, hydration, DOM patching |
+| `coldforge-island` | Islands runtime: signals, server rendering of islands, hydration |
 | `coldforge-bridge` | npm islands: bundling and mounting React components |
 | `coldforge-cache` | Route and data cache, tags, revalidation |
 | `coldforge-cli` | `coldforge new / dev / build / start / routes` |

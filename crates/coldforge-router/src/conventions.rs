@@ -298,6 +298,12 @@ fn collect_assets(
         if name.starts_with('.') && !well_known {
             continue;
         }
+        if dir == root && name == "_cf" {
+            return Err(RouterError::new(format!(
+                "{}: /_cf is reserved for Coldforge endpoints and assets",
+                path.display()
+            )));
+        }
         if meta.is_dir() {
             collect_assets(root, &path, found)?;
         } else if meta.is_file() {
@@ -325,6 +331,14 @@ mod tests {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn public_assets_cannot_use_the_framework_namespace() {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "_cf/health", "something else");
+        let error = assets(root.path()).unwrap_err();
+        assert!(error.to_string().contains("/_cf is reserved"));
     }
 
     #[test]

@@ -29,6 +29,9 @@ fn new_project_compiles_as_generated() {
     );
     for file in [
         "Cargo.toml",
+        "coldforge.toml",
+        "Dockerfile",
+        ".dockerignore",
         ".gitignore",
         "build.rs",
         "src/lib.rs",
@@ -43,6 +46,9 @@ fn new_project_compiles_as_generated() {
     }
     let main = std::fs::read_to_string(project.join("src/main.rs")).unwrap();
     assert!(main.contains("my_app::router()"), "{main}");
+    let dockerfile = std::fs::read_to_string(project.join("Dockerfile")).unwrap();
+    assert!(dockerfile.contains("cargo build --locked --release --bin my-app"));
+    assert!(dockerfile.contains("/build/release/my-app /app/server"));
 
     // Share one target folder between runs so only the first one compiles the dependencies.
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/coldforge-new-test");

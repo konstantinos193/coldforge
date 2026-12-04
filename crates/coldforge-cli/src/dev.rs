@@ -5,9 +5,10 @@
 //! and reloads after each successful rebuild, or shows the compiler's errors after a failed one.
 //! The event server lives in this process, so the browser stays connected while the app restarts.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -19,77 +20,117 @@ use crate::cargo::{self, BuildError, Profile};
 /// Must match `coldforge_server::dev::ENV`.
 const RELOAD_ENV: &str = "COLDFORGE_DEV_RELOAD";
 
-/// What the browser is told.
+/// What the browser's dev indicator is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Event {
+    /// A build started, for the files named, or at startup when `None`.
+    Building(Option<String>),
     /// A new build is running: reload the page.
-    Reload,
-    /// The build failed with these compiler messages.
+    Reload(Build),
+    /// The app runs this build. Tabs that connect after the reload get this instead.
+    Ready(Build),
+    /// The build failed with these compiler messages, or the app did not start.
     Failed(String),
+}
+
+/// The build the app runs, as the dev indicator shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Build {
+    /// How long the build and restart took.
+    millis: u64,
+    /// When it was ready, in milliseconds since the Unix epoch.
+    at: u64,
+    /// The files that changed, or `None` for the first build.
+    changed: Option<String>,
+}
+
+impl Build {
+    fn finished(started: Instant, changed: Option<String>) -> Self {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| millis(since.as_millis()));
+        Self {
+            millis: millis(started.elapsed().as_millis()),
+            at,
+            changed,
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "millis": self.millis, "at": self.at, "changed": self.changed })
+    }
+}
+
+fn millis(value: u128) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 impl Event {
     /// The event in server-sent events format. Data is one JSON value, so it is one line.
     fn sse(&self) -> String {
-        match self {
-            Self::Reload => "event: reload\ndata: {}\n\n".to_owned(),
-            Self::Failed(message) => format!(
-                "event: failed\ndata: {}\n\n",
-                serde_json::Value::String(message.clone())
-            ),
-        }
+        let (name, data) = match self {
+            Self::Building(changed) => ("building", serde_json::json!({ "changed": changed })),
+            Self::Reload(build) => ("reload", build.json()),
+            Self::Ready(build) => ("ready", build.json()),
+            Self::Failed(message) => ("failed", serde_json::Value::String(message.clone())),
+        };
+        format!("event: {name}\ndata: {data}\n\n")
     }
 }
 
-/// Fans events out to every open browser tab, and remembers a failure for tabs that connect
-/// after it, such as one that just reloaded.
+/// Fans events out to every open browser tab, and remembers the latest state for tabs that
+/// connect after it, such as one that just reloaded.
 struct Hub {
     events: broadcast::Sender<Event>,
-    failure: Mutex<Option<String>>,
+    latest: Mutex<Option<Event>>,
 }
 
 impl Hub {
     fn send(&self, event: Event) {
-        *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = match &event {
-            Event::Failed(message) => Some(message.clone()),
-            Event::Reload => None,
+        let replay = match &event {
+            // A tab that connects later already runs the new build, so it must not reload again.
+            Event::Reload(build) => Event::Ready(build.clone()),
+            other => other.clone(),
         };
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(replay);
         // No tab listening is fine.
         let _ = self.events.send(event);
     }
 
-    fn failure(&self) -> Option<String> {
-        self.failure
+    fn latest(&self) -> Option<Event> {
+        self.latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
 
-/// Where the app listens, from `HOST` and `PORT` as `coldforge::serve` reads them.
-struct Address {
-    host: String,
-    port: u16,
-}
+/// Where the app listens, using the same configuration as `coldforge::serve`.
+#[derive(Clone, Copy)]
+struct Address(SocketAddr);
 
 impl Address {
-    fn from_env() -> Result<Self, String> {
-        let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
-        let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_owned());
-        let port = port
-            .trim()
-            .parse()
-            .map_err(|_| format!("PORT must be a number, not `{port}`"))?;
-        Ok(Self { host, port })
+    fn for_project(project: &Path) -> Result<Self, String> {
+        let config =
+            coldforge_server::ServerConfig::load(project).map_err(|err| err.to_string())?;
+        if config.is_production() {
+            return Err("coldforge dev requires development mode".to_owned());
+        }
+        let address = config.address();
+        if address.port() == 0 {
+            return Err("coldforge dev requires a fixed PORT to connect the browser".to_owned());
+        }
+        Ok(Self(address))
     }
 
     /// Where to connect to check that the app is up. A wildcard host is reached via loopback.
-    fn connect(&self) -> String {
-        let host = match self.host.as_str() {
-            "0.0.0.0" | "::" | "[::]" => "127.0.0.1",
+    fn connect(&self) -> SocketAddr {
+        let host = match self.0.ip() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED) => IpAddr::V6(Ipv6Addr::LOCALHOST),
             host => host,
         };
-        format!("{host}:{}", self.port)
+        SocketAddr::new(host, self.0.port())
     }
 
     /// The URL to print.
@@ -111,7 +152,7 @@ pub async fn run(project: &Path) -> Result<(), String> {
             project.display()
         ));
     }
-    let address = Address::from_env()?;
+    let address = Address::for_project(&project)?;
     if TcpStream::connect(address.connect()).await.is_ok() {
         return Err(format!(
             "something is already listening on {}; stop it or set PORT",
@@ -119,7 +160,7 @@ pub async fn run(project: &Path) -> Result<(), String> {
         ));
     }
 
-    let listener = TcpListener::bind((address.host.as_str(), 0))
+    let listener = TcpListener::bind(SocketAddr::new(address.0.ip(), 0))
         .await
         .map_err(|error| format!("cannot open the reload server: {error}"))?;
     let events_port = listener
@@ -128,16 +169,9 @@ pub async fn run(project: &Path) -> Result<(), String> {
         .port();
     let hub = Arc::new(Hub {
         events: broadcast::channel(16).0,
-        failure: Mutex::new(None),
+        latest: Mutex::new(None),
     });
-    tokio::spawn(serve_events(
-        listener,
-        Arc::clone(&hub),
-        Arc::new(Address {
-            host: address.host.clone(),
-            port: address.port,
-        }),
-    ));
+    tokio::spawn(serve_events(listener, Arc::clone(&hub), Arc::new(address)));
 
     let (changes_tx, mut changes) = mpsc::unbounded_channel();
     let _watcher = watch(&project, changes_tx)?;
@@ -148,10 +182,13 @@ pub async fn run(project: &Path) -> Result<(), String> {
 
     let mut running: Option<Running> = None;
     let mut generation = 0_u32;
+    // What the next build is for, as the log names it. `None` for the first one.
+    let mut changed: Option<String> = None;
     loop {
         generation = generation.wrapping_add(1);
         let started = Instant::now();
         println!("coldforge dev: building...");
+        hub.send(Event::Building(changed.clone()));
         let built = {
             let project = project.clone();
             tokio::task::spawn_blocking(move || cargo::build(&project, Profile::Dev))
@@ -172,7 +209,7 @@ pub async fn run(project: &Path) -> Result<(), String> {
                                 address.url(),
                                 started.elapsed().as_secs_f32()
                             );
-                            hub.send(Event::Reload);
+                            hub.send(Event::Reload(Build::finished(started, changed.take())));
                             running = Some(new);
                         }
                         Err(message) => {
@@ -212,7 +249,9 @@ pub async fn run(project: &Path) -> Result<(), String> {
                     };
                     let mut paths = settle(&mut changes).await;
                     paths.insert(0, path);
-                    println!("coldforge dev: {} changed", describe(&paths, &project));
+                    let names = describe(&paths, &project);
+                    println!("coldforge dev: {names} changed");
+                    changed = Some(names);
                     break;
                 }
                 _ = tokio::signal::ctrl_c() => {
@@ -224,7 +263,9 @@ pub async fn run(project: &Path) -> Result<(), String> {
                 }
                 status = exited => {
                     let status = status.map_or_else(|| "unknown status".to_owned(), |s| s.to_string());
-                    eprintln!("coldforge dev: the app exited ({status}). Save a file to start it again.");
+                    let message = format!("the app exited ({status}). Save a file to start it again.");
+                    eprintln!("coldforge dev: {message}");
+                    hub.send(Event::Failed(message));
                     if let Some(app) = running.take() {
                         app.stop().await;
                     }
@@ -379,6 +420,8 @@ fn watch(
         ("src", RecursiveMode::Recursive),
         ("public", RecursiveMode::Recursive),
         ("styles", RecursiveMode::Recursive),
+        // The app's islands crate: the build script compiles it to wasm.
+        ("islands", RecursiveMode::Recursive),
         ("Cargo.toml", RecursiveMode::NonRecursive),
         ("build.rs", RecursiveMode::NonRecursive),
     ];
@@ -448,10 +491,8 @@ async fn stream_events(mut stream: TcpStream, hub: &Hub, address: &Address) -> s
             .as_bytes(),
         )
         .await?;
-    if let Some(message) = hub.failure() {
-        stream
-            .write_all(Event::Failed(message).sse().as_bytes())
-            .await?;
+    if let Some(event) = hub.latest() {
+        stream.write_all(event.sse().as_bytes()).await?;
     }
     let mut ping = tokio::time::interval(Duration::from_secs(15));
     loop {
@@ -480,15 +521,14 @@ fn allowed_origin(head: &str, address: &Address) -> Option<String> {
     })?;
     let rest = origin.strip_prefix("http://")?;
     let (host, port) = rest.rsplit_once(':')?;
-    if port.parse::<u16>().ok() != Some(address.port) {
+    if port.parse::<u16>().ok() != Some(address.0.port()) {
         return None;
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let ip = bare.parse::<std::net::IpAddr>().ok();
-    let wildcard = matches!(address.host.as_str(), "0.0.0.0" | "::" | "[::]");
+    let bind_ip = address.0.ip();
     let ok = host.eq_ignore_ascii_case("localhost")
-        || ip.is_some_and(|ip| ip.is_loopback() || wildcard)
-        || host.eq_ignore_ascii_case(&address.host);
+        || ip.is_some_and(|ip| ip.is_loopback() || ip == bind_ip || bind_ip.is_unspecified());
     ok.then_some(origin)
 }
 
@@ -498,7 +538,24 @@ mod tests {
 
     #[test]
     fn events_are_single_line_server_sent_events() {
-        assert_eq!(Event::Reload.sse(), "event: reload\ndata: {}\n\n");
+        let build = Build {
+            millis: 1234,
+            at: 99,
+            changed: Some("app\\page.rs".to_owned()),
+        };
+        assert_eq!(
+            Event::Reload(build.clone()).sse(),
+            "event: reload\ndata: {\"at\":99,\"changed\":\"app\\\\page.rs\",\"millis\":1234}\n\n"
+        );
+        assert!(
+            Event::Ready(build)
+                .sse()
+                .starts_with("event: ready\ndata: {")
+        );
+        assert_eq!(
+            Event::Building(None).sse(),
+            "event: building\ndata: {\"changed\":null}\n\n"
+        );
         let failed = Event::Failed("error: x\n  --> \"src\"".to_owned()).sse();
         assert_eq!(
             failed,
@@ -509,10 +566,7 @@ mod tests {
     #[test]
     fn only_the_apps_own_origin_may_listen() {
         let head = |origin: &str| format!("GET /_cf/dev HTTP/1.1\r\nOrigin: {origin}\r\n\r\n");
-        let local = Address {
-            host: "127.0.0.1".to_owned(),
-            port: 3000,
-        };
+        let local = Address(SocketAddr::from((Ipv4Addr::LOCALHOST, 3000)));
         assert_eq!(
             allowed_origin(&head("http://127.0.0.1:3000"), &local).as_deref(),
             Some("http://127.0.0.1:3000")
@@ -525,24 +579,29 @@ mod tests {
         assert!(allowed_origin(&head("http://127.0.0.1:8080"), &local).is_none());
         assert!(allowed_origin("GET / HTTP/1.1\r\n\r\n", &local).is_none());
 
-        let everywhere = Address {
-            host: "0.0.0.0".to_owned(),
-            port: 3000,
-        };
+        let everywhere = Address(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 3000)));
         assert!(allowed_origin(&head("http://192.168.1.3:3000"), &everywhere).is_some());
         assert!(allowed_origin(&head("http://evil.example:3000"), &everywhere).is_none());
     }
 
     #[test]
-    fn a_failure_is_replayed_until_the_next_reload() {
+    fn late_tabs_get_the_latest_state_but_never_a_reload() {
         let hub = Hub {
             events: broadcast::channel(4).0,
-            failure: Mutex::new(None),
+            latest: Mutex::new(None),
         };
+        assert_eq!(hub.latest(), None);
+        hub.send(Event::Building(None));
+        assert_eq!(hub.latest(), Some(Event::Building(None)));
         hub.send(Event::Failed("boom".to_owned()));
-        assert_eq!(hub.failure().as_deref(), Some("boom"));
-        hub.send(Event::Reload);
-        assert_eq!(hub.failure(), None);
+        assert_eq!(hub.latest(), Some(Event::Failed("boom".to_owned())));
+        let build = Build {
+            millis: 5,
+            at: 6,
+            changed: None,
+        };
+        hub.send(Event::Reload(build.clone()));
+        assert_eq!(hub.latest(), Some(Event::Ready(build)));
     }
 
     #[test]

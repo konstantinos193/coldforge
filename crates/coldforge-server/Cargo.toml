@@ -31,10 +31,11 @@ tokio = { workspace = true, features = ["sync", "time"] }
 # Already in the tree through axum. `serve()` drives connections with it directly, plain or TLS,
 # so both get the same header timeout and size limits.
 hyper-util = { version = "=0.1.21", features = ["server-auto", "server-graceful", "service", "tokio", "http1"] }
+toml = { version = "=0.9.12", default-features = false, features = ["parse", "serde", "std"] }
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
 tower.workspace = true
-tower-http = { version = "=0.6.6", features = ["compression-gzip", "trace"] }
+tower-http = { version = "=0.6.6", features = ["catch-panic", "compression-gzip", "trace"] }
 tracing.workspace = true
 
 [lints]

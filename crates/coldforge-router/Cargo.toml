@@ -10,11 +10,17 @@ authors.workspace = true
 keywords = ["routing", "codegen", "coldforge"]
 categories = ["web-programming"]
 
+[features]
+# Build the app's `islands/` crate to WebAssembly and embed it (see `build`).
+islands = ["dep:serde_json", "dep:wasm-bindgen-cli-support"]
+
 [dependencies]
 proc-macro2.workspace = true
 quote.workspace = true
 sha2.workspace = true
 syn.workspace = true
+serde_json = { workspace = true, optional = true }
+wasm-bindgen-cli-support = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

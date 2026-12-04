@@ -23,8 +23,9 @@ use axum::response::{IntoResponse, Response};
 use coldforge_view::escape;
 use tower::ServiceExt;
 
+use crate::config::Mode;
 use crate::invalid::{Invalid, Submission};
-use crate::{Action, Error, Session, Stylesheets, csrf};
+use crate::{Action, Error, IslandsScript, Session, Stylesheets, csrf};
 
 /// The form field that says which page a form was on.
 const PAGE_FIELD: &str = "_cf_page";
@@ -68,8 +69,10 @@ pub struct FormContext {
     minted: bool,
     page: String,
     secure: bool,
+    production: bool,
     stylesheets: &'static [&'static str],
     nonce: Option<crate::CspNonce>,
+    islands: Option<&'static str>,
 }
 
 impl FormContext {
@@ -86,12 +89,17 @@ impl FormContext {
                 .uri
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), ToString::to_string),
-            secure: is_https(&parts.uri, &parts.headers, &parts.extensions),
+            secure: secure_cookies(&parts.extensions, &parts.uri, &parts.headers),
+            production: parts.extensions.get::<Mode>() == Some(&Mode::Production),
             stylesheets: parts
                 .extensions
                 .get::<Stylesheets>()
                 .map_or(&[], |stylesheets| stylesheets.0),
             nonce: parts.extensions.get::<crate::CspNonce>().cloned(),
+            islands: parts
+                .extensions
+                .get::<IslandsScript>()
+                .map(|script| script.0),
         }
     }
 
@@ -100,9 +108,18 @@ impl FormContext {
         self.nonce.as_ref().map(crate::CspNonce::as_str)
     }
 
+    /// The URL of the islands script, when the app has islands.
+    pub(crate) fn islands_script(&self) -> Option<&'static str> {
+        self.islands
+    }
+
     /// The app's stylesheets, which every page links.
     pub(crate) fn stylesheets(&self) -> &'static [&'static str] {
         self.stylesheets
+    }
+
+    pub(crate) fn is_production(&self) -> bool {
+        self.production
     }
 
     /// The hidden inputs every form on the page gets.
@@ -134,7 +151,13 @@ impl FormContext {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ServedOverTls;
 
-/// Whether the request reached us over HTTPS, directly or through a proxy that says so.
+/// Production always uses secure cookies. Development uses them on HTTPS requests.
+pub(crate) fn secure_cookies(extensions: &Extensions, uri: &Uri, headers: &HeaderMap) -> bool {
+    extensions.get::<Mode>() == Some(&Mode::Production) || is_https(uri, headers, extensions)
+}
+
+/// Whether the request reached us over HTTPS: on `serve()`'s own TLS listener, directly, or
+/// through a proxy that says so.
 pub(crate) fn is_https(uri: &Uri, headers: &HeaderMap, extensions: &Extensions) -> bool {
     if extensions.get::<ServedOverTls>().is_some() {
         return true;
@@ -310,8 +333,12 @@ where
     }
 
     let headers = parts.headers.clone();
-    let session = parts.extensions.get::<Session>().cloned();
-    let stylesheets = parts.extensions.get::<Stylesheets>().copied();
+    let carried = Carried {
+        session: parts.extensions.get::<Session>().cloned(),
+        stylesheets: parts.extensions.get::<Stylesheets>().copied(),
+        mode: parts.extensions.get::<Mode>().copied(),
+        islands: parts.extensions.get::<IslandsScript>().copied(),
+    };
     let mut response = handle(Request::from_parts(parts, body)).await;
 
     if let Some(invalid) = response.extensions_mut().remove::<Invalid>() {
@@ -322,10 +349,6 @@ where
             action: A::NAME,
             old,
             invalid,
-        };
-        let carried = Carried {
-            session,
-            stylesheets,
         };
         return match render_again(&page, headers, carried, submission, state, pages).await {
             Some(rendered) => rendered,
@@ -345,11 +368,14 @@ where
 struct Carried {
     session: Option<Session>,
     stylesheets: Option<Stylesheets>,
+    mode: Option<Mode>,
+    islands: Option<IslandsScript>,
 }
 
 /// Render `page` again for a failed post, as the browser would get it, with `422` instead of
 /// `200`. `None` if `page` is not a page that renders (a `route.rs` handler, or gone). The page
-/// sees the action's session, with anything the action wrote to it, and the app's stylesheets.
+/// sees the action's session, with anything the action wrote to it, and the app's stylesheets and
+/// islands script.
 async fn render_again<S>(
     page: &str,
     headers: HeaderMap,
@@ -378,6 +404,12 @@ where
     }
     if let Some(stylesheets) = carried.stylesheets {
         request.extensions_mut().insert(stylesheets);
+    }
+    if let Some(mode) = carried.mode {
+        request.extensions_mut().insert(mode);
+    }
+    if let Some(islands) = carried.islands {
+        request.extensions_mut().insert(islands);
     }
 
     let Ok(mut response) = pages().with_state(state.clone()).oneshot(request).await;
@@ -478,6 +510,23 @@ mod tests {
         assert!(https(direct));
         let own_tls = parts(axum::http::Request::get("/").extension(ServedOverTls));
         assert!(https(own_tls));
+    }
+
+    #[test]
+    fn production_always_has_secure_cookies_but_is_not_taken_for_https() {
+        let secure = |parts: Parts| secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+        assert!(!secure(parts(axum::http::Request::get("/"))));
+        let proxied = parts(axum::http::Request::get("/").header("x-forwarded-proto", "https"));
+        assert!(secure(proxied));
+        let production = || parts(axum::http::Request::get("/").extension(Mode::Production));
+        assert!(secure(production()));
+        // So HSTS and `upgrade-insecure-requests` still follow the real scheme.
+        let production = production();
+        assert!(!is_https(
+            &production.uri,
+            &production.headers,
+            &production.extensions
+        ));
     }
 
     #[test]

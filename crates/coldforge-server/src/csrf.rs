@@ -12,7 +12,7 @@
 //! The key comes from `COLDFORGE_SECRET` (at least 32 characters). Without it, a random key is made
 //! per process: tokens then stop working on restart and are not shared between instances.
 
-use std::sync::OnceLock;
+use std::{io, sync::OnceLock};
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use hmac::{Hmac, Mac};
@@ -31,25 +31,40 @@ const MAC_LEN: usize = 32;
 
 type HmacSha256 = Hmac<Sha256>;
 
+static KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
+
+fn configured_key(required: bool) -> io::Result<Option<[u8; 32]>> {
+    let problem = match std::env::var("COLDFORGE_SECRET") {
+        Ok(secret) if secret.len() >= 32 => return Ok(Some(Sha256::digest(secret).into())),
+        Ok(_) => "COLDFORGE_SECRET must contain at least 32 bytes",
+        Err(std::env::VarError::NotPresent) if !required => return Ok(None),
+        Err(std::env::VarError::NotPresent) => "COLDFORGE_SECRET is required in production",
+        Err(std::env::VarError::NotUnicode(_)) => "COLDFORGE_SECRET must be UTF-8",
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, problem))
+}
+
+/// Check the configured secret before accepting requests and initialize the process key.
+pub(crate) fn initialize_key(required: bool) -> io::Result<()> {
+    let configured = configured_key(required)?;
+    if configured.is_none() {
+        eprintln!(
+            "coldforge: COLDFORGE_SECRET is unset. Sessions and form tokens will expire on restart."
+        );
+    }
+    KEY.get_or_init(|| configured.or_else(random))
+        .ok_or_else(|| io::Error::other("could not initialize the Coldforge secret"))?;
+    Ok(())
+}
+
 /// The server key, or `None` if the system could not supply randomness for one. Without a key no
 /// token is minted or accepted, so every action is refused: CSRF protection fails closed.
 pub(crate) fn key() -> Option<&'static [u8; 32]> {
-    static KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
-    KEY.get_or_init(|| match std::env::var("COLDFORGE_SECRET") {
-        Ok(secret) if secret.len() >= 32 => Some(Sha256::digest(secret.as_bytes()).into()),
-        Ok(_) => {
-            tracing::error!(
-                "COLDFORGE_SECRET is shorter than 32 characters, so it is ignored and a random \
-                 key is used: forms stop working across restarts"
-            );
-            random()
-        }
-        Err(_) => {
-            tracing::warn!(
-                "COLDFORGE_SECRET is not set, so a random key is used: forms rendered before a \
-                 restart, or by another instance, will be refused"
-            );
-            random()
+    KEY.get_or_init(|| match configured_key(false) {
+        Ok(configured) => configured.or_else(random),
+        Err(error) => {
+            tracing::error!(%error, "could not initialize the Coldforge secret");
+            None
         }
     })
     .as_ref()

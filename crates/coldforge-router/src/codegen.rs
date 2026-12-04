@@ -12,8 +12,17 @@ pub(crate) fn generate(
     app: &App,
     assets: TokenStream,
     stylesheet: Option<&str>,
+    islands_script: Option<&str>,
 ) -> Result<TokenStream, crate::RouterError> {
     let stylesheets = stylesheet.into_iter();
+    // Pages that render an island load the islands script.
+    let islands = islands_script.map(|script| {
+        quote! {
+            let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
+                ::coldforge::__private::IslandsScript(#script),
+            ));
+        }
+    });
     let components = crate::conventions::component_modules(&app.components)?;
     let dispatch = match app.middleware {
         Some(index) => {
@@ -172,6 +181,7 @@ pub(crate) fn generate(
             let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
                 ::coldforge::__private::Stylesheets(&[#(#stylesheets),*]),
             ));
+            #islands
             ::coldforge::__private::http_layers(dispatch)
         }
     })

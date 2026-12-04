@@ -1,7 +1,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use coldforge::axum::body::{Body, to_bytes};
-use coldforge::axum::http::{Request, StatusCode};
+use coldforge::axum::http::{Method, Request, StatusCode, header};
 use coldforge_pipeline_tests::AppState;
 use tower::ServiceExt;
 
@@ -54,6 +54,36 @@ async fn middleware_wraps_matching_static_files_and_missing_routes() {
                     .contains("Metadata page")
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn liveness_is_uncached_and_independent_of_application_middleware() {
+    let router = coldforge_pipeline_tests::router().with_state(AppState::new());
+    for (method, status, body) in [
+        (Method::GET, StatusCode::OK, "ok\n"),
+        (Method::HEAD, StatusCode::OK, ""),
+        (Method::POST, StatusCode::METHOD_NOT_ALLOWED, ""),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/_cf/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert!(response.headers().contains_key("x-request-id"));
+        assert!(!response.headers().contains_key("x-middleware"));
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        if status == StatusCode::OK {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), body);
     }
 }
 
