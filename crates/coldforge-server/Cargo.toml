@@ -27,8 +27,10 @@ serde_path_to_error.workspace = true
 serde_urlencoded.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-tokio.workspace = true
-hyper-util = { version = "=0.1.21", features = ["server-auto", "server-graceful", "service", "tokio", "http1"], optional = true }
+tokio = { workspace = true, features = ["sync", "time"] }
+# Already in the tree through axum. `serve()` drives connections with it directly, plain or TLS,
+# so both get the same header timeout and size limits.
+hyper-util = { version = "=0.1.21", features = ["server-auto", "server-graceful", "service", "tokio", "http1"] }
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
 tower.workspace = true
@@ -41,7 +43,11 @@ workspace = true
 [features]
 # HTTPS in `serve()` with rustls (aws-lc-rs), accepting hybrid post-quantum key exchange
 # (X25519MLKEM768), which current browsers choose. Off by default: most deployments terminate TLS at a proxy.
-tls = ["dep:hyper-util", "dep:rustls", "dep:tokio-rustls", "tokio/time"]
+tls = ["hyper-util/http2", "dep:rustls", "dep:tokio-rustls"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "time", "test-util"] }
+# Already in the tree through axum: a request body that never finishes, for the body deadline test.
+http-body = "=1.1.0"
+# Already in the tree through hyper: an HTTP/2 client for the HTTPS tests.
+h2 = "=0.4.21"

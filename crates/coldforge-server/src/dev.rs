@@ -11,22 +11,25 @@ use std::sync::OnceLock;
 pub const ENV: &str = "COLDFORGE_DEV_RELOAD";
 
 /// The event server's port, when this process runs under `coldforge dev`.
-fn port() -> Option<u16> {
+pub(crate) fn port() -> Option<u16> {
     static PORT: OnceLock<Option<u16>> = OnceLock::new();
     *PORT.get_or_init(|| std::env::var(ENV).ok()?.trim().parse().ok())
 }
 
-/// Add the live reload script to `html` when running under `coldforge dev`.
-pub(crate) fn inject(html: &mut String) {
+/// Add the live reload script to `html` when running under `coldforge dev`. It carries the
+/// response's CSP `nonce`, so the default `Content-Security-Policy` lets it run.
+pub(crate) fn inject(html: &mut String, nonce: Option<&str>) {
     if let Some(port) = port() {
-        insert_script(html, port);
+        insert_script(html, port, nonce);
     }
 }
 
 /// Insert the script for `port` before `</body>`, or at the end when there is none.
-fn insert_script(html: &mut String, port: u16) {
+fn insert_script(html: &mut String, port: u16, nonce: Option<&str>) {
+    // The nonce is base64url, so it needs no escaping inside the attribute.
+    let nonce = nonce.map_or_else(String::new, |nonce| format!(" nonce=\"{nonce}\""));
     let script = format!(
-        "<script>(()=>{{\
+        "<script{nonce}>(()=>{{\
 let o;\
 const s=new EventSource(`${{location.protocol}}//${{location.hostname}}:{port}/_cf/dev`);\
 s.addEventListener(\"reload\",()=>location.reload());\
@@ -51,16 +54,26 @@ mod tests {
     #[test]
     fn script_goes_before_the_closing_body_tag() {
         let mut html = "<html><body><p>Hi</p></body></html>".to_owned();
-        insert_script(&mut html, 4123);
+        insert_script(&mut html, 4123, None);
         assert!(html.starts_with("<html><body><p>Hi</p><script>"), "{html}");
         assert!(html.ends_with("</script></body></html>"), "{html}");
         assert!(html.contains(":4123/_cf/dev`"), "{html}");
     }
 
     #[test]
+    fn script_carries_the_csp_nonce() {
+        let mut html = "<body></body>".to_owned();
+        insert_script(&mut html, 4123, Some("abc_-1"));
+        assert!(
+            html.starts_with(r#"<body><script nonce="abc_-1">"#),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn script_is_appended_without_a_body_tag() {
         let mut html = "<p>Fragment</p>".to_owned();
-        insert_script(&mut html, 9);
+        insert_script(&mut html, 9, None);
         assert!(html.starts_with("<p>Fragment</p><script>"), "{html}");
     }
 
@@ -68,7 +81,7 @@ mod tests {
     fn nothing_is_added_outside_coldforge_dev() {
         // The variable is never set by the test runner.
         let mut html = "<body></body>".to_owned();
-        inject(&mut html);
+        inject(&mut html, Some("n"));
         assert_eq!(html, "<body></body>");
     }
 }

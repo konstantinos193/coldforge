@@ -12,6 +12,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -31,6 +32,29 @@ const PAGE_FIELD: &str = "_cf_page";
 pub(crate) const RESERVED_PREFIX: &str = "_cf_";
 /// The largest form an action reads, like Axum's default body limit.
 const FORM_LIMIT: usize = 2 * 1024 * 1024;
+/// The longest a client may take to send a form, so one that trickles its body a byte at a time
+/// cannot hold a connection.
+const FORM_TIMEOUT: Duration = Duration::from_secs(30);
+/// The same for an upload: up to 10 MiB, so it allows slow mobile connections (about 90 KB/s).
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Read a whole body of at most `limit` bytes within `deadline`, else answer `413` or `408`.
+async fn read_body(
+    body: Body,
+    limit: usize,
+    deadline: Duration,
+    too_large: &'static str,
+) -> Result<axum::body::Bytes, Response> {
+    match tokio::time::timeout(deadline, to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, too_large).into_response()),
+        Err(_) => Err(Error::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "The form took too long to arrive. Send it again.",
+        )
+        .into_response()),
+    }
+}
 
 /// Marks a [`Redirect::back`](crate::Redirect::back) response, whose `Location` the action runner
 /// replaces with the page the form came from.
@@ -45,6 +69,7 @@ pub struct FormContext {
     page: String,
     secure: bool,
     stylesheets: &'static [&'static str],
+    nonce: Option<crate::CspNonce>,
 }
 
 impl FormContext {
@@ -66,7 +91,13 @@ impl FormContext {
                 .extensions
                 .get::<Stylesheets>()
                 .map_or(&[], |stylesheets| stylesheets.0),
+            nonce: parts.extensions.get::<crate::CspNonce>().cloned(),
         }
+    }
+
+    /// This response's `Content-Security-Policy` nonce, for scripts Coldforge adds to the page.
+    pub(crate) fn nonce(&self) -> Option<&str> {
+        self.nonce.as_ref().map(crate::CspNonce::as_str)
     }
 
     /// The app's stylesheets, which every page links.
@@ -214,9 +245,10 @@ where
     let mut page = None;
     let mut old = Vec::new();
     let body = if is_urlencoded(&parts.headers) {
-        let Ok(bytes) = to_bytes(body, FORM_LIMIT).await else {
-            return Error::new(StatusCode::PAYLOAD_TOO_LARGE, "The form is too large.")
-                .into_response();
+        let bytes = match read_body(body, FORM_LIMIT, FORM_TIMEOUT, "The form is too large.").await
+        {
+            Ok(bytes) => bytes,
+            Err(response) => return response,
         };
         let Ok(pairs) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&bytes) else {
             return Error::new(StatusCode::BAD_REQUEST, "The form could not be read.")
@@ -241,9 +273,16 @@ where
         // An upload: read it whole (it goes to the action afterwards), and take the token, the
         // page and the text fields out of it. The `_cf_` fields stay in the body; `Multipart`
         // skips them for the action.
-        let Ok(bytes) = to_bytes(body, crate::multipart::UPLOAD_LIMIT).await else {
-            return Error::new(StatusCode::PAYLOAD_TOO_LARGE, "The upload is too large.")
-                .into_response();
+        let bytes = match read_body(
+            body,
+            crate::multipart::UPLOAD_LIMIT,
+            UPLOAD_TIMEOUT,
+            "The upload is too large.",
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(response) => return response,
         };
         let Ok(fields) = text_fields(bytes.clone(), boundary).await else {
             return Error::new(StatusCode::BAD_REQUEST, "The form could not be read.")
@@ -355,6 +394,37 @@ mod tests {
 
     fn parts(request: axum::http::request::Builder) -> Parts {
         request.body(()).unwrap().into_parts().0
+    }
+
+    /// A body whose client sent the headers and then nothing more.
+    struct Stalled;
+
+    impl http_body::Body for Stalled {
+        type Data = axum::body::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_never_arrives_answers_408() {
+        let response = read_body(Body::new(Stalled), FORM_LIMIT, FORM_TIMEOUT, "big")
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let response = read_body(Body::from("x".repeat(10)), 5, FORM_TIMEOUT, "big")
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let bytes = read_body(Body::from("ok"), 5, FORM_TIMEOUT, "big")
+            .await
+            .unwrap();
+        assert_eq!(bytes, "ok");
     }
 
     #[test]

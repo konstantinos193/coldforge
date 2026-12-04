@@ -115,13 +115,17 @@ impl Predicate for PublicCompression {
     }
 }
 
-#[doc = "Install sessions, compression and request IDs outside application middleware."]
+#[doc = "Install sessions, compression, the action rate limit, request IDs and security headers outside application middleware."]
 pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
     router
         // Inside compression, so a response that sets the session cookie is never compressed.
         .layer(from_fn(crate::session::layer))
         .layer(CompressionLayer::new().compress_when(PublicCompression))
+        // Before the body is read or the session decrypted.
+        .layer(from_fn(crate::rate_limit::layer))
         .layer(from_fn(request_context))
+        // Outermost, so every answer gets them: 404s, 429s and errors included.
+        .layer(from_fn(crate::headers::layer))
 }
 
 #[doc = "Trace matched route templates rather than user-controlled URL paths or queries."]
