@@ -131,6 +131,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Requests from the TLS listener carry a private marker, so cookies get `Secure` over HTTP/1.1 too, whose request line has no scheme.
   - Only one variable set, or both set in a build without the feature, stops the server with an error rather than serving plain HTTP.
   - README's "HTTPS and post-quantum key exchange" also covers the proxy setup (Caddy, nginx with OpenSSL 3.5+).
+  - Reviewed 04/12/2026, after RFC 10024 (August 2026) and Anthropic's lattice papers (30/11/2026), whose quantum attack on module lattices the CIRG judged far from practical against ML-KEM. Its advice (keep migrating, use hybrids, the highest level available) matches this setup. A test now checks that a client offering only pure ML-KEM-768 or ML-KEM-1024 is refused. The website's [Post-quantum HTTPS](https://coldforge.app/docs/encryption) page explains it all for users.
 - [x] Hardening from real attack traffic. 14 days of Traefik logs from six production servers (about 4.1 million requests, 20/11 to 04/12/2026) show what scanners go after: `.env`, `.git` and backups (about 105,000 requests), PHP and WordPress, Next.js internals (`/_next/image`, server-action posts), debug endpoints (`/actuator`, `/debug/pprof`, `/server-status`), path traversal, junk methods, and lately AI tool credentials (`/.claude/.credentials.json`, `/.cursor/mcp.json`).
   - `serve()` drives connections itself, plain HTTP and post-quantum HTTPS through the same loop (`coldforge_server::conn`): the first request must start, and every request's headers must arrive, within 10 s (slowloris); heads over 64 KiB get `431`; at most 10,000 connections are open at once. HTTP/2 over TLS: 100 streams per connection, the same header limit, Rapid Reset (CVE-2023-44487) caps, keep-alive pings. Found while testing: the HTTP/1-or-2 detection waited for the first byte with no limit, so a silent connection held its slot for good.
   - Security headers on every response, 404s and 429s included, each only when the app has not set its own: a `Content-Security-Policy` on HTML with a fresh 128-bit nonce per request (`CspNonce` extractor; the dev reload script carries it), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and `Strict-Transport-Security` over HTTPS (direct TLS or a proxy saying so).
@@ -146,6 +147,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
 - [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
+- [ ] Accept the hybrid `SecP384r1MLKEM1024` (RFC 10024) once rustls offers it, for clients that want ML-KEM's highest level, as the CIRG advises. rustls 0.23.48 has ML-KEM-1024 only without the classical half.
 
 ## Later milestones
 
@@ -208,7 +210,7 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 - **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.
-- **Pure ML-KEM (without X25519) in TLS.** Browsers offer only the hybrids, and the hybrid stays safe if either half holds.
+- **Pure ML-KEM (without X25519) in TLS.** Browsers offer only the hybrids, and the hybrid stays safe if either half holds. The IETF is standardising pure ML-KEM over sustained objection, and the 2026 lattice papers are a reminder that ML-KEM is young; the CIRG advises hybrids. A test keeps it refused.
 - **HTTPS on by default.** Most deployments end TLS at a proxy or load balancer, and the feature adds a C build (aws-lc), so it is opt-in.
 - **Blocking scanners by User-Agent.** In the production logs, scanners sent ordinary Chrome and Safari strings; a list would block nobody who matters.
 - **A path blocklist or WAF in the framework.** Unknown paths already answer `404` before any app code runs, and Coldforge has no files to leak at runtime. Banning addresses belongs to the proxy (CrowdSec, fail2ban), which sees every app on the host.

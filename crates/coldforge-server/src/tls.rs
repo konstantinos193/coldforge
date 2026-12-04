@@ -24,7 +24,8 @@ use tokio_rustls::TlsAcceptor;
 /// Pinned here rather than taken from rustls's defaults, so an upgrade cannot quietly drop the
 /// hybrids. In TLS 1.3 the choice follows the client's order, not this one: current browsers list
 /// X25519MLKEM768 first and get it; a client that lists only classical groups gets X25519. Pure
-/// ML-KEM is left out: browsers offer only the hybrids.
+/// ML-KEM is left out: browsers offer only the hybrids (RFC 10024), and a hybrid key stays
+/// secret unless both of its halves are broken.
 pub const KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     aws_lc_rs::kx_group::X25519MLKEM768,
     aws_lc_rs::kx_group::SECP256R1MLKEM768,
@@ -418,6 +419,23 @@ mod tests {
             );
         }
 
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn pure_ml_kem_is_refused() {
+        // A pure ML-KEM key is lost if ML-KEM falls; the hybrids also need X25519 or P-256 broken.
+        let (address, stop, server) = start().await;
+        for group in [
+            aws_lc_rs::kx_group::MLKEM768,
+            aws_lc_rs::kx_group::MLKEM1024,
+        ] {
+            let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+            let name = ServerName::try_from("localhost").unwrap();
+            let handshake = client(&[group]).connect(name, tcp).await;
+            assert!(handshake.is_err(), "{:?} was accepted", group.name());
+        }
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }
