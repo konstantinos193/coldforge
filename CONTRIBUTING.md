@@ -20,6 +20,10 @@ Thanks for wanting to help. Coldforge is early, so the most useful contributions
 - **Tests come with the change.** Bug fixes include a test that fails without the fix. New behaviour includes tests that show it.
 - **Errors point at the user's code.** Macro errors must span the offending token, not the macro call.
 - **Dependencies are a cost.** Adding a crate needs a reason in the pull request. Prefer crates already in the tree (Axum, Tower, Tokio, serde).
+- **Secure defaults stay on.** Security headers, CSRF, the action rate limit and connection limits have no off switch; an app replaces a header by setting its own. New endpoints under `/_cf/` say nothing about the build, version or environment (scanners ask for `/actuator/env`, `/env`, `/debug/vars` and `/metrics` all day).
+- **Never deserialise a client's object graph.** Data from the browser (forms, uploads, and island calls when they come) goes into a typed struct with a size limit, behind the CSRF check. React Server Components' generic payloads are what made React2Shell possible.
+- **Queries take bound parameters.** No `format!` into SQL, shell commands or paths, whatever the source of the value.
+- **A new attack in the logs becomes a test.** Add its paths to `tests/pipeline/tests/attack-corpus.txt`.
 - **Minimum supported Rust version** is set in the root `Cargo.toml` (`rust-version`). Raising it is a breaking change and needs a note in the pull request.
 
 ## Before you push

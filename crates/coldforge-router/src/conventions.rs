@@ -224,6 +224,51 @@ fn collect_css(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), RouterError> 
     Ok(())
 }
 
+/// What a file in `public/` looks like if it should never be served: a secret, a key, a
+/// database, a backup or a repository. These are the names scanners ask for most (`/.env`,
+/// `/.git/config`, `/backup.sql`, `/wp-config.php.bak`, `/id_rsa`), so one left in `public/` by
+/// mistake would be found within hours. `None` for anything else.
+pub(crate) fn secret_kind(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    let exact: &[(&str, &str)] = &[
+        (".git", "a Git repository"),
+        (".svn", "a Subversion repository"),
+        (".hg", "a Mercurial repository"),
+        (".ssh", "SSH keys"),
+        (".aws", "cloud credentials"),
+        (".docker", "Docker credentials"),
+        (".npmrc", "a package registry token"),
+        (".pypirc", "a package registry token"),
+        (".netrc", "saved passwords"),
+        (".htpasswd", "password hashes"),
+        (".git-credentials", "saved passwords"),
+        ("credentials.json", "credentials"),
+        ("id_rsa", "a private SSH key"),
+        ("id_dsa", "a private SSH key"),
+        ("id_ecdsa", "a private SSH key"),
+        ("id_ed25519", "a private SSH key"),
+    ];
+    if let Some((_, kind)) = exact.iter().find(|(secret, _)| lower == *secret) {
+        return Some(kind);
+    }
+    if lower == ".env" || lower.starts_with(".env.") || lower.ends_with(".env") {
+        return Some("environment secrets");
+    }
+    if lower.ends_with('~') {
+        return Some("an editor backup");
+    }
+    let extension = lower.rsplit_once('.').map(|(_, extension)| extension)?;
+    let kind = match extension {
+        "pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "ppk" | "kdbx" | "ovpn" => {
+            "a private key or credential store"
+        }
+        "sql" | "sqlite" | "sqlite3" | "db" | "dump" | "mdb" => "a database or a dump of one",
+        "bak" | "old" | "orig" | "save" | "swp" | "swo" => "a backup or editor file",
+        _ => return None,
+    };
+    Some(kind)
+}
+
 fn collect_assets(
     root: &Path,
     dir: &Path,
@@ -241,7 +286,16 @@ fn collect_assets(
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| RouterError::new("public filenames must be UTF-8"))?;
-        if name.starts_with('.') {
+        if let Some(kind) = secret_kind(name) {
+            return Err(RouterError::new(format!(
+                "{}: this looks like {kind}, and everything in public/ is served to anyone who \
+                 asks. Move it out of public/ (scanners request names like this all day).",
+                path.display()
+            )));
+        }
+        // `/.well-known/` holds `security.txt` and the like; other hidden files are skipped.
+        let well_known = name == ".well-known" && dir == root && meta.is_dir();
+        if name.starts_with('.') && !well_known {
             continue;
         }
         if meta.is_dir() {

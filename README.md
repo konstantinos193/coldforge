@@ -176,6 +176,30 @@ COLDFORGE_TLS_CERT=cert.pem COLDFORGE_TLS_KEY=key.pem ./my-app   # listening on 
 
 `serve()` then uses rustls with aws-lc-rs, accepts X25519MLKEM768 (and the P-256 hybrid), and falls back to X25519 for clients without it. Browsers choose the group, and current Chrome, Firefox and Safari choose the hybrid. HTTP/2 and HTTP/1.1 are offered through ALPN, and cookies get `Secure`. Setting only one of the variables, or setting them in a build without the feature, stops the server with an error instead of serving plain HTTP. The feature builds aws-lc, so it needs a C compiler. Certificates are read at start-up; restart to renew.
 
+### Secure by default
+
+What the scanners on our production servers ask for (`/.env`, `/.git/config`, `/wp-login.php`, `/actuator/env`, `/_next/image`, `/../../etc/passwd`) gets a `404` from a Coldforge app: `public/` is embedded at build time, nothing is read from disk at runtime, and there is no PHP or remote image proxy. On top of that, with nothing to configure:
+
+- **Connections**, plain or HTTPS: the first request must start, and headers must arrive, within 10 s; headers over 64 KiB get `431`; at most 10,000 connections at once; HTTP/2 streams capped and Rapid Reset cut off. Form bodies get 30 s, uploads 120 s.
+- **Headers** on every response: a `Content-Security-Policy` on pages (scripts only from the site or with the response's nonce, no framing, no `<base>`, forms post only to the site), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and HSTS over HTTPS. Set a header yourself to replace Coldforge's.
+- **Actions** are rate limited per visitor (a burst of 20, then one per second), on top of the CSRF check.
+- **The build fails** if `public/` holds something that looks like a secret, a key, a database or a backup.
+
+Your own inline scripts need the nonce:
+
+```rust
+#[page]
+fn home(nonce: CspNonce) -> View {
+    view! { <script nonce={nonce.as_str()}>"startClock()"</script> }
+}
+```
+
+Behind a proxy, tell Coldforge which addresses are proxies, so `ClientIp` and the rate limit see visitors instead of the proxy. `X-Forwarded-For` from anyone else is ignored:
+
+```sh
+COLDFORGE_TRUSTED_PROXIES="127.0.0.1, 10.0.0.0/8" ./my-app
+```
+
 ### Components and attributes
 
 Component props are required unless marked with `#[prop(optional)]` (uses `Default`) or `#[prop(default = expression)]`:

@@ -132,11 +132,21 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Only one variable set, or both set in a build without the feature, stops the server with an error rather than serving plain HTTP.
   - README's "HTTPS and post-quantum key exchange" also covers the proxy setup (Caddy, nginx with OpenSSL 3.5+).
   - Reviewed 04/12/2026, after RFC 10024 (August 2026) and Anthropic's lattice papers (30/11/2026), whose quantum attack on module lattices the CIRG judged far from practical against ML-KEM. Its advice (keep migrating, use hybrids, the highest level available) matches this setup. A test now checks that a client offering only pure ML-KEM-768 or ML-KEM-1024 is refused. The website's [Post-quantum HTTPS](https://coldforge.app/docs/encryption) page explains it all for users.
+- [x] Hardening from real attack traffic. 14 days of Traefik logs from six production servers (about 4.1 million requests, 20/11 to 04/12/2026) show what scanners go after: `.env`, `.git` and backups (about 105,000 requests), PHP and WordPress, Next.js internals (`/_next/image`, server-action posts), debug endpoints (`/actuator`, `/debug/pprof`, `/server-status`), path traversal, junk methods, and lately AI tool credentials (`/.claude/.credentials.json`, `/.cursor/mcp.json`).
+  - `serve()` drives connections itself, plain HTTP and post-quantum HTTPS through the same loop (`coldforge_server::conn`): the first request must start, and every request's headers must arrive, within 10 s (slowloris); heads over 64 KiB get `431`; at most 10,000 connections are open at once. HTTP/2 over TLS: 100 streams per connection, the same header limit, Rapid Reset (CVE-2023-44487) caps, keep-alive pings. Found while testing: the HTTP/1-or-2 detection waited for the first byte with no limit, so a silent connection held its slot for good.
+  - Security headers on every response, 404s and 429s included, each only when the app has not set its own: a `Content-Security-Policy` on HTML with a fresh 128-bit nonce per request (`CspNonce` extractor; the dev reload script carries it), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and `Strict-Transport-Security` over HTTPS (direct TLS or a proxy saying so).
+  - Actions are rate limited per client: a burst of 20, then one per second, `429` with `Retry-After` before the body is read. IPv6 counts per `/64`; the table is capped at 100,000 clients and never locks visitors out when full.
+  - `ClientIp` extractor. `X-Forwarded-For` is believed only from `COLDFORGE_TRUSTED_PROXIES` (IPs and CIDR ranges, read from the right); a malformed value stops `serve()` at startup.
+  - Form bodies must arrive within 30 s and uploads within 120 s, else `408`.
+  - The build fails when `public/` holds what looks like a secret, key, database, backup or repository (`.env*`, `.git`, `*.pem`, `*.key`, `*.sql`, `*.sqlite`, `*.bak`, `*~`, `id_rsa`, `credentials.json` and the like), naming the file. `public/.well-known/` is now served (it was skipped with every other dotfile, which broke `security.txt`).
+  - `tests/pipeline/tests/attacks.rs` replays 310 probe paths from those logs (`attack-corpus.txt`, paths only) with GET, HEAD and POST, plus injection payloads, junk methods and forged actions: nothing served, nothing above `405`, nothing leaked, every answer with the headers.
+- [ ] Rate limits configurable per app (and for `route.rs` handlers), once `coldforge.toml` lands.
+- [ ] HTTP/2 idle timeout: a client that sends one request over HTTP/2 and then stays connected keeps its slot until keep-alive pings fail.
 - [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
 - [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
-- [ ] HTTPS, later: reload certificates without a restart, and a `Strict-Transport-Security` header when serving HTTPS directly.
+- [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
 - [ ] Accept the hybrid `SecP384r1MLKEM1024` (RFC 10024) once rustls offers it, for clients that want ML-KEM's highest level, as the CIRG advises. rustls 0.23.48 has ML-KEM-1024 only without the classical half.
 
 ## Later milestones
@@ -202,3 +212,7 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.
 - **Pure ML-KEM (without X25519) in TLS.** Browsers offer only the hybrids, and the hybrid stays safe if either half holds. The IETF is standardising pure ML-KEM over sustained objection, and the 2026 lattice papers are a reminder that ML-KEM is young; the CIRG advises hybrids. A test keeps it refused.
 - **HTTPS on by default.** Most deployments end TLS at a proxy or load balancer, and the feature adds a C build (aws-lc), so it is opt-in.
+- **Blocking scanners by User-Agent.** In the production logs, scanners sent ordinary Chrome and Safari strings; a list would block nobody who matters.
+- **A path blocklist or WAF in the framework.** Unknown paths already answer `404` before any app code runs, and Coldforge has no files to leak at runtime. Banning addresses belongs to the proxy (CrowdSec, fail2ban), which sees every app on the host.
+- **`includeSubDomains` in the default HSTS header.** It would force HTTPS on every other host under the domain, which is not the app's call. Set your own header to add it.
+- **`'strict-dynamic'` in the default policy.** It turns off `'self'`, so the islands loader and every `<script src>` would need the nonce.

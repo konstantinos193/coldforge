@@ -12,10 +12,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
-use hyper_util::server::graceful::GracefulShutdown;
-use hyper_util::service::TowerToHyperService;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -93,6 +89,10 @@ fn invalid(message: String) -> io::Error {
 
 /// Accept TLS connections on `listener` until `shutdown` completes, then wait for open
 /// connections to finish their requests.
+///
+/// The connection loop is the one plain HTTP uses, so HTTPS gets the same header timeout, size
+/// limits and connection cap, plus HTTP/2's stream limits (see [`crate::conn`]). Every request is
+/// marked as HTTPS, so cookies get `Secure` and responses get `Strict-Transport-Security`.
 pub(crate) async fn serve(
     listener: TcpListener,
     router: Router,
@@ -100,55 +100,18 @@ pub(crate) async fn serve(
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    // Mark every request as HTTPS so cookies get `Secure`: see `ServedOverTls`.
-    let router = router.layer(axum::middleware::map_request(
-        |mut request: axum::extract::Request| async move {
-            request
-                .extensions_mut()
-                .insert(crate::submit::ServedOverTls);
-            request
-        },
-    ));
-    let builder = auto::Builder::new(TokioExecutor::new());
-    let graceful = GracefulShutdown::new();
-    let mut shutdown = std::pin::pin!(shutdown);
-    loop {
-        let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok(accepted) => accepted,
-                Err(error) => {
-                    // Running out of file descriptors and the like: wait, do not spin.
-                    tracing::warn!(%error, "cannot accept a connection");
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    continue;
-                }
-            },
-            () = shutdown.as_mut() => break,
-        };
-        let acceptor = acceptor.clone();
-        let builder = builder.clone();
-        let service = TowerToHyperService::new(router.clone());
-        let watcher = graceful.watcher();
-        tokio::spawn(async move {
-            let stream = match handshake(&acceptor, stream, peer).await {
-                Some(stream) => stream,
-                None => return,
-            };
-            let connection = builder
-                .serve_connection(TokioIo::new(stream), service)
-                .into_owned();
-            if let Err(error) = watcher.watch(connection).await {
-                tracing::debug!(%peer, %error, "connection ended with an error");
-            }
-        });
-    }
-    drop(listener);
-    graceful.shutdown().await;
-    Ok(())
+    crate::conn::serve(
+        listener,
+        router,
+        crate::conn::Accept::Tls(acceptor),
+        crate::conn::Limits::DEFAULT,
+        shutdown,
+    )
+    .await
 }
 
 /// Finish the TLS handshake, giving up after ten seconds so a silent client cannot hold a slot.
-async fn handshake(
+pub(crate) async fn handshake(
     acceptor: &TlsAcceptor,
     stream: tokio::net::TcpStream,
     peer: SocketAddr,
@@ -314,6 +277,148 @@ mod tests {
         let (address, stop, server) = start().await;
         let (_, response) = get_path(address, KX_GROUPS, "/https").await;
         assert!(response.ends_with("https"), "{response}");
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    /// Send `raw` over a post-quantum TLS connection to an app with Coldforge's layers.
+    async fn raw_over_tls(raw: &[u8]) -> String {
+        let config = config(Path::new(CERT), Path::new(KEY)).unwrap();
+        let router = crate::http_layers(Router::new().route(
+            "/",
+            axum::routing::get(|| async { axum::response::Html("<p>secret page</p>") }),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(listener, router, config, async {
+            let _ = stopped.await;
+        }));
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut tls = client(&[aws_lc_rs::kx_group::X25519MLKEM768])
+            .connect(name, tcp)
+            .await
+            .unwrap();
+        assert_eq!(
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            NamedGroup::X25519MLKEM768
+        );
+        tls.write_all(raw).await.unwrap();
+        let mut response = Vec::new();
+        let _ = tls.read_to_end(&mut response).await;
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    #[tokio::test]
+    async fn https_responses_carry_hsts_and_the_security_headers() {
+        let response =
+            raw_over_tls(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+        let lower = response.to_ascii_lowercase();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(
+            lower.contains("\r\nstrict-transport-security: max-age=63072000\r\n"),
+            "{response}"
+        );
+        assert!(lower.contains("upgrade-insecure-requests"), "{response}");
+        assert!(
+            lower.contains("\r\nx-frame-options: deny\r\n"),
+            "{response}"
+        );
+    }
+
+    #[tokio::test]
+    async fn https_gets_the_same_header_size_limit_as_plain_http() {
+        let huge = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nX-Junk: {}\r\nConnection: close\r\n\r\n",
+            "a".repeat(100 * 1024)
+        );
+        let response = raw_over_tls(huge.as_bytes()).await;
+        assert!(response.starts_with("HTTP/1.1 431"), "{response}");
+        assert!(!response.contains("secret page"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn http2_over_tls_is_served_with_its_limits() {
+        let config = config(Path::new(CERT), Path::new(KEY)).unwrap();
+        let router = crate::http_layers(
+            Router::new().route("/", axum::routing::get(|| async { "over h2" })),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(listener, router, config, async {
+            let _ = stopped.await;
+        }));
+
+        let mut roots = RootCertStore::empty();
+        for cert in CertificateDer::pem_file_iter(CERT).unwrap() {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        let provider = CryptoProvider {
+            kx_groups: vec![aws_lc_rs::kx_group::X25519MLKEM768],
+            ..aws_lc_rs::default_provider()
+        };
+        let mut client = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.alpn_protocols = vec![b"h2".to_vec()];
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+        assert_eq!(
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            NamedGroup::X25519MLKEM768
+        );
+        let (requests, connection) = h2::client::handshake(tls).await.unwrap();
+        tokio::spawn(connection);
+
+        let get = |junk: Option<String>| {
+            let mut request = axum::http::Request::get("https://localhost/");
+            if let Some(junk) = junk {
+                request = request.header("x-junk", junk);
+            }
+            request.body(()).unwrap()
+        };
+        let mut ready = requests.clone().ready().await.unwrap();
+        let (response, _) = ready.send_request(get(None), true).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response.headers()["strict-transport-security"],
+            "max-age=63072000"
+        );
+
+        // Headers past the limit are refused: by the server (431 or a reset stream), or by the
+        // client, which honours the limit the server announced.
+        let oversized = async {
+            let mut ready = requests.ready().await?;
+            let (response, _) = ready.send_request(get(Some("a".repeat(100 * 1024))), true)?;
+            response.await
+        }
+        .await;
+        if let Ok(response) = oversized {
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+            );
+        }
+
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }

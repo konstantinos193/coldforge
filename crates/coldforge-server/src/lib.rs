@@ -21,9 +21,12 @@ use coldforge_view::{HtmlWriter, Render, View};
 
 mod body;
 mod boundary;
+mod client_ip;
+mod conn;
 mod csrf;
 pub mod dev;
 mod form;
+mod headers;
 mod http;
 mod invalid;
 mod metadata;
@@ -34,6 +37,7 @@ pub use http::{StaticAsset, http_layers, static_response, trace_routes};
 #[doc(hidden)]
 pub use tower;
 pub mod path;
+mod rate_limit;
 mod redirect;
 mod session;
 mod submit;
@@ -42,7 +46,9 @@ pub mod tls;
 
 pub use body::Form;
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
+pub use client_ip::ClientIp;
 pub use form::{ActionForm, ActionFormProps};
+pub use headers::CspNonce;
 pub use invalid::{FormState, Invalid};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
@@ -274,11 +280,11 @@ pub fn respond_with_metadata(
         .fill_head(metadata);
     if !view.has_form_fields() {
         let mut html = view.into_html();
-        dev::inject(&mut html);
+        dev::inject(&mut html, form.nonce());
         return Html(html).into_response();
     }
     let mut html = view.into_html_with_form_fields(&form.hidden_fields());
-    dev::inject(&mut html);
+    dev::inject(&mut html, form.nonce());
     let mut response = Html(html).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
@@ -292,6 +298,11 @@ pub fn respond_with_metadata(
 ///
 /// Listens on `HOST:PORT` from the environment, by default `127.0.0.1:3000`.
 ///
+/// Every connection, plain or HTTPS, must send its request headers within 10 seconds and in at
+/// most 64 KiB (else `431`), and at most 10,000 are open at once. Behind a proxy, set
+/// `COLDFORGE_TRUSTED_PROXIES` to its addresses (see [`ClientIp`]) so the action rate limit sees
+/// visitors rather than the proxy.
+///
 /// With `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY` (paths to a PEM certificate chain and
 /// private key) it serves HTTPS instead, accepting hybrid post-quantum key exchange
 /// (X25519MLKEM768), which current browsers choose. That needs the `tls` feature, which adds the `tls` module.
@@ -299,7 +310,8 @@ pub fn respond_with_metadata(
 /// # Errors
 ///
 /// Fails if the address is invalid or cannot be bound, if only one of the TLS variables is set,
-/// if they are set without the `tls` feature, or if the certificate or key cannot be loaded.
+/// if they are set without the `tls` feature, if the certificate or key cannot be loaded, or if
+/// `COLDFORGE_TRUSTED_PROXIES` holds something that is not an IP address or CIDR range.
 pub async fn serve(router: Router) -> std::io::Result<()> {
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_owned());
@@ -309,6 +321,9 @@ pub async fn serve(router: Router) -> std::io::Result<()> {
             format!("invalid HOST/PORT `{host}:{port}`: {error}"),
         )
     })?;
+    // A typo in the proxy list would otherwise trust nobody (or the wrong hosts) silently.
+    client_ip::trusted_proxies()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
     let tls = tls_paths()?;
     #[cfg(feature = "tls")]
     let tls = match tls {
@@ -330,9 +345,14 @@ pub async fn serve(router: Router) -> std::io::Result<()> {
     if let Some(config) = tls {
         return tls::serve(listener, router, config, shutdown_signal()).await;
     }
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    conn::serve(
+        listener,
+        router,
+        conn::Accept::Plain,
+        conn::Limits::DEFAULT,
+        shutdown_signal(),
+    )
+    .await
 }
 
 /// `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY`: both or neither.

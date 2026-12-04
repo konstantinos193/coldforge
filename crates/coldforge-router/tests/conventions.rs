@@ -106,6 +106,67 @@ fn embeds_public_files_and_changes_the_etag_when_contents_change() {
 }
 
 #[test]
+fn secrets_and_backups_in_public_fail_the_build() {
+    // The paths scanners ask for most, from 14 days of production proxy logs.
+    for file in [
+        ".env",
+        ".env.production",
+        "config/production.env",
+        ".git/config",
+        "backup.sql",
+        "db.sqlite3",
+        "wp-config.php.bak",
+        "index.html~",
+        "certs/server.key",
+        "keys/tls.pem",
+        "id_rsa",
+        ".aws/credentials",
+        "credentials.json",
+        ".npmrc",
+        ".htpasswd",
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), "app/page.rs", "#[page] fn page() {}");
+        write(project.path(), &format!("public/{file}"), "secret");
+        let error = coldforge_router::generate(
+            &project.path().join("app"),
+            &project.path().join("generated.rs"),
+        )
+        .map(|()| String::new())
+        .unwrap_or_else(|error| error.to_string());
+        assert!(
+            error.contains("served to anyone") && error.contains("Move it out of public/"),
+            "public/{file} was accepted: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_public_files_and_well_known_are_served() {
+    let project = tempfile::tempdir().unwrap();
+    write(project.path(), "app/page.rs", "#[page] fn page() {}");
+    for file in [
+        "robots.txt",
+        "id_rsa.pub",
+        "img/logo.svg",
+        "keys.html",
+        ".well-known/security.txt",
+    ] {
+        write(project.path(), &format!("public/{file}"), "ok");
+    }
+    write(project.path(), "public/.DS_Store", "skipped");
+    write(project.path(), "public/img/.well-known/x.txt", "skipped");
+    let output = project.path().join("generated.rs");
+    coldforge_router::generate(&project.path().join("app"), &output).unwrap();
+    let code = std::fs::read_to_string(output).unwrap();
+    assert!(code.contains("\"/.well-known/security.txt\""), "{code}");
+    assert!(code.contains("\"/id_rsa.pub\""));
+    assert!(!code.contains(".DS_Store"));
+    // Only the root `.well-known/` is special.
+    assert!(!code.contains("/img/.well-known/"));
+}
+
+#[test]
 fn generated_required_catch_all_documents_the_nonempty_contract() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "docs/[...slug]/page.rs", "#[page] fn page() {}");
