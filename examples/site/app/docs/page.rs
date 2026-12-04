@@ -17,7 +17,7 @@ const TOC: &[(&str, &str)] = &[
     ("example", "A bigger example"),
 ];
 
-const INSTALL: &str = "cargo install --git https://github.com/konstantinos193/coldforge coldforge-cli";
+const INSTALL: &str = "cargo install coldforge-cli";
 
 const CREATE: &str = "coldforge new my-app
 cd my-app
@@ -65,8 +65,8 @@ fn page() -> View {
             next={Some((Route::DocsRouting, "Routing"))}>
             <p class="lede">
                 "Install the " <code>"coldforge"</code> " command, create a project, and run it "
-                "with live reload. Coldforge is pre-alpha and not on crates.io yet, so both the "
-                "command and new projects come from the GitHub repository."
+                "with live reload. Coldforge is pre-alpha, so expect the API to change between "
+                "releases."
             </p>
 
             <h2 id="requirements">"Requirements"</h2>

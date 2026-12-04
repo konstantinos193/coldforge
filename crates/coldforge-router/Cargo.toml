@@ -1,13 +1,14 @@
 [package]
 name = "coldforge-router"
-description = "Scans the app/ folder at build time and generates typed routes."
+description = "Scans the app/ folder at build time and generates typed routes for Coldforge."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish.workspace = true
+keywords = ["routing", "codegen", "coldforge"]
+categories = ["web-programming"]
 
 [dependencies]
 proc-macro2.workspace = true

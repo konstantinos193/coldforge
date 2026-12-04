@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 /// Where the new project gets Coldforge from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// The GitHub repository. Works anywhere, until the crates are on crates.io.
+    /// crates.io, at the version of this command line, so the two always match. The default.
+    Registry,
+    /// The GitHub repository's default branch, for changes not released yet.
     Git,
     /// A local checkout, given as the path of its `crates/coldforge` folder.
     Path(PathBuf),
@@ -85,6 +87,7 @@ fn check_name(name: &str) -> Result<(), String> {
 /// The `coldforge` entries for `[dependencies]` and `[build-dependencies]`.
 fn dependencies(source: &Source) -> Result<(String, String), String> {
     let location = match source {
+        Source::Registry => format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
         Source::Git => format!("git = \"{REPOSITORY}\""),
         Source::Path(path) => {
             let path = crate::absolute(path)?;
@@ -275,6 +278,16 @@ mod tests {
         assert!(check_name("2app").is_err());
         assert!(check_name("my app").is_err());
         assert!(check_name("test").is_err());
+    }
+
+    #[test]
+    fn registry_source_matches_this_command_line() {
+        let (dependency, build) = dependencies(&Source::Registry).unwrap_or_default();
+        assert_eq!(
+            dependency,
+            format!("{{ version = \"{}\" }}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(build.ends_with("default-features = false, features = [\"build\"] }"));
     }
 
     #[test]

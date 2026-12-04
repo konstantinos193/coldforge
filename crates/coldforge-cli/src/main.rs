@@ -14,8 +14,10 @@ const USAGE: &str = "\
 Usage: coldforge <command> [arguments]
 
 Commands:
-  new <path> [--coldforge-path <dir>]  Create a project. Without --coldforge-path it depends on
-                                       the GitHub repository; with it, on a local checkout's
+  new <path> [--git | --coldforge-path <dir>]
+                                       Create a project. It depends on Coldforge from crates.io,
+                                       at this command's version; with --git, on the GitHub
+                                       repository; with --coldforge-path, on a local checkout's
                                        crates/coldforge folder.
   dev [dir]                            Run the app, rebuild when a file changes, and reload the
                                        browser.
@@ -116,12 +118,14 @@ fn release(project: &Path) -> Result<PathBuf, String> {
 }
 
 fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "Usage: coldforge new <path> [--coldforge-path <dir>]";
+    const USAGE: &str = "Usage: coldforge new <path> [--git | --coldforge-path <dir>]";
     let mut path = None;
-    let mut source = new::Source::Git;
+    let mut source = new::Source::Registry;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--coldforge-path" {
+        if arg == "--git" {
+            source = new::Source::Git;
+        } else if arg == "--coldforge-path" {
             let dir = args.next().ok_or(USAGE)?;
             source = new::Source::Path(PathBuf::from(dir));
         } else if path.is_none() && !arg.to_string_lossy().starts_with('-') {

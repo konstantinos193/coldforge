@@ -1,13 +1,15 @@
 [package]
 name = "coldforge"
-description = "Coldforge: file-based routing, one Rust binary. Facade crate and prelude."
+description = "Server-first web framework on Axum: file-based routing, typed links, server actions and forms that work without JavaScript, in one binary."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish.workspace = true
+keywords = ["web", "framework", "ssr", "axum", "routing"]
+categories = ["web-programming::http-server"]
+readme = "../../README.md"
 
 [features]
 default = ["runtime"]

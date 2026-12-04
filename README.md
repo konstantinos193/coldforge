@@ -12,7 +12,7 @@
 > Try it:
 >
 > ```sh
-> cargo install --git https://github.com/konstantinos193/coldforge coldforge-cli
+> cargo install coldforge-cli
 > coldforge new my-app
 > cd my-app
 > coldforge dev
@@ -167,7 +167,7 @@ Coldforge's own cryptography is symmetric: sessions use XChaCha20-Poly1305 and C
 **Directly**: enable the `tls` feature and point two variables at PEM files.
 
 ```toml
-coldforge = { git = "...", features = ["tls"] }
+coldforge = { version = "0.0.1", features = ["tls"] }
 ```
 
 ```sh
