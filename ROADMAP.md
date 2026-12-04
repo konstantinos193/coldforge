@@ -131,11 +131,13 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Requests from the TLS listener carry a private marker, so cookies get `Secure` over HTTP/1.1 too, whose request line has no scheme.
   - Only one variable set, or both set in a build without the feature, stops the server with an error rather than serving plain HTTP.
   - README's "HTTPS and post-quantum key exchange" also covers the proxy setup (Caddy, nginx with OpenSSL 3.5+).
+  - Reviewed 04/12/2026, after RFC 10024 (August 2026) and Anthropic's lattice papers (30/11/2026), whose quantum attack on module lattices the CIRG judged far from practical against ML-KEM. Its advice (keep migrating, use hybrids, the highest level available) matches this setup. A test now checks that a client offering only pure ML-KEM-768 or ML-KEM-1024 is refused. The website's [Post-quantum HTTPS](https://coldforge.app/docs/encryption) page explains it all for users.
 - [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
 - [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
 - [ ] HTTPS, later: reload certificates without a restart, and a `Strict-Transport-Security` header when serving HTTPS directly.
+- [ ] Accept the hybrid `SecP384r1MLKEM1024` (RFC 10024) once rustls offers it, for clients that want ML-KEM's highest level, as the CIRG advises. rustls 0.23.48 has ML-KEM-1024 only without the classical half.
 
 ## Later milestones
 
@@ -198,5 +200,5 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 - **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.
-- **Pure ML-KEM (without X25519) in TLS.** Browsers offer only the hybrids, and the hybrid stays safe if either half holds.
+- **Pure ML-KEM (without X25519) in TLS.** Browsers offer only the hybrids, and the hybrid stays safe if either half holds. The IETF is standardising pure ML-KEM over sustained objection, and the 2026 lattice papers are a reminder that ML-KEM is young; the CIRG advises hybrids. A test keeps it refused.
 - **HTTPS on by default.** Most deployments end TLS at a proxy or load balancer, and the feature adds a C build (aws-lc), so it is opt-in.
