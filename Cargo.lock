@@ -223,6 +223,7 @@ name = "coldforge-cli"
 version = "0.0.1"
 dependencies = [
  "coldforge-router",
+ "coldforge-server",
  "notify",
  "serde_json",
  "tempfile",
@@ -291,6 +292,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-rustls",
+ "toml",
  "tower",
  "tower-http",
  "tracing",
@@ -1352,8 +1354,10 @@ dependencies = [
  "bitflags",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
  "tokio",
  "tokio-util",

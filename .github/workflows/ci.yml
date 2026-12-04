@@ -38,8 +38,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy -p coldforge-server -p coldforge --all-targets --features tls -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features tls -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -52,10 +52,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-targets
-      - run: cargo test --workspace --doc
+      - run: cargo test --locked --workspace --all-targets
+      - run: cargo test --locked --workspace --doc
       # HTTPS with post-quantum key exchange; builds aws-lc, so it runs on every OS.
-      - run: cargo test -p coldforge-server --lib --features tls
+      - run: cargo test --locked -p coldforge-server --lib --features tls
 
   docs:
     name: Docs
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --workspace --no-deps
+      - run: cargo doc --locked --workspace --no-deps
 
   msrv:
     name: MSRV
@@ -73,14 +73,49 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets
-      - run: cargo check -p coldforge --features tls
+      - run: cargo check --locked --workspace --all-targets
+      - run: cargo check --locked -p coldforge --features tls
+
+  container:
+    name: Generated app container
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the generated Dockerfile against this checkout
+        run: |
+          cargo run --locked -p coldforge-cli -- new target/smoke-app --coldforge-path crates/coldforge
+          cd target/smoke-app
+          cargo generate-lockfile
+          mkdir framework
+          cp -R ../../{crates,examples,tests,Cargo.toml,Cargo.lock} framework/
+          sed -i "s|path = '[^']*'|path = '/src/framework/crates/coldforge'|g" Cargo.toml
+          echo 'exclude = ["framework"]' >> Cargo.toml
+          docker build --tag coldforge-smoke .
+      - name: Verify startup, liveness and shutdown
+        run: |
+          trap 'docker rm -f coldforge-missing-secret coldforge-running >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name coldforge-missing-secret coldforge-smoke
+          status=$(timeout 10s docker wait coldforge-missing-secret)
+          test "$status" -ne 0
+          docker logs coldforge-missing-secret 2>&1 | grep -q 'COLDFORGE_SECRET is required in production'
+
+          COLDFORGE_SECRET=$(openssl rand -hex 32)
+          export COLDFORGE_SECRET
+          docker run --detach --name coldforge-running --env COLDFORGE_SECRET -p 127.0.0.1::8080 coldforge-smoke
+          address=$(docker port coldforge-running 8080/tcp)
+          curl --fail --silent --show-error --retry-connrefused --retry 10 "http://$address/_cf/health"
+          curl --fail --silent --show-error "http://$address/" | grep -q 'Welcome to smoke-app'
+          docker stop --time 5 coldforge-running
+          test "$(docker inspect --format '{{.State.ExitCode}}' coldforge-running)" = 0
 
   # Single required check for the branch ruleset. Add new jobs to `needs`.
   ci-result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv]
+    needs: [fmt, clippy, test, docs, msrv, container]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed

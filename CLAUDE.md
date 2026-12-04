@@ -39,7 +39,7 @@ openssl s_client -connect 127.0.0.1:3443 -groups X25519MLKEM768 </dev/null | gre
 
 ## Deploy
 
-Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS directly with the `tls` feature (see README, "HTTPS and post-quantum key exchange"). Set `COLDFORGE_SECRET` (32+ random characters) in production.
+Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS directly with the `tls` feature (see README, "HTTPS and post-quantum key exchange"). Settings come from `coldforge.toml` with environment overrides; production (`COLDFORGE_ENV=production`, the generated Dockerfile's default) refuses to start without `COLDFORGE_SECRET` (32+ random characters). `GET /_cf/health` is the liveness probe.
 
 ## Current state
 
@@ -48,4 +48,4 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Next
 
-See ROADMAP.md: Tailwind and hashed `public/` files, config and deploy basics (health endpoint, Dockerfile), a SQLite pattern.
+See ROADMAP.md: Tailwind and hashed `public/` files, a SQLite pattern.

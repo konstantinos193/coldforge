@@ -9,22 +9,33 @@ pub fn metadata() -> Metadata {
 }
 
 const TOC: &[(&str, &str)] = &[
+    ("config-file", "Configuration file"),
     ("environment", "Environment variables"),
     ("secret", "COLDFORGE_SECRET"),
     ("address", "HOST and PORT"),
     ("state", "Application state"),
 ];
 
-const VARIABLES: [(&str, &str, &str); 3] = [
+const VARIABLES: &[(&str, &str, &str)] = &[
     ("HOST", "127.0.0.1", "The address to listen on. Use 0.0.0.0 to accept outside connections."),
     ("PORT", "3000", "The port to listen on."),
-    ("COLDFORGE_SECRET", "random per process", "Signs CSRF tokens and encrypts sessions. At least 32 characters."),
+    ("COLDFORGE_ENV", "development", "Production mode requires a secret and sets Secure on framework cookies."),
+    ("COLDFORGE_SHUTDOWN_TIMEOUT", "30", "Maximum seconds to wait for in-flight requests during shutdown."),
+    ("COLDFORGE_REQUEST_TIMEOUT", "60", "Seconds a production request can spend waiting for the app to return a response."),
+    ("COLDFORGE_MAX_CONCURRENT_REQUESTS", "64", "Maximum concurrent application handlers per production process."),
+    ("COLDFORGE_SECRET", "random in development", "Signs CSRF tokens and encrypts sessions. At least 32 bytes."),
 ];
 
-const SECRET: &str = "# Generate one, then keep it in your secret store
-openssl rand -hex 32
+const SERVER: &str = r#"[server]
+host = "127.0.0.1"
+port = 3000
+mode = "development"
+shutdown_timeout_seconds = 30
+request_timeout_seconds = 60
+max_concurrent_requests = 64"#;
 
-COLDFORGE_SECRET=<64 hex characters> ./my_app";
+const SECRET: &str = "# Generate one, then keep it in your secret store
+openssl rand -hex 32";
 
 const ADDRESS: &str = "HOST=0.0.0.0 PORT=8080 ./my_app";
 
@@ -49,9 +60,18 @@ fn page() -> View {
             prev={Some((Route::DocsTesting, "Testing"))}
             next={Some((Route::DocsDeploying, "Deploying"))}>
             <p class="lede">
-                "Coldforge reads three environment variables. Everything else is your own code, "
-                "passed in as application state."
+                "Configure the HTTP server with a file or environment variables. Your application "
+                "settings go in application state."
             </p>
+
+            <h2 id="config-file">"Configuration file"</h2>
+            <p>
+                <code>"coldforge::serve"</code> " looks for " <code>"coldforge.toml"</code>
+                " in the working directory. Every field is optional. Environment variables take "
+                "precedence over the file. Restart " <code>"coldforge dev"</code> " to apply "
+                "changes to the listen address."
+            </p>
+            <Code lang={Lang::Plain} file="coldforge.toml" code={SERVER} />
 
             <h2 id="environment">"Environment variables"</h2>
             <div class="table">
@@ -68,14 +88,13 @@ fn page() -> View {
             <h2 id="secret">"COLDFORGE_SECRET"</h2>
             <p>
                 "Every form carries a CSRF token signed with this secret, and sessions are "
-                "encrypted with a key derived from it. Set it in production, and use the same "
+                "encrypted with a key derived from it. Production requires it at startup. Use the same "
                 "value on every instance behind a load balancer. Changing it signs everyone out."
             </p>
             <Code lang={Lang::Shell} file="Terminal" code={SECRET} />
             <ul>
-                <li>"Not set: a random key is made when the server starts. Forms rendered before a restart, or by another instance, are refused, and sessions are lost on restart."</li>
-                <li>"Shorter than 32 characters: it is ignored with an error in the logs, and a random key is used instead."</li>
-                <li>"No randomness available from the system: every action is refused. Protection fails closed, never open."</li>
+                <li>"Development generates a process-local key when the secret is unset. Restarting invalidates existing forms and sessions."</li>
+                <li>"A configured secret shorter than 32 bytes prevents startup."</li>
             </ul>
 
             <h2 id="address">"HOST and PORT"</h2>

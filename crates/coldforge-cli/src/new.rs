@@ -114,9 +114,12 @@ fn dependencies(source: &Source) -> Result<(String, String), String> {
     ))
 }
 
-const FILES: [(&str, &str); 10] = [
+const FILES: &[(&str, &str)] = &[
     ("Cargo.toml", CARGO_TOML),
-    (".gitignore", "/target\n"),
+    ("coldforge.toml", SERVER_TOML),
+    ("Dockerfile", DOCKERFILE),
+    (".dockerignore", "/target\n/.git\n.env\n.env.*\n"),
+    (".gitignore", "/target\n.env\n.env.*\n"),
     ("build.rs", BUILD_RS),
     ("src/lib.rs", LIB_RS),
     ("src/main.rs", MAIN_RS),
@@ -137,12 +140,37 @@ publish = false
 [dependencies]
 coldforge = __DEPENDENCY__
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
 [build-dependencies]
 coldforge = __BUILD_DEPENDENCY__
 
 # This project is its own workspace, even when created inside another one.
 [workspace]
+"#;
+
+const SERVER_TOML: &str = r#"[server]
+host = "127.0.0.1"
+port = 3000
+mode = "development"
+shutdown_timeout_seconds = 30
+request_timeout_seconds = 60
+max_concurrent_requests = 64
+"#;
+
+const DOCKERFILE: &str = r#"FROM rust:1-trixie AS build
+WORKDIR /src
+ENV CARGO_TARGET_DIR=/build
+COPY . .
+RUN cargo build --locked --release --bin __NAME__
+
+FROM gcr.io/distroless/cc-debian13:nonroot
+WORKDIR /app
+COPY --from=build /build/release/__NAME__ /app/server
+COPY --from=build /src/coldforge.toml /app/coldforge.toml
+ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production
+EXPOSE 8080
+ENTRYPOINT ["/app/server"]
 "#;
 
 const BUILD_RS: &str = r#"//! Turns app/ into routes at build time.
@@ -161,6 +189,9 @@ const MAIN_RS: &str = r#"//! Serves the app on HOST:PORT, by default 127.0.0.1:3
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     coldforge::serve(__LIB__::router()).await
 }
 "#;
@@ -264,6 +295,18 @@ Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `no
 is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
 is bundled into one file that every page links through `<Head />`. Static files in `public/`
 are served from the root URL.
+
+## Deploy
+
+Generate and commit `Cargo.lock` with `cargo generate-lockfile`. Build with
+`cargo build --locked --release`, or run `docker build -t __NAME__ .` with the generated
+Dockerfile. If you used `--coldforge-path`, put the dependency in the build context and
+update the manifest to a container-visible path, or switch to the Git dependency.
+
+Set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through your runtime's secret
+configuration. Use the same secret on each instance and terminate TLS at a reverse proxy.
+The container defaults to production mode and port 8080. Point your liveness probe at
+`GET /_cf/health`. Add a separate readiness check if your app depends on external services.
 "#;
 
 #[cfg(test)]

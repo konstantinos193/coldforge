@@ -67,8 +67,8 @@ Steps 1 and 2 merged in [#5](https://github.com/konstantinos193/coldforge/pull/5
   - The token is 32 random bytes plus their HMAC-SHA256 under `COLDFORGE_SECRET` (at least 32 characters). It sits in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` behind HTTPS) and in the form; both must match and be signed by the server. A cookie planted from a sibling subdomain fails the signature.
   - A post that the browser marks `Sec-Fetch-Site: cross-site` is refused even with a valid token.
   - Scripts send the token in an `x-cf-csrf` header. Webhooks and other cross-site callers belong in `route.rs`, not in actions.
-  - The cookie is set only by pages that render a form, and those pages get `Cache-Control: private`, so a shared cache never serves one visitor's token to another.
-  - Without `COLDFORGE_SECRET`, a random key per process is used and `serve()` says so: forms then stop working across restarts. Without randomness, every action is refused (fails closed).
+  - Pages that render a form can set the cookie and receive `Cache-Control: private, no-store`.
+  - Development uses a random key per process when `COLDFORGE_SECRET` is absent. Production requires the secret at startup.
   - The `_cf_` fields are taken out before the action reads the form, so `#[serde(deny_unknown_fields)]` works.
 - [x] Validation errors return to the same page with field errors and the old input.
   - An action returns `Invalid` (directly, or `invalid.check()?` through `Error`). The page the form came from renders again, layouts and all, with status `422`.
@@ -110,7 +110,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Kept in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET` (HMAC, so it never equals the CSRF key). No store to run; every instance with the secret reads it.
   - Loaded once per request by the generated router, before `middleware.rs`; written back only when it changed. A form re-rendered after `Invalid` sees the action's session.
   - Lasts 14 days after the last write, renewed when used after half of that. Over 4000 bytes as a cookie answers `500` rather than dropping data.
-  - Any page that uses it gets `Cache-Control: private`, so it is neither shared-cached nor compressed.
+  - Responses that use it receive `Cache-Control: private, no-store` and skip compression.
   - `examples/hello` flashes a note after a booking request; the acceptance test checks it shows once.
 - [x] A form whose `Form<T>` cannot parse shows the form again with errors, not Axum's plain `422`.
   - `coldforge::Form` (now the one in the prelude) reads the body like Axum's, but a missing field answers `Invalid` with "Fill in this field." on that field, a value of the wrong type "Enter a valid value.", and a field the type denies a message about the whole form. The action runner then renders the page again, as for any `Invalid`.
@@ -140,10 +140,10 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Form bodies must arrive within 30 s and uploads within 120 s, else `408`.
   - The build fails when `public/` holds what looks like a secret, key, database, backup or repository (`.env*`, `.git`, `*.pem`, `*.key`, `*.sql`, `*.sqlite`, `*.bak`, `*~`, `id_rsa`, `credentials.json` and the like), naming the file. `public/.well-known/` is now served (it was skipped with every other dotfile, which broke `security.txt`).
   - `tests/pipeline/tests/attacks.rs` replays 310 probe paths from those logs (`attack-corpus.txt`, paths only) with GET, HEAD and POST, plus injection payloads, junk methods and forged actions: nothing served, nothing above `405`, nothing leaked, every answer with the headers.
-- [ ] Rate limits configurable per app (and for `route.rs` handlers), once `coldforge.toml` lands.
+- [ ] Rate limits configurable per app in `coldforge.toml` (and for `route.rs` handlers).
 - [ ] HTTP/2 idle timeout: a client that sends one request over HTTP/2 and then stays connected keeps its slot until keep-alive pings fail.
 - [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
-- [ ] Config and deploy basics: `coldforge.toml` plus environment, a built-in health endpoint, a distroless `Dockerfile` from `coldforge new`.
+- [x] Config and deploy basics: `coldforge.toml` plus environment, production concurrency and handler deadlines, `/_cf/health` liveness, a bounded shutdown wait, and a distroless `Dockerfile` from `coldforge new`.
 - [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
 - [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
@@ -201,7 +201,7 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 ### M8: Ship v0.1
 
-- [ ] One binary with every asset embedded, and a generated distroless Dockerfile.
+- [x] One binary with every asset embedded, and a generated distroless Dockerfile.
 - [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
 - [ ] Final name check: GitHub org, domains, trademark.

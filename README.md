@@ -101,6 +101,28 @@ Files in `public/` are served at the root URL, with content types, GET/HEAD supp
 
 The generated router installs gzip negotiation, server-generated `x-request-id` headers, and `http.request` tracing spans labelled with matched route templates, not raw URLs or queries. Responses with `Set-Cookie`, `Cache-Control: private` or `no-store` are not compressed, including CSRF-bearing forms. Install a tracing subscriber in your executable to collect spans.
 
+### Deploying
+
+Build with `cargo build --locked --release` and run the binary behind a TLS-terminating reverse proxy. Coldforge embeds `public/` and `styles/` in the binary. `coldforge new` also writes a Dockerfile that builds the app from its lockfile and runs it in a non-root distroless image. Generate and commit a lockfile before building the image.
+
+`coldforge::serve` reads `coldforge.toml` from the process working directory when the file is present.
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 3000
+mode = "development"
+shutdown_timeout_seconds = 30
+request_timeout_seconds = 60
+max_concurrent_requests = 64
+```
+
+`HOST`, `PORT`, `COLDFORGE_ENV`, `COLDFORGE_SHUTDOWN_TIMEOUT`, `COLDFORGE_REQUEST_TIMEOUT`, and `COLDFORGE_MAX_CONCURRENT_REQUESTS` override the corresponding settings. Restart `coldforge dev` after changing the listen address. In production, set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through the process environment. Use the same randomly generated secret of at least 32 bytes across instances and restarts. Production mode requires a secret at startup, sets `Secure` on framework cookies, and disables the dev indicator.
+
+Use `GET /_cf/health` or `HEAD /_cf/health` as a liveness probe. The generated router responds with `200` independently of application middleware and concurrency. It reserves `/_cf` for framework endpoints and assets. Add an application readiness endpoint for dependencies such as a database.
+
+In production, the generated router returns `503` when all handler slots are occupied and `504` when an async handler exceeds its deadline to produce a response. Configure streaming body and background job lifetimes in the app. On Ctrl+C or Unix SIGTERM, `serve` stops accepting connections and waits up to the configured shutdown timeout for in-flight requests.
+
 ### Forms that do not fit their type
 
 `Form<T>` in the prelude is Coldforge's, not Axum's. When the body does not fit `T` (a missing field, `two` where `T` wants a number, a field a `deny_unknown_fields` type refuses), it answers `Invalid` instead of a plain `422`, so the form's page renders again with "Fill in this field." or "Enter a valid value." next to the field and the old input kept. Only the first problem is reported, in generic words; for your own messages and every problem at once, take the fields as `String` and validate them in the action.
@@ -156,7 +178,7 @@ async fn layout(children: Children, session: Session) -> View {
 
 `get` reads a value back as the type asked for (`None` if missing or another type), `remove` takes it out, and `clear` forgets everything and deletes the cookie, for signing out. A "signed-in user" extractor built on `Session` is in the website's Sessions page.
 
-The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`: the visitor can neither read nor change it, and there is no store to run. Keep ids in it, not records; a session over the 4 KB cookie limit fails the request with a 500 instead of losing data. It lasts 14 days after the last write and is renewed when used after half of that; changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax` and `Secure` behind HTTPS, is written only when the session changes, and any page that uses the session is sent `Cache-Control: private`.
+The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. Store IDs to stay within the 4 KB cookie limit. An oversized cookie fails the request with a 500. Sessions last 14 days after the last write and renew when used after half of that time. Changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production or behind HTTPS. Responses that use the session receive `Cache-Control: private, no-store`.
 
 ### HTTPS and post-quantum key exchange
 

@@ -1,4 +1,7 @@
+use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -6,9 +9,28 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use tokio::sync::Semaphore;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::trace::TraceLayer;
+
+pub(crate) const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("private, no-store");
+
+pub(crate) struct ProductionLimits {
+    in_flight: Semaphore,
+    request_timeout: Duration,
+}
+
+impl ProductionLimits {
+    pub(crate) fn new(max_concurrent: usize, request_timeout: Duration) -> Self {
+        Self {
+            in_flight: Semaphore::new(max_concurrent),
+            request_timeout,
+        }
+    }
+}
 
 #[doc = "A build-time public asset. Paths are URL paths, bytes are embedded, and ETags are weak SHA-256 validators."]
 pub struct StaticAsset {
@@ -69,6 +91,7 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     headers.insert(header::ETAG, etag);
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(if asset.immutable {
@@ -101,9 +124,10 @@ impl Predicate for PublicCompression {
         !response.headers().contains_key(header::SET_COOKIE)
             && !response
                 .headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|h| h.to_str().ok())
-                .is_some_and(|value| {
+                .get_all(header::CACHE_CONTROL)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .any(|value| {
                     value.split(',').any(|part| {
                         part.trim().split('=').next().is_some_and(|name| {
                             name.eq_ignore_ascii_case("private")
@@ -115,17 +139,58 @@ impl Predicate for PublicCompression {
     }
 }
 
-#[doc = "Install sessions, compression, the action rate limit, request IDs and security headers outside application middleware."]
+#[doc = "Install liveness, sessions, compression, the action rate limit, request IDs and security headers outside application middleware."]
 pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
+    let health = Router::new().route("/_cf/health", get(liveness));
     router
-        // Inside compression, so a response that sets the session cookie is never compressed.
+        // A cancelled handler drops its session changes. Liveness needs neither layer.
         .layer(from_fn(crate::session::layer))
+        .layer(from_fn(limit_application))
+        .merge(trace_routes(health))
+        .layer(CatchPanicLayer::custom(panic_response))
         .layer(CompressionLayer::new().compress_when(PublicCompression))
         // Before the body is read or the session decrypted.
         .layer(from_fn(crate::rate_limit::layer))
         .layer(from_fn(request_context))
         // Outermost, so every answer gets them: 404s, 429s and errors included.
         .layer(from_fn(crate::headers::layer))
+}
+
+async fn limit_application(request: Request, next: Next) -> Response {
+    let Some(limits) = request.extensions().get::<Arc<ProductionLimits>>().cloned() else {
+        return next.run(request).await;
+    };
+    let Ok(_permit) = limits.in_flight.try_acquire() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Service Unavailable",
+        )
+            .into_response();
+    };
+    match tokio::time::timeout(limits.request_timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Gateway Timeout",
+        )
+            .into_response(),
+    }
+}
+
+async fn liveness() -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-store")], "ok\n")
+}
+
+fn panic_response(_: Box<dyn Any + Send>) -> Response {
+    tracing::error!("request handler panicked");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CACHE_CONTROL, "no-store")],
+        "Internal Server Error",
+    )
+        .into_response()
 }
 
 #[doc = "Trace matched route templates rather than user-controlled URL paths or queries."]
@@ -148,9 +213,16 @@ pub fn trace_routes<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Rout
 
 async fn request_context(mut request: Request, next: Next) -> Response {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static PREFIX: OnceLock<u64> = OnceLock::new();
+    let prefix = PREFIX.get_or_init(|| {
+        let mut bytes = [0; 8];
+        match getrandom::fill(&mut bytes) {
+            Ok(()) => u64::from_ne_bytes(bytes),
+            Err(_) => u64::from(std::process::id()),
+        }
+    });
     let id = format!(
-        "{:x}-{:x}",
-        std::process::id(),
+        "{prefix:016x}-{:x}",
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     );
     let Ok(id) = HeaderValue::from_str(&id) else {
@@ -205,6 +277,7 @@ mod tests {
         let response = static_response(request, ASSETS);
         assert_eq!(response.headers()[header::CONTENT_LENGTH], "5");
         assert_eq!(response.headers()[header::ETAG], "W/\"abc\"");
+        assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
         assert_eq!(
             axum::body::to_bytes(response.into_body(), 1024)
                 .await
@@ -229,6 +302,7 @@ mod tests {
                 .unwrap();
             let response = static_response(request, ASSETS);
             assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
             assert!(
                 axum::body::to_bytes(response.into_body(), 1024)
                     .await
@@ -282,6 +356,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn production_limits_reject_busy_requests_and_allow_liveness() {
+        let limits = Arc::new(ProductionLimits::new(1, Duration::from_millis(10)));
+        let router = http_layers(
+            Router::new().fallback(|session: crate::Session| async move {
+                session.insert("unfinished", true).unwrap();
+                std::future::pending::<StatusCode>().await
+            }),
+        )
+        .layer(axum::Extension(Arc::clone(&limits)));
+        let request = |path| Request::get(path).body(Body::empty()).unwrap();
+        let permit = limits.in_flight.try_acquire().unwrap();
+        for (path, status) in [
+            ("/", StatusCode::SERVICE_UNAVAILABLE),
+            ("/_cf/health", StatusCode::OK),
+        ] {
+            let response = router.clone().oneshot(request(path)).await.unwrap();
+            assert_eq!(response.status(), status);
+            assert!(response.headers().contains_key("x-request-id"));
+        }
+        drop(permit);
+        let response = router.oneshot(request("/")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(limits.in_flight.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn panic_responses_keep_request_ids_and_hide_panic_details() {
+        async fn handler() -> &'static str {
+            panic!("private application data")
+        }
+        let response = http_layers(Router::new().route("/", get(handler)))
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(response.headers().contains_key("x-request-id"));
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "Internal Server Error"
+        );
+    }
+
+    #[tokio::test]
     async fn compression_negotiates_gzip_but_never_compresses_private_forms() {
         let text = "public content ".repeat(200);
         let router = http_layers(
@@ -296,7 +417,13 @@ mod tests {
                 .route(
                     "/private",
                     axum::routing::get(move || async move {
-                        ([(header::CACHE_CONTROL, "private")], text)
+                        (
+                            [
+                                (header::CACHE_CONTROL, "max-age=0"),
+                                (header::CACHE_CONTROL, "private"),
+                            ],
+                            text,
+                        )
                     }),
                 ),
         );
