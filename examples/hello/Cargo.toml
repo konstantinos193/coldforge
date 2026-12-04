@@ -1,6 +1,6 @@
 [package]
 name = "hello"
-description = "Coldforge example: nested layouts, typed dynamic routes, a component, an API route and a form."
+description = "Coldforge example: nested layouts, typed dynamic routes, a component, an API route, a form and an island."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,11 +9,12 @@ publish = false
 
 [dependencies]
 coldforge = { path = "../../crates/coldforge" }
+hello-islands = { path = "islands" }
 serde.workspace = true
 tokio.workspace = true
 
 [build-dependencies]
-coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
+coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build-islands"] }
 
 [dev-dependencies]
 serde_urlencoded.workspace = true

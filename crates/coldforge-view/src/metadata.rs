@@ -11,6 +11,7 @@ pub struct Metadata {
     meta: BTreeMap<String, String>,
     open_graph: BTreeMap<String, String>,
     stylesheets: Vec<String>,
+    scripts: Vec<String>,
 }
 
 impl Metadata {
@@ -58,6 +59,14 @@ impl Metadata {
         self
     }
 
+    /// Load a JavaScript module (`<script type="module">`). Like stylesheets, scripts add up
+    /// and render once each. Coldforge uses it for the islands script.
+    #[doc(hidden)]
+    pub fn module_script(mut self, src: impl Into<String>) -> Self {
+        self.scripts.push(src.into());
+        self
+    }
+
     #[doc = "Merge child values into this parent's metadata."]
     pub fn merge(mut self, child: Self) -> Self {
         let Self {
@@ -66,12 +75,14 @@ impl Metadata {
             meta,
             open_graph,
             stylesheets,
+            scripts,
         } = child;
         self.title = title.or(self.title);
         self.canonical = canonical.or(self.canonical);
         self.meta.extend(meta);
         self.open_graph.extend(open_graph);
         self.stylesheets.extend(stylesheets);
+        self.scripts.extend(scripts);
         self
     }
 
@@ -83,6 +94,7 @@ impl Metadata {
             meta,
             open_graph,
             stylesheets,
+            scripts,
         } = self;
         let mut out = HtmlWriter::new();
         if let Some(title) = title {
@@ -116,6 +128,16 @@ impl Metadata {
             out.raw("<link rel=\"stylesheet\"");
             out.attribute("href", href);
             out.raw(">");
+        }
+        let mut loaded: Vec<&str> = Vec::new();
+        for src in &scripts {
+            if !safe_url(src) || loaded.contains(&src.as_str()) {
+                continue;
+            }
+            loaded.push(src);
+            out.raw("<script type=\"module\"");
+            out.attribute("src", src);
+            out.raw("></script>");
         }
         out.finish()
     }
@@ -202,6 +224,24 @@ mod tests {
         assert_eq!(
             html,
             r#"<link rel="stylesheet" href="/_cf/styles.abc.css"><link rel="stylesheet" href="/rooms.css?a=1&amp;b=2">"#
+        );
+    }
+
+    #[test]
+    fn module_scripts_render_once_after_stylesheets() {
+        let html = Metadata::new()
+            .module_script("/_cf/islands.abc.js")
+            .stylesheet("/a.css")
+            .merge(
+                Metadata::new()
+                    .module_script("/_cf/islands.abc.js")
+                    .module_script("javascript:alert(1)"),
+            )
+            .into_view()
+            .into_html();
+        assert_eq!(
+            html,
+            r#"<link rel="stylesheet" href="/a.css"><script type="module" src="/_cf/islands.abc.js"></script>"#
         );
     }
 

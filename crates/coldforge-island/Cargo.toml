@@ -1,13 +1,24 @@
 [package]
 name = "coldforge-island"
-description = "WASM islands runtime for Coldforge: signals, hydration, DOM patching."
+description = "Islands runtime for Coldforge: signals, server rendering of islands, and hydration in the browser."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish.workspace = true
+keywords = ["wasm", "hydration", "signals", "coldforge"]
+categories = ["web-programming", "wasm"]
+
+[dependencies]
+coldforge-view.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Event handlers are type-checked on the server too, so the browser types exist on every target.
+# Off wasm, wasm-bindgen compiles to stubs that are never called.
+wasm-bindgen.workspace = true
+js-sys.workspace = true
+web-sys.workspace = true
 
 [lints]
 workspace = true

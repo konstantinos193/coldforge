@@ -250,6 +250,12 @@ pub trait Action: Copy + Send + Sync + 'static {
 #[derive(Clone, Copy, Debug)]
 pub struct Stylesheets(pub &'static [&'static str]);
 
+/// The URL of the app's islands script, loaded by every page that renders an island. The
+/// generated router attaches it to each request when the app has an `islands/` crate.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct IslandsScript(pub &'static str);
+
 /// Compose `layouts` (outermost first) around `page` and answer with the HTML.
 ///
 /// When the page renders a form, its hidden fields are filled in from `form`, the CSRF cookie is
@@ -277,14 +283,28 @@ pub fn respond_with_metadata(
     let view = layouts
         .into_iter()
         .rev()
-        .fold(page, |child, layout| layout.fill_slot(child))
-        .fill_head(metadata);
+        .fold(page, |child, layout| layout.fill_slot(child));
+    // Only pages that render an island load the islands script.
+    let islands = form.islands_script().filter(|_| view.has_islands());
+    let (metadata, script_without_head) = match islands {
+        Some(src) if view.has_head() => (metadata.module_script(src), None),
+        Some(src) => (metadata, Some(src)),
+        None => (metadata, None),
+    };
+    let view = view.fill_head(metadata);
     let has_form = view.has_form_fields();
     let mut html = if has_form {
         view.into_html_with_form_fields(&form.hidden_fields())
     } else {
         view.into_html()
     };
+    // A layout without `<Head />` still gets its islands hydrated.
+    if let Some(src) = script_without_head {
+        html.push_str(&format!(
+            r#"<script type="module" src="{}"></script>"#,
+            coldforge_view::escape(src)
+        ));
+    }
     if cfg!(debug_assertions) && !form.is_production() {
         dev::inject(&mut html, form.nonce());
     }

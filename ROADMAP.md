@@ -2,14 +2,14 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 04/12/2026
+Last updated: 05/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
-| M3 | Islands | Planned |
+| M3 | Islands | In progress: step 1 done |
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
 | M5 | Streaming and errors | In progress: step 1 done |
 | M6 | npm bridge | Planned |
@@ -24,7 +24,7 @@ Last updated: 04/12/2026
 - CI on Linux, Windows and macOS: format, Clippy with warnings as errors, tests, docs, MSRV.
 - Project rules: CONTRIBUTING, GOVERNANCE, SECURITY, Code of Conduct, issue and pull request templates, CODEOWNERS, Dependabot.
 - License: MIT OR Apache-2.0.
-- MSRV: Rust 1.85, the first with edition 2024.
+- MSRV: Rust 1.85, the first with edition 2024. Raised to 1.86 in M3: wasm-bindgen's post-processor needs it.
 - `view!` syntax: JSX-like, parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust.
 
 ### M1: Routing and SSR
@@ -153,12 +153,31 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
 
 ### M3: Islands
 
-- [ ] Decide the reactive core: reuse Leptos's `reactive_graph`, or write a small one.
-- [ ] `signal`, `memo`, `effect`.
-- [ ] `#[island]`: props become `Serialize + Deserialize`, and the server output is wrapped in a `<cf-island>` marker.
-- [ ] Hydration: attach to the server's DOM without re-rendering.
-- [ ] Load on visible, on idle or on interaction.
-- [ ] Budget: a hello-world island under 60 KB gzipped.
+Step 1 is the milestone's "done when": a counter island hydrates on a server page, under budget. `examples/hello` shows it at `/counter`; usage is in README's "Islands".
+
+- [x] Reactive core: our own, in `coldforge-island` (step 1). `reactive_graph` is built for multi-threaded SSR (`Arc`, `RwLock`, an async spawner), which costs wasm size and ties the API to Leptos releases. Islands need neither: the browser runs them on one thread, and the server renders each once.
+  - `signal`, `memo` (wakes dependents only when its value changes) and `effect`, as `Copy` handles into a thread-local arena. Changes run dependents from a queue in creation order, and a memo read while out of date recomputes first, so effects never see a stale memo and a diamond runs its effect once.
+  - A rerun drops what the last run created; on the server each island renders inside a scope freed afterwards. Effects do not run on the server.
+- [x] `#[island]` (step 1): a component whose props derive `Serialize + Deserialize`. On the server it renders inside `<cf-island data-cf="Name" data-props="{json}" style="display:contents">`; compiled to wasm it hydrates that element, and exports `__cf_island_Name` for the islands script.
+  - No children (they cannot travel as JSON), no generics, no `async`.
+- [x] Hydration without rendering again (step 1). `view!` compiles to both: HTML on the server, and in wasm code that steps over static nodes and binds the dynamic ones.
+  - Inside islands every dynamic part (and each list item) is wrapped in `<!--[-->` / `<!--]-->`, so it can be found even where its text merged with its neighbours. Pages outside islands get no markers.
+  - `{signal}`, `{memo}` and `{move || ...}` are reactive text; attribute values written the same way are reactive attributes (`value`, `checked`, `selected` set as properties). `on:event={handler}` attaches a listener, type-checked on the server too. Everything else renders once.
+  - Values are evaluated where they are written, as on the server, and static ones are dropped at once, so an island can render `{name.as_str()}`.
+  - A mismatch (invalid nesting the browser rewrote) logs to the console and leaves the island static.
+- [x] Build (step 1): the app's `islands/` crate is a crate of its own, so server code cannot reach the browser. `coldforge::build()` (feature `build-islands`) compiles it with a nested `cargo rustc --crate-type cdylib --target wasm32-unknown-unknown` in its own target directory, runs wasm-bindgen as a library, and embeds the wasm and the script under content hashes. No CLI to install, no Node.
+  - Profile `cfislands`, set through the environment: `opt-level = "z"`, `panic = "abort"`, fat LTO in release builds only.
+  - Every source the wasm was built from (per its dep-info file) is reported to cargo, so editing an island or the runtime rebuilds it, and nothing else does.
+  - Only pages that render an island load the script, in `<Head />`, or at the end of the page without one. `COLDFORGE_SKIP_ISLANDS=1` skips the wasm build.
+- [x] Budget: the hello counter is 37.5 KB gzipped in a release build (33.7 KB wasm, 3.8 KB script), without `wasm-opt`. A release-only test fails over 60 KB.
+- [x] Tests: the runtime's reactivity and server rendering; markers only inside islands; the hello page's HTML, script and wasm; and a Playwright check in CI that the counter hydrates in Chromium, keeps the server's nodes, and reacts.
+- [ ] Load on visible, on idle or on interaction (`#[island(load = "visible")]`). Today every island hydrates when the script loads.
+- [ ] Reactive structure: a `{move || ...}` that returns a view (show and hide), and keyed lists. Today closures in text position must return text.
+- [ ] Actions from islands: a typed client stub for `#[action]`, and `<ActionForm>` upgraded to `fetch` when the island loads (PLAN 5.5).
+- [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
+- [ ] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
+- [ ] Smaller wasm: run `wasm-opt` when installed, and look at what `serde_json` and the panic machinery cost.
+- [ ] Left over: `#[wasm_bindgen(module = ...)]` and inline JavaScript in islands are refused (the script is one file).
 
 ### M4: Dev loop
 
@@ -207,6 +226,9 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 - [ ] Final name check: GitHub org, domains, trademark.
 
 ## Decided against
+
+- **Leptos's `reactive_graph` for signals.** Built for multi-threaded server rendering, which islands do not need, at a cost in wasm size, and its API follows Leptos's releases. Our own core is a few hundred lines (M3).
+- **A separate CLI build step for islands (as cargo-leptos and Trunk do).** The app's build script builds them, so `cargo build` and `cargo test` alone produce a working binary.
 
 - **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/*", "tests/*"]
+members = ["crates/*", "examples/*", "examples/*/islands", "tests/*"]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.86"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/konstantinos193/coldforge"
 authors = ["Coldforge contributors"]
@@ -17,6 +17,7 @@ coldforge-router = { path = "crates/coldforge-router", version = "0.0.1" }
 coldforge-macros = { path = "crates/coldforge-macros", version = "0.0.1" }
 coldforge-view = { path = "crates/coldforge-view", version = "0.0.1" }
 coldforge-server = { path = "crates/coldforge-server", version = "0.0.1" }
+coldforge-island = { path = "crates/coldforge-island", version = "0.0.1" }
 
 # Runtime
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "tokio", "query", "matched-path"] }
@@ -39,6 +40,13 @@ subtle = "2"
 base64 = "0.22"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 serde_json = "1"
+
+# Islands: the wasm-bindgen crates and the CLI support that post-processes the wasm must be the
+# same version, so all are pinned exactly and move together.
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+wasm-bindgen-cli-support = "=0.2.130"
+js-sys = "=0.3.107"
+web-sys = { version = "=0.3.107", features = ["Comment", "Document", "Element", "Event", "EventTarget", "Node", "Text", "Window", "console"] }
 
 # Build time and macros
 proc-macro2 = "1"

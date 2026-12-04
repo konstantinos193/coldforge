@@ -420,6 +420,8 @@ fn watch(
         ("src", RecursiveMode::Recursive),
         ("public", RecursiveMode::Recursive),
         ("styles", RecursiveMode::Recursive),
+        // The app's islands crate: the build script compiles it to wasm.
+        ("islands", RecursiveMode::Recursive),
         ("Cargo.toml", RecursiveMode::NonRecursive),
         ("build.rs", RecursiveMode::NonRecursive),
     ];

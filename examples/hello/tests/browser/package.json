@@ -1,0 +1,9 @@
+{
+  "name": "hello-browser-tests",
+  "private": true,
+  "description": "Browser checks for the hello example's islands. Node is used for testing only; Coldforge apps never need it.",
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.65.2"
+  }
+}

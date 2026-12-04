@@ -37,9 +37,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features tls -- -D warnings
+      - run: cargo clippy --locked -p coldforge-router --all-targets --features islands -- -D warnings
+      # The browser side of islands: what `view!` and `#[island]` generate for wasm.
+      - run: cargo clippy --locked -p coldforge-island -p hello-islands --target wasm32-unknown-unknown -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -51,9 +55,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace --all-targets
       - run: cargo test --locked --workspace --doc
+      - run: cargo test --locked -p coldforge-router --lib --features islands
       # HTTPS with post-quantum key exchange; builds aws-lc, so it runs on every OS.
       - run: cargo test --locked -p coldforge-server --lib --features tls
 
@@ -63,6 +70,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --locked --workspace --no-deps
 
@@ -71,7 +80,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85
+      - uses: dtolnay/rust-toolchain@1.86
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --workspace --all-targets
       - run: cargo check --locked -p coldforge --features tls
@@ -111,11 +122,36 @@ jobs:
           docker stop --time 5 coldforge-running
           test "$(docker inspect --format '{{.State.ExitCode}}' coldforge-running)" = 0
 
+  # M3's acceptance: the counter island hydrates in a real browser, and a release build's
+  # islands download stays under the 60 KB (gzip) budget.
+  islands:
+    name: Islands (browser and budget)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo test --locked -p hello --release --test islands -- --nocapture
+      - run: cargo build -p hello --release
+      - name: Browser check
+        working-directory: examples/hello/tests/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          (cd ../.. && PORT=3000 ../../target/release/hello &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/counter > /dev/null && break; sleep 1; done
+          node counter.mjs http://127.0.0.1:3000
+
   # Single required check for the branch ruleset. Add new jobs to `needs`.
   ci-result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, container]
+    needs: [fmt, clippy, test, docs, msrv, container, islands]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed

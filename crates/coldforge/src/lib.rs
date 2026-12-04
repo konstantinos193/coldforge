@@ -15,6 +15,8 @@
 //!
 //! Features: `runtime` (default) is everything an app uses at run time. `build` adds
 //! `coldforge::build()` for `build.rs`; depend on it there with `default-features = false`.
+//! `island` is for the app's `islands/` crate, which also compiles to WebAssembly, and
+//! `build-islands` makes `coldforge::build()` compile that crate and embed it.
 
 #[cfg(feature = "build")]
 pub use coldforge_router::{RouterError, build, generate};
@@ -22,28 +24,54 @@ pub use coldforge_router::{RouterError, build, generate};
 #[cfg(feature = "runtime")]
 pub use {
     axum,
-    coldforge_macros::{action, component, layout, page, view},
+    coldforge_macros::{action, layout, page},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
         FormState, IntoSegment, Invalid, Multipart, PageError, Redirect, Result, ServerConfig,
         Session, multipart, serve,
     },
-    coldforge_view::{
-        AttributeValue, Attributes, Head, HeadProps, Html, HtmlWriter, Metadata, Render,
-        SpreadAttributes, View,
-    },
+    coldforge_view::{Head, HeadProps, Metadata},
 };
 
-/// Everything a page, layout, action or component usually needs.
-#[cfg(feature = "runtime")]
+#[cfg(any(feature = "runtime", feature = "island"))]
+pub use {
+    coldforge_macros::{component, view},
+    coldforge_view::{AttributeValue, Attributes, Html, HtmlWriter, Render, SpreadAttributes},
+};
+
+/// What `view!` returns: rendered HTML on the server.
+#[cfg(all(
+    any(feature = "runtime", feature = "island"),
+    not(target_arch = "wasm32")
+))]
+pub use coldforge_view::View;
+
+/// What `view!` returns: in WebAssembly, the code that hydrates the HTML the server rendered.
+#[cfg(all(feature = "island", target_arch = "wasm32"))]
+pub use coldforge_island::View;
+
+#[cfg(feature = "island")]
+pub use {
+    coldforge_island::{Event, Memo, Signal, effect, memo, signal, untrack},
+    coldforge_macros::island,
+};
+
+/// Everything a page, layout, action, component or island usually needs.
+#[cfg(any(feature = "runtime", feature = "island"))]
 pub mod prelude {
-    pub use crate::{
-        Action, ActionForm, ActionFormProps, AttributeValue, Attributes, Children, ClientIp,
-        CspNonce, Error, Form, FormState, Head, HeadProps, Html, Invalid, Metadata, Multipart,
-        PageError, Redirect, Render, Result, Session, View, action, component, layout, page, view,
+    pub use crate::{AttributeValue, Attributes, Html, Render, View, component, view};
+    #[cfg(feature = "island")]
+    pub use crate::{Event, Memo, Signal, effect, island, memo, signal, untrack};
+    #[cfg(feature = "runtime")]
+    pub use {
+        crate::{
+            Action, ActionForm, ActionFormProps, Children, ClientIp, CspNonce, Error, Form,
+            FormState, Head, HeadProps, Invalid, Metadata, Multipart, PageError, Redirect, Result,
+            Session, action, layout, page,
+        },
+        axum::extract::{Path, Query, State},
+        axum::http::StatusCode,
     };
-    pub use axum::extract::{Path, Query, State};
-    pub use axum::http::StatusCode;
 }
 
 /// Pull the routes generated from `app/` into this module: a `Route` enum, `router()`, and an
@@ -74,16 +102,40 @@ macro_rules! app {
 pub use coldforge_server::tls;
 
 #[doc(hidden)]
-#[cfg(feature = "runtime")]
+#[cfg(any(feature = "runtime", feature = "island"))]
 pub mod __private {
-    pub use axum;
-    pub use coldforge_server::path;
-    pub use coldforge_server::{
-        Action, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment, PageError,
-        StaticAsset, Stylesheets, UrlPattern, extract_metadata, fallback_response, finish_page,
-        http_layers, respond, respond_with_metadata, run_action, static_response, tower,
-        trace_routes,
+    #[cfg(feature = "runtime")]
+    pub use {
+        axum,
+        coldforge_server::path,
+        coldforge_server::{
+            Action, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment, IslandsScript,
+            PageError, StaticAsset, Stylesheets, UrlPattern, extract_metadata, fallback_response,
+            finish_page, http_layers, respond, respond_with_metadata, run_action, static_response,
+            tower, trace_routes,
+        },
+        tokio,
     };
+
     pub use coldforge_view as view;
-    pub use tokio;
+
+    #[cfg(feature = "island")]
+    pub use coldforge_island as island;
+
+    /// Without the `island` feature `on:` handlers have nothing to attach to: say so.
+    #[cfg(not(feature = "island"))]
+    pub mod island {
+        /// Implemented by nothing.
+        #[diagnostic::on_unimplemented(
+            message = "`on:` event handlers only work inside an `#[island]`",
+            label = "this handler would never run",
+            note = "pages render on the server only; put interactive parts in the app's                     `islands/` crate and mark them `#[island]`"
+        )]
+        pub trait OnlyInIslands {}
+
+        /// Rejects every handler.
+        pub fn event<F: OnlyInIslands>(handler: F) -> F {
+            handler
+        }
+    }
 }

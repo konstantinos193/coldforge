@@ -7,7 +7,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. The `coldforge` command creates projects and runs them with rebuild on save and live reload. Markup hot reload and islands are next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
+> **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. The `coldforge` command creates projects and runs them with rebuild on save and live reload. Islands (M3) have started: a Rust `#[island]` renders on the server and hydrates in the browser from a small WebAssembly bundle. Markup hot reload is next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
 >
 > Try it:
 >
@@ -241,6 +241,46 @@ HTML elements accept attribute collections: `<button {..attributes}>"Book"</butt
 
 Files inside `_components/` are declared automatically under `crate::_components`. For example, `app/_components/badge.rs` is imported with `use crate::_components::badge::*;`, and `app/rooms/_components/card.rs` with `use crate::_components::rooms::card::*;`. No manual `mod` declarations are needed. The glob import brings both the component and its generated props type into scope. Route folder names form the namespace, with brackets/parentheses removed and hyphens replaced by underscores; names must remain valid Rust identifiers, and collisions are build errors.
 
+### Islands
+
+A page ships no JavaScript. The interactive parts are islands: components in the app's `islands/` crate, marked `#[island]`. The server renders them into the page like any component, and the browser hydrates that HTML. It binds the buttons and the changing parts without rendering anything again.
+
+```rust
+// islands/src/lib.rs
+use coldforge::prelude::*;
+
+#[island]
+pub fn Counter(start: i32) -> View {
+    let count = signal(start);
+    let doubled = memo(move || count.get() * 2);
+    view! {
+        <button on:click={move |_| count.update(|n| *n -= 1)}>"−"</button>
+        <output>{count}</output>
+        <button on:click={move |_| count.update(|n| *n += 1)}>"+"</button>
+        <p>"Doubled: " {doubled}</p>
+        <button disabled={move || count.get() == start} on:click={move |_| count.set(start)}>"Reset"</button>
+    }
+}
+```
+
+A page uses it as a tag: `<Counter start={3} />`. The setup:
+
+- `islands/` is a crate of its own (`coldforge = { ..., default-features = false, features = ["island"] }`), and the app depends on it. Server code cannot leak into the browser, because the islands crate cannot reach the app.
+- The app's build script, `coldforge::build()` with the `build-islands` feature, compiles that crate to WebAssembly (`rustup target add wasm32-unknown-unknown`) and runs wasm-bindgen on it. The wasm and a small script are embedded in the binary under content hashes. No other tool is needed, and Node never is.
+- Only pages that render an island load the script, through `<Head />` (or at the end of the page without it). The counter in `examples/hello` (`/counter`) is 38 KB gzipped, script included, in a release build.
+
+In an island's `view!`:
+
+- `signal(value)` holds state; `memo(f)` derives from it; `effect(f)` runs code when they change, in the browser only.
+- `{count}`, `{doubled}` and `{move || ...}` are text that follows the signals they read. Attribute values written the same way follow them too: `disabled={move || busy.get()}`.
+- `on:click={move |event| ...}` attaches a listener. The handler gets a `web_sys::Event`, and it is type-checked in the server build too.
+- Anything else, like `{name}` or `{items.len()}`, renders once on the server and stays as it is.
+- Props travel to the browser as JSON, so they must be `Serialize + Deserialize`. Islands take no children and no generics, and their names must be unique in the crate.
+
+Hydration finds the dynamic parts by the `<!--[-->` and `<!--]-->` comments the server writes around them inside islands (pages outside islands get none). If the HTML no longer matches, for example because the browser rewrote invalid nesting like a `<div>` in a `<p>`, the island logs an error to the console and stays static.
+
+Set `COLDFORGE_SKIP_ISLANDS=1` to build without compiling the islands: pages still render them, they just do not hydrate.
+
 ### Inspecting routes and catch-all links
 
 Run `cargo run -p coldforge-cli -- routes examples/hello` to print the route table, including HTTP handlers and stable action URLs. From an installed CLI inside a project, use `coldforge routes`; an optional directory argument selects another project.
@@ -256,7 +296,7 @@ A required `[...slug]` field remains `Vec<String>` for compatibility. Supply at 
 | `coldforge-macros` | `view!`, `#[page]`, `#[layout]`, `#[action]`, `#[island]` |
 | `coldforge-view` | `View` type, HTML rendering, escaping, streaming |
 | `coldforge-server` | Axum integration and request pipeline |
-| `coldforge-island` | WASM runtime: signals, hydration, DOM patching |
+| `coldforge-island` | Islands runtime: signals, server rendering of islands, hydration |
 | `coldforge-bridge` | npm islands: bundling and mounting React components |
 | `coldforge-cache` | Route and data cache, tags, revalidation |
 | `coldforge-cli` | `coldforge new / dev / build / start / routes` |

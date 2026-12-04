@@ -25,7 +25,7 @@ use tower::ServiceExt;
 
 use crate::config::Mode;
 use crate::invalid::{Invalid, Submission};
-use crate::{Action, Error, Session, Stylesheets, csrf};
+use crate::{Action, Error, IslandsScript, Session, Stylesheets, csrf};
 
 /// The form field that says which page a form was on.
 const PAGE_FIELD: &str = "_cf_page";
@@ -72,6 +72,7 @@ pub struct FormContext {
     production: bool,
     stylesheets: &'static [&'static str],
     nonce: Option<crate::CspNonce>,
+    islands: Option<&'static str>,
 }
 
 impl FormContext {
@@ -95,12 +96,21 @@ impl FormContext {
                 .get::<Stylesheets>()
                 .map_or(&[], |stylesheets| stylesheets.0),
             nonce: parts.extensions.get::<crate::CspNonce>().cloned(),
+            islands: parts
+                .extensions
+                .get::<IslandsScript>()
+                .map(|script| script.0),
         }
     }
 
     /// This response's `Content-Security-Policy` nonce, for scripts Coldforge adds to the page.
     pub(crate) fn nonce(&self) -> Option<&str> {
         self.nonce.as_ref().map(crate::CspNonce::as_str)
+    }
+
+    /// The URL of the islands script, when the app has islands.
+    pub(crate) fn islands_script(&self) -> Option<&'static str> {
+        self.islands
     }
 
     /// The app's stylesheets, which every page links.
@@ -327,6 +337,7 @@ where
         session: parts.extensions.get::<Session>().cloned(),
         stylesheets: parts.extensions.get::<Stylesheets>().copied(),
         mode: parts.extensions.get::<Mode>().copied(),
+        islands: parts.extensions.get::<IslandsScript>().copied(),
     };
     let mut response = handle(Request::from_parts(parts, body)).await;
 
@@ -358,11 +369,13 @@ struct Carried {
     session: Option<Session>,
     stylesheets: Option<Stylesheets>,
     mode: Option<Mode>,
+    islands: Option<IslandsScript>,
 }
 
 /// Render `page` again for a failed post, as the browser would get it, with `422` instead of
 /// `200`. `None` if `page` is not a page that renders (a `route.rs` handler, or gone). The page
-/// sees the action's session, with anything the action wrote to it, and the app's stylesheets.
+/// sees the action's session, with anything the action wrote to it, and the app's stylesheets and
+/// islands script.
 async fn render_again<S>(
     page: &str,
     headers: HeaderMap,
@@ -394,6 +407,9 @@ where
     }
     if let Some(mode) = carried.mode {
         request.extensions_mut().insert(mode);
+    }
+    if let Some(islands) = carried.islands {
+        request.extensions_mut().insert(islands);
     }
 
     let Ok(mut response) = pages().with_state(state.clone()).oneshot(request).await;

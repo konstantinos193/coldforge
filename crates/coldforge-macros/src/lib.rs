@@ -1,5 +1,5 @@
-//! Procedural macros for Coldforge: `view!`, `#[page]`, `#[layout]`, `#[action]` and
-//! `#[component]`.
+//! Procedural macros for Coldforge: `view!`, `#[page]`, `#[layout]`, `#[action]`,
+//! `#[component]` and `#[island]`.
 //!
 //! Use them through the `coldforge` crate (`use coldforge::prelude::*`), not directly: the
 //! generated code refers to `::coldforge`.
@@ -8,6 +8,7 @@ use proc_macro::TokenStream;
 
 mod action;
 mod component;
+mod island;
 mod props;
 mod segment;
 mod view;
@@ -27,6 +28,9 @@ mod view;
 /// - `attr={expr}` takes any `AttributeValue`: `true` and `false` add or drop the attribute.
 /// - A capitalised tag is a `#[component]` call.
 /// - Conditionals and loops are plain Rust inside `{}`, returning views, `Option`s or `Vec`s.
+/// - In an `#[island]`, `{signal}`, `{memo}` and `{move || ...}` update in the browser, as do
+///   attribute values written the same way, and `on:click={handler}` attaches a listener.
+///   Elsewhere a closure renders once and `on:` does not compile.
 #[proc_macro]
 pub fn view(input: TokenStream) -> TokenStream {
     view::expand(input.into()).into()
@@ -85,4 +89,27 @@ pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn component(args: TokenStream, item: TokenStream) -> TokenStream {
     component::expand(args.into(), item.into()).into()
+}
+
+/// Turn a function into an island: a component the server renders and the browser hydrates.
+///
+/// ```ignore
+/// #[island]
+/// pub fn Counter(start: i32) -> View {
+///     let count = signal(start);
+///     view! {
+///         <button on:click={move |_| count.update(|n| *n += 1)}>{count}</button>
+///     }
+/// }
+/// ```
+///
+/// - Islands live in the app's `islands/` crate, which `coldforge::build()` also compiles to
+///   WebAssembly. Pages use them as tags, like components: `<Counter start={3} />`.
+/// - Props travel to the browser as JSON, so they must be `Serialize + Deserialize`. Islands
+///   take no children and no generics, and their names must be unique in the crate.
+/// - On the server the body renders once, and effects do not run. In the browser it runs again
+///   to set up signals, then binds to the HTML the server sent without rendering it again.
+#[proc_macro_attribute]
+pub fn island(args: TokenStream, item: TokenStream) -> TokenStream {
+    island::expand(args.into(), item.into()).into()
 }
