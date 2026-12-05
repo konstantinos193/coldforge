@@ -46,7 +46,7 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Current state
 
-- Version 0.0.1 on crates.io. M0 to M2 done; M3, M4 and M5 in progress; "Ready for a first app" items being worked through.
+- Version 0.0.2 on crates.io. M0 to M2 done; M3, M4 and M5 in progress; "Ready for a first app" items being worked through.
 - Latest: islands, step 1 (M3). `examples/hello/islands` is a crate of its own; hello's build script compiles it to wasm (needs `rustup target add wasm32-unknown-unknown`; `COLDFORGE_SKIP_ISLANDS=1` skips it). The counter is at `/counter`. The browser check: run hello, then `node examples/hello/tests/browser/counter.mjs http://127.0.0.1:3000` after `npm ci` there.
 
 ## Next
