@@ -277,6 +277,14 @@ In an island's `view!`:
 - Anything else, like `{name}` or `{items.len()}`, renders once on the server and stays as it is.
 - Props travel to the browser as JSON, so they must be `Serialize + Deserialize`. Islands take no children and no generics, and their names must be unique in the crate.
 
+By default an island starts as soon as the page loads. `#[island(load = "...")]` makes it wait:
+
+- `"visible"`: when it comes within 200 pixels of the viewport, for anything below the fold.
+- `"idle"`: once the page has loaded and the browser has nothing else to do.
+- `"interaction"`: on the first hover, focus or touch. A click that arrives before the island is ready is held and replayed once it is, so it is never lost.
+
+The wasm is fetched only when the first island on the page is due, so a page whose islands all wait downloads none of it until then. `examples/hello` shows both at `/counter/lazy`.
+
 Hydration finds the dynamic parts by the `<!--[-->` and `<!--]-->` comments the server writes around them inside islands (pages outside islands get none). If the HTML no longer matches, for example because the browser rewrote invalid nesting like a `<div>` in a `<p>`, the island logs an error to the console and stays static.
 
 Set `COLDFORGE_SKIP_ISLANDS=1` to build without compiling the islands: pages still render them, they just do not hydrate.

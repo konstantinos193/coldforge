@@ -149,6 +149,7 @@ jobs:
           (cd ../.. && PORT=3000 ../../target/release/hello &)
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/counter > /dev/null && break; sleep 1; done
           node counter.mjs http://127.0.0.1:3000
+          node lazy.mjs http://127.0.0.1:3000
 
   # Single required check for the branch ruleset. Add new jobs to `needs`.
   ci-result:

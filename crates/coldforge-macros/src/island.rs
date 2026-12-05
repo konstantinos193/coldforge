@@ -7,6 +7,9 @@
 //! On the server the function renders the body inside a `<cf-island>` element that names the
 //! island and holds its props as JSON. Compiled to wasm it hydrates that element instead, and a
 //! `__cf_island_Counter` export lets the islands script start it from the page.
+//!
+//! `#[island(load = "visible")]` (or `"idle"`, `"interaction"`) adds `data-load` to that
+//! element, and the script waits for it before fetching the wasm and starting the island.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -20,10 +23,38 @@ pub fn expand(args: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
+/// `load = "visible"` and the like, from `#[island(...)]`, as the `Load` variant to name.
+fn load(args: TokenStream) -> syn::Result<proc_macro2::Ident> {
+    let mut load = None;
+    let parser = syn::meta::parser(|meta| {
+        if !meta.path.is_ident("load") {
+            return Err(meta.error("#[island] takes only `load = \"...\"`"));
+        }
+        if load.is_some() {
+            return Err(meta.error("`load` is given twice"));
+        }
+        let value: syn::LitStr = meta.value()?.parse()?;
+        let variant = match value.value().as_str() {
+            "now" => "Now",
+            "idle" => "Idle",
+            "visible" => "Visible",
+            "interaction" => "Interaction",
+            _ => {
+                return Err(syn::Error::new(
+                    value.span(),
+                    "`load` is \"now\" (the default), \"idle\", \"visible\" or \"interaction\"",
+                ));
+            }
+        };
+        load = Some(proc_macro2::Ident::new(variant, value.span()));
+        Ok(())
+    });
+    syn::parse::Parser::parse2(parser, args)?;
+    Ok(load.unwrap_or_else(|| proc_macro2::Ident::new("Now", proc_macro2::Span::call_site())))
+}
+
 fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    if !args.is_empty() {
-        return Err(syn::Error::new(args.span(), "#[island] takes no arguments"));
-    }
+    let load = load(args)?;
     let mut function: ItemFn = syn::parse2(item)?;
     let sig = &function.sig;
     if !sig
@@ -109,7 +140,12 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     };
     *function.block = syn::parse_quote! {{
         #[cfg(not(target_arch = "wasm32"))]
-        let __cf_view = ::coldforge::__private::island::render_island(#name_text, props, #body);
+        let __cf_view = ::coldforge::__private::island::render_island(
+            #name_text,
+            ::coldforge::__private::island::Load::#load,
+            props,
+            #body,
+        );
         #[cfg(target_arch = "wasm32")]
         let __cf_view = ::coldforge::__private::island::dom::island(props, #body);
         __cf_view
@@ -145,4 +181,45 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             ::coldforge::__private::island::dom::mount(element, #name_text, #name);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &str) -> Result<String, String> {
+        let args: TokenStream = args.parse().map_err(|e| format!("{e:?}"))?;
+        load(args)
+            .map(|ident| ident.to_string())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn load_defaults_to_now_and_names_each_variant() {
+        assert_eq!(parsed(""), Ok("Now".into()));
+        assert_eq!(parsed(r#"load = "now""#), Ok("Now".into()));
+        assert_eq!(parsed(r#"load = "idle""#), Ok("Idle".into()));
+        assert_eq!(parsed(r#"load = "visible""#), Ok("Visible".into()));
+        assert_eq!(parsed(r#"load = "interaction""#), Ok("Interaction".into()));
+    }
+
+    #[test]
+    fn load_refuses_what_it_does_not_know() {
+        assert!(
+            parsed(r#"load = "lazy""#)
+                .unwrap_err()
+                .contains("\"visible\"")
+        );
+        assert!(
+            parsed(r#"hydrate = "idle""#)
+                .unwrap_err()
+                .contains("only `load")
+        );
+        assert!(
+            parsed(r#"load = "idle", load = "now""#)
+                .unwrap_err()
+                .contains("twice")
+        );
+        assert!(parsed("load = 3").is_err());
+    }
 }

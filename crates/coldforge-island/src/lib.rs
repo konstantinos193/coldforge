@@ -56,6 +56,36 @@ pub fn event<F: FnMut(Event) + 'static>(handler: F) -> F {
     handler
 }
 
+/// When the browser starts an island, from `#[island(load = "...")]`.
+///
+/// The islands script fetches the wasm only once the first island on the page needs it, so a
+/// page whose islands all wait downloads nothing until one is due.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// As soon as the page loads (the default).
+    Now,
+    /// When the browser is idle after loading the page (`requestIdleCallback`).
+    Idle,
+    /// When the island comes within 200 pixels of the viewport.
+    Visible,
+    /// On the first pointer, focus or touch on the island; a click made before it is ready is
+    /// replayed once it is.
+    Interaction,
+}
+
+impl Load {
+    /// The `data-load` value the islands script reads, `None` for [`Load::Now`].
+    pub fn attribute(self) -> Option<&'static str> {
+        match self {
+            Self::Now => None,
+            Self::Idle => Some("idle"),
+            Self::Visible => Some("visible"),
+            Self::Interaction => Some("interaction"),
+        }
+    }
+}
+
 /// Mark a closure in `view!` as reactive: in the browser it reruns when what it reads changes.
 #[doc(hidden)]
 pub struct Reactive<F>(pub F);

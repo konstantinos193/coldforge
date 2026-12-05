@@ -94,27 +94,18 @@ fn island_names(glue: &str) -> Vec<&str> {
     names
 }
 
-/// Load the wasm, then start every island on the page that is not inside another one (an
-/// island inside an island is hydrated by its parent).
+/// Start every island on the page that is not inside another one (an island inside an island is
+/// hydrated by its parent), each when its `data-load` says, fetching the wasm when the first
+/// one is due. The script is `boot.js`, with the island table and the wasm URL filled in.
 #[cfg(any(feature = "islands", test))]
 fn boot(wasm_url: &str, names: &[&str]) -> String {
     let table: Vec<String> = names
         .iter()
         .map(|name| format!("{name}: __cf_island_{name}"))
         .collect();
-    format!(
-        "// Coldforge: start the islands on this page.\n\
-         const __cf_islands = {{ {table} }};\n\
-         __wbg_init({{ module_or_path: \"{wasm_url}\" }}).then(() => {{\n\
-         \x20 for (const element of document.querySelectorAll(\"cf-island\")) {{\n\
-         \x20   if (element.parentElement && element.parentElement.closest(\"cf-island\")) continue;\n\
-         \x20   const start = __cf_islands[element.dataset.cf];\n\
-         \x20   if (start) start(element);\n\
-         \x20   else console.error(`coldforge: no island named ${{element.dataset.cf}} in ${{import.meta.url}}`);\n\
-         \x20 }}\n\
-         }});\n",
-        table = table.join(", "),
-    )
+    include_str!("boot.js")
+        .replace("__CF_ISLANDS__", &table.join(", "))
+        .replace("__CF_WASM_URL__", wasm_url)
 }
 
 /// Whether the app has an `islands/` crate next to `app/`.
@@ -414,6 +405,13 @@ mod tests {
             .split('"')
             .find(|part| part.starts_with("/_cf/islands.") && part.ends_with(".wasm"))
             .unwrap();
+        assert!(!js.contains("__CF_"), "a placeholder is left in the script");
+        // The wasm is fetched on demand, once, not as soon as the script runs.
+        assert_eq!(js.matches("__wbg_init({").count(), 1);
+        assert!(js.contains("let __cf_wasm;"));
+        for when in ["\"visible\"", "\"idle\"", "\"interaction\""] {
+            assert!(js.contains(&format!("when === {when}")), "{when}");
+        }
         assert_eq!(bundle.assets.len(), 2);
         assert!(bundle.assets[1].to_string().contains(wasm_url));
 
