@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "axum",
  "coldforge-island",
@@ -225,15 +225,15 @@ dependencies = [
 
 [[package]]
 name = "coldforge-bridge"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "coldforge-cache"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "coldforge-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "coldforge-router",
  "coldforge-server",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-island"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "coldforge-view",
  "js-sys",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-macros"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-pipeline-tests"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "coldforge",
  "serde",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-router"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-server"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "axum",
  "base64",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-view"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "compression-codecs"
@@ -651,7 +651,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "coldforge",
  "hello-islands",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "hello-islands"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "coldforge",
 ]
@@ -1296,7 +1296,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "site"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "coldforge",
  "tokio",
