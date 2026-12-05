@@ -97,6 +97,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the generated Dockerfile against this checkout
         run: |
+          # rust-cache restores target/, which can hold the smoke app from an earlier run, and
+          # `coldforge new` refuses a folder that is not empty.
+          rm -rf target/smoke-app
           cargo run --locked -p coldforge-cli -- new target/smoke-app --coldforge-path crates/coldforge
           cd target/smoke-app
           cargo generate-lockfile
