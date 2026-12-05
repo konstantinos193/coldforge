@@ -109,6 +109,10 @@ pub fn component(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   take no children and no generics, and their names must be unique in the crate.
 /// - On the server the body renders once, and effects do not run. In the browser it runs again
 ///   to set up signals, then binds to the HTML the server sent without rendering it again.
+/// - `#[island(load = "...")]` says when the browser starts it: `"now"` (the default), `"idle"`
+///   once the page has loaded and the browser is idle, `"visible"` when it nears the viewport,
+///   or `"interaction"` on the first pointer, focus or touch (a click made before it is ready
+///   is replayed). The wasm is fetched only when the first island on the page needs it.
 #[proc_macro_attribute]
 pub fn island(args: TokenStream, item: TokenStream) -> TokenStream {
     island::expand(args.into(), item.into()).into()

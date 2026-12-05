@@ -3,12 +3,20 @@
 use coldforge_view::{HtmlWriter, View};
 use serde::Serialize;
 
+use crate::Load;
+
 /// Render an island: its HTML, with hydration markers around every dynamic part, inside a
-/// `<cf-island>` element naming it and carrying its props as JSON.
+/// `<cf-island>` element naming it and carrying its props as JSON, and when it loads lazily,
+/// `data-load` saying when.
 ///
 /// The signals the island creates are freed once it has rendered. `#[island]` calls this.
 #[doc(hidden)]
-pub fn render_island<P: Serialize>(name: &str, props: P, body: impl FnOnce(P) -> View) -> View {
+pub fn render_island<P: Serialize>(
+    name: &str,
+    load: Load,
+    props: P,
+    body: impl FnOnce(P) -> View,
+) -> View {
     let json = serde_json::to_string(&props);
     let inner = {
         let _island = coldforge_view::enter_island();
@@ -29,6 +37,9 @@ pub fn render_island<P: Serialize>(name: &str, props: P, body: impl FnOnce(P) ->
     out.raw("<cf-island style=\"display:contents\"");
     out.attribute("data-cf", name);
     out.attribute("data-props", &json);
+    if let Some(when) = load.attribute() {
+        out.attribute("data-load", when);
+    }
     out.raw(">");
     out.view(inner);
     out.raw("</cf-island>");
@@ -52,6 +63,7 @@ mod tests {
         let before = crate::live_nodes();
         let view = render_island(
             "Counter",
+            Load::Now,
             Props {
                 start: 3,
                 label: "a\"b".into(),
@@ -80,5 +92,23 @@ mod tests {
             "the island's signals are freed"
         );
         assert!(!coldforge_view::rendering_island());
+    }
+
+    #[test]
+    fn a_lazy_island_says_when_to_load() {
+        for (load, attribute) in [
+            (Load::Idle, " data-load=\"idle\""),
+            (Load::Visible, " data-load=\"visible\""),
+            (Load::Interaction, " data-load=\"interaction\""),
+        ] {
+            let html = render_island("Lazy", load, (), |()| View::empty()).into_html();
+            assert_eq!(
+                html,
+                format!(
+                    "<cf-island style=\"display:contents\" data-cf=\"Lazy\" \
+                     data-props=\"null\"{attribute}></cf-island>"
+                )
+            );
+        }
     }
 }

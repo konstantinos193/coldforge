@@ -9,6 +9,22 @@ use coldforge::prelude::*;
 /// A counter: the server renders the starting value, the browser makes the buttons work.
 #[island]
 pub fn Counter(start: i32, #[prop(default = 1)] step: i32) -> View {
+    counter(start, step)
+}
+
+/// The same counter, started only when it scrolls near the viewport (`/counter/lazy`).
+#[island(load = "visible")]
+pub fn VisibleCounter(start: i32) -> View {
+    counter(start, 1)
+}
+
+/// The same counter, started on the first hover, focus or touch (`/counter/lazy`).
+#[island(load = "interaction")]
+pub fn ClickCounter(start: i32) -> View {
+    counter(start, 1)
+}
+
+fn counter(start: i32, step: i32) -> View {
     let count = signal(start);
     let doubled = memo(move || count.get() * 2);
     view! {

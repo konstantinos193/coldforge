@@ -113,7 +113,10 @@ async fn the_script_and_wasm_are_served_under_content_hashes() {
     assert_eq!(script.content_type, "text/javascript");
     assert_eq!(script.cache_control, "public, max-age=31536000, immutable");
     let js = text(&script);
-    assert!(js.contains("const __cf_islands = { Counter: __cf_island_Counter };"));
+    assert!(js.contains(
+        "const __cf_islands = { ClickCounter: __cf_island_ClickCounter, \
+         Counter: __cf_island_Counter, VisibleCounter: __cf_island_VisibleCounter };"
+    ));
 
     let wasm_url = url(js, "/_cf/islands.").to_owned();
     assert!(wasm_url.ends_with(".wasm"), "{wasm_url}");
@@ -144,4 +147,27 @@ async fn the_download_stays_under_budget() {
         wasm.body.len()
     );
     assert!(total < BUDGET, "{total} B is over the {BUDGET} B budget");
+}
+
+#[tokio::test]
+async fn lazy_islands_say_when_to_load() {
+    let page = get("/counter/lazy", false).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let html = text(&page);
+    assert!(
+        html.contains(
+            r#"<cf-island style="display:contents" data-cf="ClickCounter" data-props="{&quot;start&quot;:0}" data-load="interaction">"#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<cf-island style="display:contents" data-cf="VisibleCounter" data-props="{&quot;start&quot;:10}" data-load="visible">"#
+        ),
+        "{html}"
+    );
+    // The page still loads the script; the script decides when to fetch the wasm.
+    assert!(html.contains(r#"<script type="module" src="/_cf/islands."#));
+    // An island that loads now carries no data-load.
+    assert!(!text(&get("/counter", false).await).contains("data-load"));
 }

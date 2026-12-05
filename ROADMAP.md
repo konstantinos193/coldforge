@@ -171,7 +171,11 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Only pages that render an island load the script, in `<Head />`, or at the end of the page without one. `COLDFORGE_SKIP_ISLANDS=1` skips the wasm build.
 - [x] Budget: the hello counter is 37.5 KB gzipped in a release build (33.7 KB wasm, 3.8 KB script), without `wasm-opt`. A release-only test fails over 60 KB.
 - [x] Tests: the runtime's reactivity and server rendering; markers only inside islands; the hello page's HTML, script and wasm; and a Playwright check in CI that the counter hydrates in Chromium, keeps the server's nodes, and reacts.
-- [ ] Load on visible, on idle or on interaction (`#[island(load = "visible")]`). Today every island hydrates when the script loads.
+- [x] Load on visible, on idle or on interaction: `#[island(load = "visible" | "idle" | "interaction")]`, `"now"` by default. Usage is in README's "Islands"; `examples/hello` shows it at `/counter/lazy`.
+  - The server writes `data-load` on the `<cf-island>`. The islands script fetches the wasm once, when the first island is due, so a page whose islands all wait downloads none of it until then.
+  - `"visible"` watches the island's child elements (the wrapper is `display: contents` and has no box), 200 px ahead of the viewport. `"idle"` uses `requestIdleCallback` with a 2 s timeout.
+  - `"interaction"` starts on `pointerover`, `focusin` or `touchstart`. A click before hydration is held and replayed with `element.click()` afterwards, so the first press counts once.
+  - Tested in Chromium (`tests/browser/lazy.mjs`, in CI): no wasm request until an island is due, the replayed click counts once, and an island the user has not reached stays static.
 - [ ] Reactive structure: a `{move || ...}` that returns a view (show and hide), and keyed lists. Today closures in text position must return text.
 - [ ] Actions from islands: a typed client stub for `#[action]`, and `<ActionForm>` upgraded to `fetch` when the island loads (PLAN 5.5).
 - [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
