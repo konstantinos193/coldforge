@@ -4,14 +4,11 @@ error[E0277]: the trait bound `u32: IntoSegment` is not satisfied
 4 | fn index() -> u32 {
   |               ^^^ the trait `IntoSegment` is not implemented for `u32`
   |
-help: the following other types implement trait `IntoSegment`
+help: the trait `IntoSegment` is implemented for `View`
  --> $WORKSPACE/crates/coldforge-server/src/lib.rs
   |
   | impl IntoSegment for View {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `View`
-...
-  | impl<E: IntoResponse> IntoSegment for std::result::Result<View, E> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Result<View, E>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0277]: the trait bound `u32: IntoSegment` is not satisfied
   --> tests/ui/fail/segment_output.rs:12:44
@@ -19,11 +16,8 @@ error[E0277]: the trait bound `u32: IntoSegment` is not satisfied
 12 |     async fn shell(_children: Children) -> u32 {
    |                                            ^^^ the trait `IntoSegment` is not implemented for `u32`
    |
-help: the following other types implement trait `IntoSegment`
+help: the trait `IntoSegment` is implemented for `View`
   --> $WORKSPACE/crates/coldforge-server/src/lib.rs
    |
    | impl IntoSegment for View {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `View`
-...
-   | impl<E: IntoResponse> IntoSegment for std::result::Result<View, E> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Result<View, E>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^

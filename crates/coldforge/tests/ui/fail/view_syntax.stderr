@@ -22,10 +22,17 @@ error[E0277]: the trait bound `{integer}: SpreadAttributes` is not satisfied
 6 |     let _ = view! { <div {..42} /> };
   |                          ^^^^^^ the trait `SpreadAttributes` is not implemented for `{integer}`
   |
-  = help: the following other types implement trait `SpreadAttributes`:
-            &T
-            Attributes
-            BTreeMap<K, V>
-            Vec<(K, V)>
-            [(K, V); N]
-            [(K, V)]
+help: the following other types implement trait `SpreadAttributes`
+ --> $WORKSPACE/crates/coldforge-view/src/attributes.rs
+  |
+  | impl SpreadAttributes for Attributes {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Attributes`
+...
+  | impl<T: SpreadAttributes + ?Sized> SpreadAttributes for &T {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&T`
+...
+  | impl<K: AsRef<str>, V: AttributeValue> SpreadAttributes for [(K, V)] {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `[(K, V)]`
+...
+  | impl<K: AsRef<str>, V: AttributeValue, const N: usize> SpreadAttributes for [(K, V); N] {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `[(K, V); N]`

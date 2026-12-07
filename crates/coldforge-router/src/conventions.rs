@@ -7,6 +7,19 @@ use sha2::{Digest, Sha256};
 
 use crate::RouterError;
 
+/// The SHA-256 of `bytes` as 64 lowercase hex digits, for content hashes and ETags.
+///
+/// Written out because digest 0.11 dropped the `LowerHex` impl on its output.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0xf)]));
+    }
+    out
+}
+
 #[doc = "An automatically declared component module under crate::_components."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComponentFile {
@@ -178,7 +191,7 @@ pub(crate) fn stylesheet(
             css.push('\n');
         }
     }
-    let digest = format!("{:x}", Sha256::digest(css.as_bytes()));
+    let digest = sha256_hex(css.as_bytes());
     let hash = &digest[..16];
     let target = out_dir.join("coldforge_styles.css");
     if std::fs::read_to_string(&target).ok().as_deref() != Some(css.as_str()) {
@@ -313,7 +326,7 @@ fn collect_assets(
             let url = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
             let bytes = std::fs::read(&path)
                 .map_err(|e| RouterError::new(format!("cannot read {}: {e}", path.display())))?;
-            let etag = format!("W/\"{:x}\"", Sha256::digest(&bytes));
+            let etag = format!("W/\"{}\"", sha256_hex(&bytes));
             let source = path.to_string_lossy();
             found.push(quote! { ::coldforge::__private::StaticAsset { path: #url, bytes: include_bytes!(#source), etag: #etag, immutable: false } });
         }
@@ -324,6 +337,15 @@ fn collect_assets(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests: panics are failures.
+
+    #[test]
+    fn sha256_hex_is_lowercase_hex_of_the_digest() {
+        // FIPS 180-2, appendix B.1.
+        assert_eq!(
+            super::sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     use super::*;
 

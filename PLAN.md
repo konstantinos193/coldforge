@@ -244,7 +244,7 @@ Target: markup edit visible in under 300 ms, logic edit in under 3 s on the `roo
 - [x] `view!` syntax: JSX-like (`<div>`), parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust. Decided 02/12/2026.
 - [ ] Bundler for the npm bridge: esbuild (stable) or Rolldown (Rust, could be linked in later)? Deferred to M6.
 - [ ] React or Preact as the default target for JS islands? Deferred to M6.
-- [x] Minimum supported Rust version: 1.85 (first with edition 2024), raised to 1.86 in M3 for wasm-bindgen's post-processor. No let-chains until it is raised to 1.88.
+- [x] Minimum supported Rust version: 1.85 (first with edition 2024), raised to 1.86 in M3 for wasm-bindgen's post-processor, and to 1.91 on 07/12/2026 to take every dependency at its latest (notify 9 needs it). Let-chains are allowed.
 - [x] License: MIT OR Apache-2.0 dual.
 - [ ] Final name check: GitHub org, coldforge.dev / coldforge.rs domains, trademark search. (crates.io and npm were free on 02/12/2026.)
 

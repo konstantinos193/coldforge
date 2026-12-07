@@ -21,7 +21,7 @@ cargo clippy -p coldforge-server -p coldforge --all-targets --features tls -- -D
 cargo test --workspace --all-targets
 cargo test -p coldforge-server --lib --features tls
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo +1.86 check --workspace --all-targets   # MSRV
+cargo +1.91 check --workspace --all-targets   # MSRV
 cargo clippy -p coldforge-router --all-targets --features islands -- -D warnings
 cargo clippy -p coldforge-island -p hello-islands --target wasm32-unknown-unknown -- -D warnings
 cargo test -p hello --release --test islands  # islands budget (release only)

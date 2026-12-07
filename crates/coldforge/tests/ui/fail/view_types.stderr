@@ -12,12 +12,12 @@ help: the trait `Render` is not implemented for `NotRenderable`
   = help: the following other types implement trait `Render`:
             &T
             ()
-            Arc<T>
-            Box<T>
             Children
-            Cow<'_, str>
-            Option<T>
-            Rc<T>
+            Memo<T>
+            Signal<T>
+            View
+            [T; N]
+            [T]
           and $N others
 
 error[E0277]: the trait bound `NotRenderable: AttributeValue` is not satisfied
@@ -33,11 +33,11 @@ help: the trait `AttributeValue` is not implemented for `NotRenderable`
   | ^^^^^^^^^^^^^^^^^^^^
   = help: the following other types implement trait `AttributeValue`:
             &T
-            Cow<'_, str>
-            Option<T>
-            String
+            Memo<T>
+            Signal<T>
             bool
             char
             f32
             f64
+            i128
           and $N others

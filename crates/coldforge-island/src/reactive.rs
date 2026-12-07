@@ -91,10 +91,10 @@ impl Runtime {
             index,
             generation: node.generation,
         };
-        if let Some(owner) = self.owner.get() {
-            if let Some(owner) = node_mut(&mut nodes, owner) {
-                owner.owned.push(id);
-            }
+        if let Some(owner) = self.owner.get()
+            && let Some(owner) = node_mut(&mut nodes, owner)
+        {
+            owner.owned.push(id);
         }
         id
     }
@@ -118,15 +118,15 @@ impl Runtime {
             return;
         };
         let mut nodes = self.nodes.borrow_mut();
-        if let Some(source) = node_mut(&mut nodes, id) {
-            if !source.subscribers.contains(&observer) {
-                source.subscribers.push(observer);
-            }
+        if let Some(source) = node_mut(&mut nodes, id)
+            && !source.subscribers.contains(&observer)
+        {
+            source.subscribers.push(observer);
         }
-        if let Some(observer) = node_mut(&mut nodes, observer) {
-            if !observer.sources.contains(&id) {
-                observer.sources.push(id);
-            }
+        if let Some(observer) = node_mut(&mut nodes, observer)
+            && !observer.sources.contains(&id)
+        {
+            observer.sources.push(id);
         }
     }
 
@@ -143,15 +143,15 @@ impl Runtime {
             .unwrap_or_default();
         let mut queue = self.queue.borrow_mut();
         for subscriber in subscribers {
-            if let Some(node) = node_mut(&mut nodes, subscriber) {
-                if !node.dirty {
-                    node.dirty = true;
-                    queue.push(Reverse((
-                        node.order,
-                        subscriber.index,
-                        subscriber.generation,
-                    )));
-                }
+            if let Some(node) = node_mut(&mut nodes, subscriber)
+                && !node.dirty
+            {
+                node.dirty = true;
+                queue.push(Reverse((
+                    node.order,
+                    subscriber.index,
+                    subscriber.generation,
+                )));
             }
         }
     }

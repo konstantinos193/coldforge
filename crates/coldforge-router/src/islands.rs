@@ -18,10 +18,7 @@ use std::path::Path;
 
 use proc_macro2::TokenStream;
 #[cfg(any(feature = "islands", test))]
-use {
-    quote::quote,
-    sha2::{Digest, Sha256},
-};
+use {crate::conventions::sha256_hex, quote::quote};
 
 use crate::RouterError;
 
@@ -37,10 +34,10 @@ pub(crate) struct Bundle {
 /// starts the islands to the glue.
 #[cfg(any(feature = "islands", test))]
 pub(crate) fn package(glue: &str, wasm: &[u8], out_dir: &Path) -> Result<Bundle, RouterError> {
-    let wasm_hash = format!("{:x}", Sha256::digest(wasm));
+    let wasm_hash = sha256_hex(wasm);
     let wasm_url = format!("/_cf/islands.{}.wasm", &wasm_hash[..16]);
     let js = format!("{glue}\n{}", boot(&wasm_url, &island_names(glue)));
-    let js_hash = format!("{:x}", Sha256::digest(js.as_bytes()));
+    let js_hash = sha256_hex(js.as_bytes());
     let js_url = format!("/_cf/islands.{}.js", &js_hash[..16]);
 
     let js_file = out_dir.join("coldforge_islands.js");

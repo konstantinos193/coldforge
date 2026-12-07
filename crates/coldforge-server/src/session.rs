@@ -299,12 +299,13 @@ fn now() -> u64 {
 /// The session key: the CSRF key put through HMAC, so the two uses never share a key.
 fn key() -> Option<&'static [u8; 32]> {
     static KEY: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
-    KEY.get_or_init(|| {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(csrf::key()?).ok()?;
-        mac.update(b"coldforge-session-key");
-        Some(mac.finalize().into_bytes().into())
-    })
-    .as_ref()
+    KEY.get_or_init(|| derive_key(csrf::key()?)).as_ref()
+}
+
+fn derive_key(csrf_key: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(csrf_key).ok()?;
+    mac.update(b"coldforge-session-key");
+    Some(mac.finalize().into_bytes().into())
 }
 
 fn cipher() -> Option<XChaCha20Poly1305> {
@@ -320,7 +321,7 @@ fn seal(stored: &Stored) -> Result<String, Error> {
         csrf::random().ok_or_else(|| Error::internal("no randomness for a session nonce"))?;
     let sealed = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: &json,
                 aad: COOKIE.as_bytes(),
@@ -343,9 +344,10 @@ fn open(value: &str, now: u64) -> Option<Stored> {
         return None;
     }
     let (nonce, sealed) = bytes.split_at(NONCE_LEN);
+    let nonce = <&XNonce>::try_from(nonce).ok()?;
     let json = cipher()?
         .decrypt(
-            XNonce::from_slice(nonce),
+            nonce,
             Payload {
                 msg: sealed,
                 aad: COOKIE.as_bytes(),
@@ -366,6 +368,44 @@ mod tests {
     use tower::ServiceExt;
 
     const NOW: u64 = 1_800_000_000;
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// Cookies sealed before an upgrade of the crypto crates must still open, so the session key
+    /// and a sealed body are pinned to what hmac 0.12 and chacha20poly1305 0.10 produced.
+    #[test]
+    fn cookies_sealed_before_the_crypto_upgrade_still_open() {
+        // The CSRF key of the secret "0123456789abcdef0123456789abcdef" (pinned in `csrf`).
+        let csrf_key: [u8; 32] =
+            unhex("3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9")
+                .try_into()
+                .unwrap();
+        let key = derive_key(&csrf_key).unwrap();
+        assert_eq!(
+            key.to_vec(),
+            unhex("d3dfca067d08049da967e34bc25af356a25efdccb9ecd8f34850620d0b2d2078")
+        );
+        // As `open` reads a cookie: nonce first, then the ciphertext.
+        let mut bytes = vec![5; NONCE_LEN];
+        bytes.extend(unhex("168d82f5bbe93fe95ad74121349e44cb4d1f30bec0b1d6508a"));
+        let (nonce, sealed) = bytes.split_at(NONCE_LEN);
+        let json = XChaCha20Poly1305::new_from_slice(&key)
+            .unwrap()
+            .decrypt(
+                <&XNonce>::try_from(nonce).unwrap(),
+                Payload {
+                    msg: sealed,
+                    aad: COOKIE.as_bytes(),
+                },
+            )
+            .unwrap();
+        assert_eq!(json, br#"{"exp":1}"#);
+    }
 
     fn set_cookie(response: &Response) -> Option<String> {
         response
