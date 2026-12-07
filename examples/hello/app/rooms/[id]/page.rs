@@ -32,13 +32,16 @@ async fn page(
 
 /// Keeps a booking request, then shows the room again with a note saying so. On bad input, the
 /// room's page shows the form again with the errors and what was typed.
-#[action]
+///
+/// The booking island on `/rooms/{id}/book` calls it too, through `REQUEST_BOOKING`: the same
+/// checks and the same write, answered with JSON instead of a page.
+#[action(client = hello_islands::REQUEST_BOOKING)]
 async fn request_booking(
     State(state): State<AppState>,
     session: Session,
     Form(form): Form<BookingForm>,
 ) -> Result<Redirect> {
-    let request = form.validate(&state)?;
+    let request = state.check_booking(&form)?;
     session.flash("notice", format!("Thanks {}, we got your request.", request.name));
     state.request_booking(request);
     Ok(Redirect::back())

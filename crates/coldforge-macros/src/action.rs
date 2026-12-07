@@ -11,6 +11,9 @@
 //!
 //! Arguments are extractors, as in an Axum handler: any number that work on request parts
 //! (`State`, `Path`, headers), then optionally one that reads the body (`Form<T>`) last.
+//!
+//! `#[action(client = path::TO_STUB)]` names the `ServerAction<T>` an island calls it with, and
+//! checks at compile time that the stub names this action and sends the `T` of its `Form<T>`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -28,13 +31,25 @@ pub fn expand(args: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
+/// `client = path`, from `#[action(...)]`.
+fn client(args: TokenStream) -> syn::Result<Option<syn::Path>> {
+    let mut client = None;
+    let parser = syn::meta::parser(|meta| {
+        if !meta.path.is_ident("client") {
+            return Err(meta.error("#[action] takes only `client = path::TO_STUB`"));
+        }
+        if client.is_some() {
+            return Err(meta.error("`client` is given twice"));
+        }
+        client = Some(meta.value()?.parse::<syn::Path>()?);
+        Ok(())
+    });
+    syn::parse::Parser::parse2(parser, args)?;
+    Ok(client)
+}
+
 fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    if !args.is_empty() {
-        return Err(syn::Error::new(
-            args.span(),
-            "#[action] takes no arguments yet",
-        ));
-    }
+    let client = client(args)?;
     let function: ItemFn = syn::parse2(item)?;
     let ItemFn {
         attrs, sig, block, ..
@@ -77,6 +92,10 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     call_sig.ident = format_ident!("call", span = name.span());
 
     let handle = handler(&sig, &types);
+    let client_check = match &client {
+        Some(client) => client_check(client, &plain_name, types.last().copied())?,
+        None => TokenStream::new(),
+    };
 
     Ok(quote! {
         #(#docs)*
@@ -108,6 +127,42 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 out.attribute(name, <Self as ::coldforge::__private::Action>::PATH);
             }
         }
+
+        #client_check
+    })
+}
+
+/// The compile-time checks for `client = stub`: the stub names this action, and sends what its
+/// last argument (`Form<T>`) reads.
+fn client_check(
+    client: &syn::Path,
+    name: &str,
+    last: Option<&syn::Type>,
+) -> syn::Result<TokenStream> {
+    let Some(last) = last else {
+        return Err(syn::Error::new(
+            client.span(),
+            "`client` needs the action to read a `Form<T>`, as its last argument",
+        ));
+    };
+    let wrong_name = format!(
+        "the stub given as `client` does not name this action: use `ServerAction::new(\"{name}\")`"
+    );
+    let span = client.span();
+    let input = quote_spanned! {last.span()=>
+        <#last as ::coldforge::__private::ActionInput>::Input
+    };
+    // Only methods of the stub are named, not its type, so the check works whatever features
+    // the server crate enables.
+    Ok(quote_spanned! {span=>
+        const _: () = {
+            if !::coldforge::__private::same_name(#client.name(), #name) {
+                ::core::panic!(#wrong_name);
+            }
+        };
+        const _: fn() = || {
+            let _: ::core::marker::PhantomData<#input> = #client.__cf_input();
+        };
     })
 }
 
@@ -223,7 +278,34 @@ fn hash(name: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::hash;
+    use super::{TokenStream, client, hash};
+
+    fn parsed(args: &str) -> Result<Option<String>, String> {
+        let args: TokenStream = args.parse().map_err(|e| format!("{e:?}"))?;
+        client(args)
+            .map(|path| path.map(|path| quote::ToTokens::to_token_stream(&path).to_string()))
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn client_is_optional_and_a_path() {
+        assert_eq!(parsed(""), Ok(None));
+        assert_eq!(
+            parsed("client = stubs::BOOK"),
+            Ok(Some("stubs :: BOOK".into()))
+        );
+        assert!(
+            parsed("server = BOOK")
+                .unwrap_err()
+                .contains("only `client")
+        );
+        assert!(
+            parsed("client = A, client = B")
+                .unwrap_err()
+                .contains("twice")
+        );
+        assert!(parsed("client = 3").is_err());
+    }
 
     #[test]
     fn hash_is_fnv1a_and_never_changes() {

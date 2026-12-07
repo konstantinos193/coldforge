@@ -219,6 +219,7 @@ dependencies = [
  "coldforge-router",
  "coldforge-server",
  "coldforge-view",
+ "serde",
  "tokio",
  "trybuild",
 ]
@@ -252,6 +253,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -656,6 +658,7 @@ dependencies = [
  "coldforge",
  "hello-islands",
  "serde",
+ "serde_json",
  "serde_urlencoded",
  "tokio",
  "tower",
@@ -666,6 +669,7 @@ name = "hello-islands"
 version = "0.0.2"
 dependencies = [
  "coldforge",
+ "serde",
 ]
 
 [[package]]
@@ -1717,6 +1721,17 @@ dependencies = [
  "walrus",
  "wasm-bindgen-shared",
  "wasmparser",
+]
+
+[[package]]
+name = "wasm-bindgen-futures"
+version = "0.4.80"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+dependencies = [
+ "js-sys",
+ "tokio",
+ "wasm-bindgen",
 ]
 
 [[package]]

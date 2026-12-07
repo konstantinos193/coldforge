@@ -165,6 +165,59 @@ pub(crate) fn set_cookie(token: &str, secure: bool) -> Option<HeaderValue> {
     .ok()
 }
 
+/// Where islands get the token to call actions with: `GET /_cf/csrf`.
+pub(crate) const ENDPOINT: &str = "/_cf/csrf";
+
+/// `GET /_cf/csrf`: the browser's token as plain text, for islands that call actions with
+/// `fetch`. The cookie is `HttpOnly`, and putting the token in every page with an island would
+/// make those pages uncacheable, so islands ask for it here, once, when they first need it.
+///
+/// Another site can make the browser request this but cannot read the answer (no CORS headers,
+/// `Cross-Origin-Resource-Policy: same-origin`, and `nosniff` with `text/plain`, so a `<script>`
+/// tag cannot run it either). A browser that says the request is cross-site gets `403`.
+/// Without a cookie it mints a token and sets it, as a page with a form does.
+pub(crate) async fn endpoint(request: axum::extract::Request) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let (parts, _) = request.into_parts();
+    if is_cross_site(&parts.headers) {
+        return (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response();
+    }
+    let (token, minted) = match cookie_token(&parts.headers) {
+        Some(token) => (token.to_owned(), false),
+        None => match mint() {
+            Some(token) => (token, true),
+            None => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::CACHE_CONTROL, "no-store")],
+                )
+                    .into_response();
+            }
+        },
+    };
+    let mut response = (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (
+                axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+                "same-origin",
+            ),
+        ],
+        token.clone(),
+    )
+        .into_response();
+    if minted {
+        let secure = crate::submit::secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+        if let Some(cookie) = set_cookie(&token, secure) {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
+    }
+    response
+}
+
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -276,5 +329,74 @@ mod tests {
         assert_eq!(unhex::<4>("007fff1"), None);
         assert_eq!(unhex::<4>("007fff1g"), None);
         assert_eq!(unhex::<1>("+1"), None);
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+
+    async fn get(headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, String) {
+        let mut request = Request::get(ENDPOINT);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = endpoint(request.body(Body::empty()).unwrap()).await;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        (status, headers, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn without_a_cookie_it_mints_one_and_returns_it() {
+        let (status, headers, token) = get(&[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(is_signed(&token));
+        let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            cookie.starts_with(&format!("{COOKIE}={token};")),
+            "{cookie}"
+        );
+        assert!(cookie.contains("HttpOnly"));
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        assert!(
+            headers[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain")
+        );
+    }
+
+    #[tokio::test]
+    async fn with_a_cookie_it_returns_that_token_and_sets_nothing() {
+        let existing = mint().unwrap();
+        let (status, headers, token) = get(&[("cookie", &format!("{COOKIE}={existing}"))]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(token, existing);
+        assert!(headers.get(header::SET_COOKIE).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_forged_cookie_is_replaced() {
+        let (_, headers, token) = get(&[("cookie", "cf_csrf=forged.token")]).await;
+        assert_ne!(token, "forged.token");
+        assert!(headers.get(header::SET_COOKIE).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_cross_site_request_is_refused() {
+        let existing = mint().unwrap();
+        let (status, headers, body) = get(&[
+            ("cookie", &format!("{COOKIE}={existing}")),
+            ("sec-fetch-site", "cross-site"),
+        ])
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.is_empty());
+        assert!(headers.get(header::SET_COOKIE).is_none());
     }
 }

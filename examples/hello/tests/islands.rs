@@ -114,8 +114,9 @@ async fn the_script_and_wasm_are_served_under_content_hashes() {
     assert_eq!(script.cache_control, "public, max-age=31536000, immutable");
     let js = text(&script);
     assert!(js.contains(
-        "const __cf_islands = { ClickCounter: __cf_island_ClickCounter, \
-         Counter: __cf_island_Counter, VisibleCounter: __cf_island_VisibleCounter };"
+        "const __cf_islands = { BookingFields: __cf_island_BookingFields, \
+         ClickCounter: __cf_island_ClickCounter, Counter: __cf_island_Counter, \
+         IdleCounter: __cf_island_IdleCounter, VisibleCounter: __cf_island_VisibleCounter };"
     ));
 
     let wasm_url = url(js, "/_cf/islands.").to_owned();

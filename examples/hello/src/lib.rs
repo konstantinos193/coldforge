@@ -1,25 +1,15 @@
-//! The hello example: nested layouts, typed dynamic routes, a component, an API route, and a
-//! form that posts to an action.
+//! The hello example: nested layouts, typed dynamic routes, a component, an API route, a form
+//! that posts to an action, and islands, one of which calls that action.
 //!
 //! Run it with `cargo run -p hello` and open <http://127.0.0.1:3000>.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use coldforge::Invalid;
-use serde::Deserialize;
+/// What the booking form sends. It lives in the islands crate, which calls the action with it.
+pub use hello_islands::BookingForm;
 
 pub mod components;
-
-/// What the booking form on a room's page sends, before it is checked.
-#[derive(Debug, Clone, Deserialize)]
-pub struct BookingForm {
-    /// The room, from a hidden field.
-    pub room: u32,
-    /// Who is asking.
-    pub name: String,
-    /// How many nights, as typed.
-    pub nights: String,
-}
 
 /// A booking request that passed the checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,19 +22,19 @@ pub struct BookingRequest {
     pub nights: u8,
 }
 
-impl BookingForm {
-    /// Check every field, and report every problem at once.
+impl AppState {
+    /// Check every field of a booking form, and report every problem at once.
     ///
     /// # Errors
     ///
     /// The field errors, when any field is wrong.
-    pub fn validate(&self, state: &AppState) -> Result<BookingRequest, Invalid> {
+    pub fn check_booking(&self, form: &BookingForm) -> Result<BookingRequest, Invalid> {
         let mut invalid = Invalid::new();
-        let name = self.name.trim();
+        let name = form.name.trim();
         if name.is_empty() {
             invalid.add("name", "Tell us your name");
         }
-        let nights = self
+        let nights = form
             .nights
             .trim()
             .parse::<u8>()
@@ -53,12 +43,12 @@ impl BookingForm {
         if nights.is_none() {
             invalid.add("nights", "Choose from 1 to 14 nights");
         }
-        if !state.rooms.iter().any(|room| room.id == self.room) {
+        if !self.rooms.iter().any(|room| room.id == form.room) {
             invalid.add_message("That room does not exist");
         }
         match nights {
             Some(nights) if invalid.is_empty() => Ok(BookingRequest {
-                room: self.room,
+                room: form.room,
                 name: name.to_owned(),
                 nights,
             }),

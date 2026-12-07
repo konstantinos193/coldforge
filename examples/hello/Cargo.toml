@@ -17,6 +17,7 @@ tokio.workspace = true
 coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build-islands"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 serde_urlencoded.workspace = true
 tower = { version = "0.5", features = ["util"] }
 

@@ -9,6 +9,11 @@
 //! 3. runs the action,
 //! 4. on [`Invalid`], renders the page the form came from again with the errors and old input,
 //! 5. on [`Redirect::back`](crate::Redirect::back), sends the browser back to that page.
+//!
+//! An island calling the action (`ServerAction::call`, which sends [`CALL_HEADER`]) posts the
+//! same form, with the token in a header. It gets JSON instead of steps 4 and 5: the field errors
+//! with `422`, or where the form would have gone and the flash messages the action left, with
+//! `200`. See [`call_reply`].
 
 use std::future::Future;
 use std::sync::Arc;
@@ -33,6 +38,10 @@ const PAGE_FIELD: &str = "_cf_page";
 pub(crate) const RESERVED_PREFIX: &str = "_cf_";
 /// The largest form an action reads, like Axum's default body limit.
 const FORM_LIMIT: usize = 2 * 1024 * 1024;
+/// The header an island's call sends, so the action answers it with JSON rather than a page.
+/// A custom header also means another site cannot send it without a CORS preflight we never
+/// grant.
+pub(crate) const CALL_HEADER: &str = "x-cf-call";
 /// The longest a client may take to send a form, so one that trickles its body a byte at a time
 /// cannot hold a connection.
 const FORM_TIMEOUT: Duration = Duration::from_secs(30);
@@ -255,6 +264,7 @@ where
     F: Future<Output = Response>,
 {
     let (mut parts, body) = request.into_parts();
+    let call = parts.headers.contains_key(CALL_HEADER);
     if csrf::is_cross_site(&parts.headers) {
         tracing::debug!(action = A::NAME, "refused a cross-site post");
         return refused();
@@ -341,6 +351,10 @@ where
     };
     let mut response = handle(Request::from_parts(parts, body)).await;
 
+    if call {
+        return call_reply(response, page, carried.session.as_ref());
+    }
+
     if let Some(invalid) = response.extensions_mut().remove::<Invalid>() {
         let Some(page) = page else {
             return response;
@@ -362,6 +376,67 @@ where
         }
     }
     response
+}
+
+/// The answer to an island's call, as JSON with `Cache-Control: no-store`:
+///
+/// - The action answered [`Invalid`]: `422` and `{"message": ..., "fields": {"name": "..."}}`,
+///   the first message about the form and the first error per field.
+/// - It redirected (`3xx` with a `Location`): `200` and `{"location": "...", "flash": {...}}`,
+///   with [`Redirect::back`](crate::Redirect::back) resolved to the form's page and the flash
+///   messages the action left taken out of the session, since the island shows them now.
+/// - Anything else (an error, or a response the action built itself) is passed on as it is.
+fn call_reply(mut response: Response, page: Option<String>, session: Option<&Session>) -> Response {
+    if let Some(invalid) = response.extensions_mut().remove::<Invalid>() {
+        let mut fields = serde_json::Map::new();
+        for (field, message) in invalid.field_errors() {
+            fields
+                .entry(field)
+                .or_insert_with(|| serde_json::Value::from(message));
+        }
+        let body = serde_json::json!({
+            "message": invalid.messages().next(),
+            "fields": fields,
+        });
+        return json(StatusCode::UNPROCESSABLE_ENTITY, &body);
+    }
+    if !response.status().is_redirection() {
+        return response;
+    }
+    let back = response.extensions_mut().remove::<Back>().is_some();
+    let location = if back {
+        page
+    } else {
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let flash = session.map(Session::take_all_flash).unwrap_or_default();
+    let mut reply = json(
+        StatusCode::OK,
+        &serde_json::json!({ "location": location, "flash": flash }),
+    );
+    // Keep what the action set, like a cookie of its own.
+    for (name, value) in response.headers() {
+        if name == header::SET_COOKIE {
+            reply.headers_mut().append(name, value.clone());
+        }
+    }
+    reply
+}
+
+fn json(status: StatusCode, body: &serde_json::Value) -> Response {
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, "application/json"),
+        ],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 /// What the page rendered again after a failed post keeps from the post's request.

@@ -63,6 +63,41 @@ where
     }
 }
 
+/// What an action's body extractor reads: `T` for `Form<T>`. `#[action(client = ...)]` checks an
+/// island's `ServerAction<T>` against it, so the island cannot send another type.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[action(client = ...)]` needs the action's last argument to be `Form<T>`",
+    label = "an island sends a form, so the action must read one"
+)]
+pub trait ActionInput {
+    /// The form's type.
+    type Input;
+}
+
+impl<T> ActionInput for Form<T> {
+    type Input = T;
+}
+
+/// Whether two names are the same, at compile time: `#[action(client = ...)]` checks that the
+/// island's stub names the action it is attached to.
+#[doc(hidden)]
+#[must_use]
+pub const fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Read `bytes` into `T`, or say which field did not fit.
 fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Invalid> {
     let deserializer = serde_urlencoded::Deserializer::new(form_urlencoded::parse(bytes));
@@ -96,6 +131,14 @@ fn describe(path: &str, message: &str) -> Invalid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn same_name_compares_every_byte() {
+        const { assert!(super::same_name("book", "book")) };
+        assert!(!super::same_name("book", "books"));
+        assert!(!super::same_name("book", "boot"));
+        assert!(super::same_name("", ""));
+    }
+
     use super::*;
     use axum::body::Body;
     use axum::http::header;

@@ -173,6 +173,17 @@ impl Session {
         Some(message)
     }
 
+    /// Every flash message, removed: an island that called an action shows them itself, so they
+    /// must not wait for the next page too.
+    pub(crate) fn take_all_flash(&self) -> BTreeMap<String, String> {
+        let mut inner = self.lock();
+        if inner.stored.flash.is_empty() {
+            return BTreeMap::new();
+        }
+        inner.changed = true;
+        std::mem::take(&mut inner.stored.flash)
+    }
+
     /// Read the session from the request's cookies. An expired, forged or unreadable cookie gives
     /// an empty session.
     pub(crate) fn load(headers: &HeaderMap, secure: bool, now: u64) -> Self {
@@ -463,6 +474,27 @@ mod tests {
         // Taking the last message empties the session, so the cookie is deleted.
         let cookie = set_cookie(&written(&next, NOW)).unwrap();
         assert!(cookie.starts_with("cf_session=; Path=/; Max-Age=0"));
+    }
+
+    #[test]
+    fn take_all_flash_empties_the_messages_and_keeps_the_data() {
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        assert!(session.take_all_flash().is_empty());
+        assert!(
+            written(&session, NOW)
+                .headers()
+                .get(header::SET_COOKIE)
+                .is_none()
+        );
+
+        session.insert("user_id", 7).unwrap();
+        session.flash("notice", "Saved.");
+        session.flash("alert", "Check your email.");
+        let flash = session.take_all_flash();
+        assert_eq!(flash.get("notice").map(String::as_str), Some("Saved."));
+        assert_eq!(flash.len(), 2);
+        assert_eq!(session.take_flash("notice"), None);
+        assert_eq!(session.get::<i32>("user_id"), Some(7));
     }
 
     #[test]

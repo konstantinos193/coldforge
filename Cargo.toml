@@ -46,7 +46,8 @@ serde_json = "1"
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 wasm-bindgen-cli-support = "=0.2.130"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Comment", "Document", "Element", "Event", "EventTarget", "Node", "Text", "Window", "console"] }
+wasm-bindgen-futures = { version = "=0.4.80", default-features = false, features = ["std"] }
+web-sys = { version = "=0.3.107", features = ["Comment", "Document", "Element", "Event", "EventTarget", "Headers", "Location", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
 
 # Build time and macros
 proc-macro2 = "1"

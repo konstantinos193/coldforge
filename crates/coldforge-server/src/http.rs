@@ -139,9 +139,11 @@ impl Predicate for PublicCompression {
     }
 }
 
-#[doc = "Install liveness, sessions, compression, the action rate limit, request IDs and security headers outside application middleware."]
+#[doc = "Install liveness, the islands' CSRF token endpoint, sessions, compression, the action rate limit, request IDs and security headers outside application middleware."]
 pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
-    let health = Router::new().route("/_cf/health", get(liveness));
+    let health = Router::new()
+        .route("/_cf/health", get(liveness))
+        .route(crate::csrf::ENDPOINT, get(crate::csrf::endpoint));
     router
         // A cancelled handler drops its session changes. Liveness needs neither layer.
         .layer(from_fn(crate::session::layer))
@@ -380,6 +382,22 @@ mod tests {
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
         assert_eq!(limits.in_flight.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_csrf_token_endpoint_is_mounted_for_islands() {
+        let response = http_layers(Router::new())
+            .oneshot(Request::get("/_cf/csrf").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(response.headers().contains_key(header::SET_COOKIE));
+        // The usual security headers apply, `nosniff` among them.
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
     }
 
     #[tokio::test]

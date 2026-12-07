@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 coldforge = { path = "../../../crates/coldforge", default-features = false, features = ["island"] }
+serde.workspace = true
 
 [lints]
 workspace = true
