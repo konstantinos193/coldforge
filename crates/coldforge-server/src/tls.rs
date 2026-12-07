@@ -113,9 +113,9 @@ pub(crate) async fn serve(
 /// Finish the TLS handshake, giving up after ten seconds so a silent client cannot hold a slot.
 pub(crate) async fn handshake(
     acceptor: &TlsAcceptor,
-    stream: tokio::net::TcpStream,
+    stream: crate::conn::Lingering,
     peer: SocketAddr,
-) -> Option<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
+) -> Option<tokio_rustls::server::TlsStream<crate::conn::Lingering>> {
     let accepted =
         tokio::time::timeout(std::time::Duration::from_secs(10), acceptor.accept(stream)).await;
     match accepted {

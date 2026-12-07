@@ -2,7 +2,7 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 05/12/2026
+Last updated: 07/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
@@ -134,6 +134,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Reviewed 04/12/2026, after RFC 10024 (August 2026) and Anthropic's lattice papers (30/11/2026), whose quantum attack on module lattices the CIRG judged far from practical against ML-KEM. Its advice (keep migrating, use hybrids, the highest level available) matches this setup. A test now checks that a client offering only pure ML-KEM-768 or ML-KEM-1024 is refused. The website's [Post-quantum HTTPS](https://coldforge.app/docs/encryption) page explains it all for users.
 - [x] Hardening from real attack traffic. 14 days of Traefik logs from six production servers (about 4.1 million requests, 20/11 to 04/12/2026) show what scanners go after: `.env`, `.git` and backups (about 105,000 requests), PHP and WordPress, Next.js internals (`/_next/image`, server-action posts), debug endpoints (`/actuator`, `/debug/pprof`, `/server-status`), path traversal, junk methods, and lately AI tool credentials (`/.claude/.credentials.json`, `/.cursor/mcp.json`).
   - `serve()` drives connections itself, plain HTTP and post-quantum HTTPS through the same loop (`coldforge_server::conn`): the first request must start, and every request's headers must arrive, within 10 s (slowloris); heads over 64 KiB get `431`; at most 10,000 connections are open at once. HTTP/2 over TLS: 100 streams per connection, the same header limit, Rapid Reset (CVE-2023-44487) caps, keep-alive pings. Found while testing: the HTTP/1-or-2 detection waited for the first byte with no limit, so a silent connection held its slot for good.
+  - Connections close gracefully (07/12/2026): the socket sends its FIN, then reads and discards what the client still sends, for at most 2 s and 1 MiB, before closing, and keeps its connection slot until then. Closing with unread bytes sent a reset, and Windows clients lost the answer they had already received: `431` for oversized headers, or any answer sent before the whole request was read. Found when the `431` test failed in CI on Windows (about 1 run in 25 under load).
   - Security headers on every response, 404s and 429s included, each only when the app has not set its own: a `Content-Security-Policy` on HTML with a fresh 128-bit nonce per request (`CspNonce` extractor; the dev reload script carries it), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and `Strict-Transport-Security` over HTTPS (direct TLS or a proxy saying so).
   - Actions are rate limited per client: a burst of 20, then one per second, `429` with `Retry-After` before the body is read. IPv6 counts per `/64`; the table is capped at 100,000 clients and never locks visitors out when full.
   - `ClientIp` extractor. `X-Forwarded-For` is believed only from `COLDFORGE_TRUSTED_PROXIES` (IPs and CIDR ranges, read from the right); a malformed value stops `serve()` at startup.

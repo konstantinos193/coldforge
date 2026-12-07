@@ -10,15 +10,19 @@
 //!   in the kernel's queue instead of taking file descriptors and memory;
 //! - over HTTP/2 (HTTPS only), a connection may run at most 100 streams at once, its headers have
 //!   the same size limit, and clients that open and cancel streams in a loop (Rapid Reset,
-//!   CVE-2023-44487) are cut off.
+//!   CVE-2023-44487) are cut off;
+//! - it closes gracefully (see [`Lingering`]), so an answer sent before the whole request was
+//!   read, like that `431`, reaches the client instead of being lost to a reset.
 //!
 //! Every request also carries the address it came from as [`PeerAddr`], which
 //! [`ClientIp`](crate::ClientIp) and the action rate limit read.
 
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
@@ -26,10 +30,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
-use tokio::net::TcpListener;
-#[cfg(test)]
-use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::ServiceExt;
 
 /// The address of the other end of the TCP connection a request came on: the browser, or the
@@ -47,6 +50,8 @@ pub(crate) struct Limits {
     pub(crate) max_header_bytes: usize,
     /// Connections open at once.
     pub(crate) max_connections: usize,
+    /// How long a closing connection keeps reading what the client still sends: see [`Lingering`].
+    pub(crate) linger: Duration,
 }
 
 impl Limits {
@@ -55,8 +60,12 @@ impl Limits {
         header_read_timeout: Duration::from_secs(10),
         max_header_bytes: 64 * 1024,
         max_connections: 10_000,
+        linger: Duration::from_secs(2),
     };
 }
+
+/// The most a closing connection reads from the client before it closes anyway.
+const LINGER_BYTES: usize = 1024 * 1024;
 
 /// How a connection starts: plain, or with a TLS handshake first.
 #[derive(Clone)]
@@ -105,7 +114,8 @@ pub(crate) async fn serve(
         let router = router.clone();
         let watcher = graceful.watcher();
         tokio::spawn(async move {
-            let _slot = slot;
+            // The slot goes with the socket, so it is freed only once the socket has closed.
+            let stream = Lingering::new(stream, slot, limits.linger);
             let tls = !matches!(accept, Accept::Plain);
             let started = Arc::new(AtomicBool::new(false));
             let service =
@@ -140,6 +150,115 @@ pub(crate) async fn serve(
     drop(listener);
     graceful.shutdown().await;
     Ok(())
+}
+
+/// A connection's socket that closes gracefully once dropped: it sends its FIN, then reads and
+/// discards what the client still sends until the client closes too, for at most
+/// [`Limits::linger`] and [`LINGER_BYTES`], and only then closes. Its connection slot is held
+/// until then, so [`Limits::max_connections`] still bounds open sockets.
+///
+/// A socket closed with unread bytes makes the kernel send a reset, and a client that receives
+/// one may discard an answer it has already received (Windows does). That is what happens when
+/// the server answers before reading the whole request: `431` for oversized headers, or any
+/// error answered before a body arrives. nginx calls this a lingering close.
+pub(crate) struct Lingering {
+    stream: Option<TcpStream>,
+    slot: Option<OwnedSemaphorePermit>,
+    linger: Duration,
+}
+
+impl Lingering {
+    fn new(stream: TcpStream, slot: OwnedSemaphorePermit, linger: Duration) -> Self {
+        Self {
+            stream: Some(stream),
+            slot: Some(slot),
+            linger,
+        }
+    }
+
+    fn stream(&mut self) -> io::Result<&mut TcpStream> {
+        self.stream
+            .as_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+    }
+}
+
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        let (Some(stream), Some(slot)) = (self.stream.take(), self.slot.take()) else {
+            return;
+        };
+        // Outside a runtime (it is shutting down), the socket just closes.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(linger(stream, slot, self.linger));
+        }
+    }
+}
+
+/// Close `stream` gracefully, then free `slot`.
+async fn linger(mut stream: TcpStream, slot: OwnedSemaphorePermit, linger: Duration) {
+    if let Err(error) = stream.shutdown().await {
+        tracing::trace!(%error, "cannot send FIN; closing at once");
+        drop(slot);
+        return;
+    }
+    let drain = async {
+        let mut buffer = [0_u8; 8 * 1024];
+        let mut left = LINGER_BYTES;
+        while left > 0 {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    };
+    if tokio::time::timeout(linger, drain).await.is_err() {
+        tracing::trace!("client still open after the linger time; closing");
+    }
+    drop(stream);
+    drop(slot);
+}
+
+impl AsyncRead for Lingering {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(self.stream()?).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Lingering {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.stream()?).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.stream()?).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(AsyncWrite::is_write_vectored)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.stream()?).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.stream()?).poll_shutdown(cx)
+    }
 }
 
 /// Run `connection`, but drop it if no request has started within the header timeout.
@@ -221,6 +340,7 @@ mod tests {
         header_read_timeout: Duration::from_millis(300),
         max_header_bytes: 16 * 1024,
         max_connections: 2,
+        linger: Duration::from_millis(300),
     };
 
     fn router() -> Router {
@@ -334,6 +454,66 @@ mod tests {
             // Waiting less than the timeout between requests is fine.
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_answer_sent_before_the_request_was_read_still_arrives() {
+        // The server answers 431 after reading 16 KiB of a 256 KiB head. If it closed with the
+        // rest unread, the kernel would send a reset, and a client that reads only afterwards
+        // (here: after a pause) would lose the answer it had already received.
+        let (address, stop, server) = start(FAST).await;
+        let mut stream = connect(address).await;
+        let huge = format!(
+            "GET / HTTP/1.1\r\nHost: x\r\nX-Junk: {}\r\n\r\n",
+            "a".repeat(256 * 1024)
+        );
+        // Writing may fail once the server has closed its side; the answer must arrive anyway.
+        let written = stream.write_all(huge.as_bytes()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut response = Vec::new();
+        let read = stream.read_to_end(&mut response).await;
+        let response = String::from_utf8_lossy(&response);
+        assert_eq!(
+            status(&response),
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.as_u16(),
+            "write: {written:?}, read: {read:?}, response: {response}"
+        );
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_closes_frees_its_slot_after_the_linger_time() {
+        // FAST allows two connections. Both are answered and closed by the server, but their
+        // clients keep their sockets open: the slots must come back once the linger time is up.
+        let (address, stop, server) = start(FAST).await;
+        let mut idle = Vec::new();
+        for _ in 0..FAST.max_connections {
+            let mut stream = connect(address).await;
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await.unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 200"));
+            idle.push(stream);
+        }
+        let started = std::time::Instant::now();
+        let response = exchange(
+            address,
+            b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(status(&response), 200, "{response}");
+        assert!(
+            started.elapsed() < FAST.linger + Duration::from_secs(2),
+            "waited {:?}",
+            started.elapsed()
+        );
+        drop(idle);
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }
