@@ -170,6 +170,7 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Every source the wasm was built from (per its dep-info file) is reported to cargo, so editing an island or the runtime rebuilds it, and nothing else does.
   - Only pages that render an island load the script, in `<Head />`, or at the end of the page without one. `COLDFORGE_SKIP_ISLANDS=1` skips the wasm build.
 - [x] Budget: the hello counter is 37.5 KB gzipped in a release build (33.7 KB wasm, 3.8 KB script), without `wasm-opt`. A release-only test fails over 60 KB.
+  - With actions from islands and the booking island, hello's shared bundle is 58.8 KB (53.0 KB wasm, 5.9 KB script): little headroom left, so "Smaller wasm" below comes before more islands.
 - [x] Tests: the runtime's reactivity and server rendering; markers only inside islands; the hello page's HTML, script and wasm; and a Playwright check in CI that the counter hydrates in Chromium, keeps the server's nodes, and reacts.
 - [x] Load on visible, on idle or on interaction: `#[island(load = "visible" | "idle" | "interaction")]`, `"now"` by default. Usage is in README's "Islands"; `examples/hello` shows it at `/counter/lazy`.
   - The server writes `data-load` on the `<cf-island>`. The islands script fetches the wasm once, when the first island is due, so a page whose islands all wait downloads none of it until then.
