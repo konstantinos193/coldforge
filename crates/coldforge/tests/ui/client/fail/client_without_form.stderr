@@ -1,0 +1,5 @@
+error: `client` needs the action to read a `Form<T>`, as its last argument
+ --> tests/ui/client/fail/client_without_form.rs:7:19
+  |
+7 | #[action(client = CANCEL)]
+  |                   ^^^^^^

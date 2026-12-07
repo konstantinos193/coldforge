@@ -20,5 +20,9 @@ wasm-bindgen.workspace = true
 js-sys.workspace = true
 web-sys.workspace = true
 
+# Action calls await `fetch`, and handlers start them with `spawn_local`. Only the browser needs it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures.workspace = true
+
 [lints]
 workspace = true

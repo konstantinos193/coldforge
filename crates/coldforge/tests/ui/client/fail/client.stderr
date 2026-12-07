@@ -1,0 +1,33 @@
+error[E0080]: evaluation panicked: the stub given as `client` does not name this action: use `ServerAction::new("reserve")`
+  --> tests/ui/client/fail/client.rs:18:19
+   |
+18 | #[action(client = BOOK)]
+   |                   ^^^^ evaluation of `_` failed here
+
+error[E0308]: mismatched types
+  --> tests/ui/client/fail/client.rs:24:19
+   |
+24 | #[action(client = BOOK)]
+   |                   ^^^^ expected `PhantomData<Other>`, found `PhantomData<Booking>`
+   |
+   = note: expected struct `PhantomData<Other>`
+              found struct `PhantomData<Booking>`
+
+error[E0080]: evaluation panicked: the stub given as `client` does not name this action: use `ServerAction::new("rename")`
+  --> tests/ui/client/fail/client.rs:30:19
+   |
+30 | #[action(client = BOOK)]
+   |                   ^^^^ evaluation of `_` failed here
+
+error[E0277]: `#[action(client = ...)]` needs the action's last argument to be `Form<T>`
+  --> tests/ui/client/fail/client.rs:31:30
+   |
+31 | async fn rename(State(name): State<String>) -> &'static str {
+   |                              ^^^^^^^^^^^^^ an island sends a form, so the action must read one
+   |
+   = help: the trait `coldforge::__private::ActionInput` is not implemented for `coldforge::prelude::State<std::string::String>`
+help: the trait `coldforge::__private::ActionInput` is implemented for `coldforge::Form<T>`
+  --> $WORKSPACE/crates/coldforge-server/src/body.rs
+   |
+   | impl<T> ActionInput for Form<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

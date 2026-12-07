@@ -125,8 +125,9 @@ jobs:
           docker stop --time 5 coldforge-running
           test "$(docker inspect --format '{{.State.ExitCode}}' coldforge-running)" = 0
 
-  # M3's acceptance: the counter island hydrates in a real browser, and a release build's
-  # islands download stays under the 60 KB (gzip) budget.
+  # M3's acceptance: the counter island hydrates in a real browser, the booking island calls
+  # its action (and works as a plain form without JavaScript), and a release build's islands
+  # download stays under the 60 KB (gzip) budget.
   islands:
     name: Islands (browser and budget)
     runs-on: ubuntu-latest
@@ -150,6 +151,7 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/counter > /dev/null && break; sleep 1; done
           node counter.mjs http://127.0.0.1:3000
           node lazy.mjs http://127.0.0.1:3000
+          node booking.mjs http://127.0.0.1:3000
 
   # Single required check for the branch ruleset. Add new jobs to `needs`.
   ci-result:

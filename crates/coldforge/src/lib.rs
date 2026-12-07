@@ -52,7 +52,10 @@ pub use coldforge_island::View;
 
 #[cfg(feature = "island")]
 pub use {
-    coldforge_island::{Event, Memo, Signal, effect, memo, signal, untrack},
+    coldforge_island::{
+        CallError, Done, Event, FieldErrors, Memo, ServerAction, Signal, effect, form_value, memo,
+        signal, spawn, untrack,
+    },
     coldforge_macros::island,
 };
 
@@ -61,7 +64,10 @@ pub use {
 pub mod prelude {
     pub use crate::{AttributeValue, Attributes, Html, Render, View, component, view};
     #[cfg(feature = "island")]
-    pub use crate::{Event, Memo, Signal, effect, island, memo, signal, untrack};
+    pub use crate::{
+        CallError, Event, Memo, ServerAction, Signal, effect, form_value, island, memo, signal,
+        spawn, untrack,
+    };
     #[cfg(feature = "runtime")]
     pub use {
         crate::{
@@ -109,10 +115,10 @@ pub mod __private {
         axum,
         coldforge_server::path,
         coldforge_server::{
-            Action, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment, IslandsScript,
-            PageError, StaticAsset, Stylesheets, UrlPattern, extract_metadata, fallback_response,
-            finish_page, http_layers, respond, respond_with_metadata, run_action, static_response,
-            tower, trace_routes,
+            Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
+            IslandsScript, PageError, StaticAsset, Stylesheets, UrlPattern, extract_metadata,
+            fallback_response, finish_page, http_layers, respond, respond_with_metadata,
+            run_action, same_name, static_response, tower, trace_routes,
         },
         tokio,
     };

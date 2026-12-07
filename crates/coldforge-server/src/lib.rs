@@ -44,7 +44,7 @@ mod submit;
 #[cfg(feature = "tls")]
 pub mod tls;
 
-pub use body::Form;
+pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use client_ip::ClientIp;
 pub use config::ServerConfig;

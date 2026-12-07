@@ -25,6 +25,7 @@
 //!   attribute values. Anything else renders once, on the server.
 //! - `on:click={handler}` attaches a listener; the handler takes a [`web_sys::Event`].
 //! - Props are serialized into the page as JSON, so they must be `Serialize + Deserialize`.
+//! - [`ServerAction`] calls a server `#[action]` from an event handler, with [`spawn`].
 
 #[doc(hidden)]
 pub use {js_sys, serde, serde_json, wasm_bindgen, web_sys};
@@ -38,6 +39,9 @@ pub use reactive::{Memo, Scope, Signal, effect, memo, scope, signal, untrack};
 pub use web_sys::Event;
 
 mod render;
+
+mod action;
+pub use action::{CallError, Done, FieldErrors, ServerAction, form_value, spawn};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod server;

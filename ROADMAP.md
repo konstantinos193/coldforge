@@ -170,14 +170,20 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Every source the wasm was built from (per its dep-info file) is reported to cargo, so editing an island or the runtime rebuilds it, and nothing else does.
   - Only pages that render an island load the script, in `<Head />`, or at the end of the page without one. `COLDFORGE_SKIP_ISLANDS=1` skips the wasm build.
 - [x] Budget: the hello counter is 37.5 KB gzipped in a release build (33.7 KB wasm, 3.8 KB script), without `wasm-opt`. A release-only test fails over 60 KB.
+  - With actions from islands and the booking island, hello's shared bundle is 58.8 KB (53.0 KB wasm, 5.9 KB script): little headroom left, so "Smaller wasm" below comes before more islands.
 - [x] Tests: the runtime's reactivity and server rendering; markers only inside islands; the hello page's HTML, script and wasm; and a Playwright check in CI that the counter hydrates in Chromium, keeps the server's nodes, and reacts.
 - [x] Load on visible, on idle or on interaction: `#[island(load = "visible" | "idle" | "interaction")]`, `"now"` by default. Usage is in README's "Islands"; `examples/hello` shows it at `/counter/lazy`.
   - The server writes `data-load` on the `<cf-island>`. The islands script fetches the wasm once, when the first island is due, so a page whose islands all wait downloads none of it until then.
   - `"visible"` watches the island's child elements (the wrapper is `display: contents` and has no box), 200 px ahead of the viewport. `"idle"` uses `requestIdleCallback` with a 2 s timeout.
   - `"interaction"` starts on `pointerover`, `focusin` or `touchstart`. A click before hydration is held and replayed with `element.click()` afterwards, so the first press counts once.
-  - Tested in Chromium (`tests/browser/lazy.mjs`, in CI): no wasm request until an island is due, the replayed click counts once, and an island the user has not reached stays static.
+  - Tested in Chromium (`tests/browser/lazy.mjs`, in CI): no wasm request until an island is due, the replayed click counts once, an island the user has not reached stays static, and an `"idle"` island (`/counter/idle`) starts with no interaction.
 - [ ] Reactive structure: a `{move || ...}` that returns a view (show and hide), and keyed lists. Today closures in text position must return text.
-- [ ] Actions from islands: a typed client stub for `#[action]`, and `<ActionForm>` upgraded to `fetch` when the island loads (PLAN 5.5).
+- [x] Actions from islands: `ServerAction<T>`, a typed stub in the islands crate, and `#[action(client = STUB)]` on the server, which fails to compile when the stub's name or form type differ from the action's. Usage is in README's "Calling actions from islands"; `examples/hello` shows it at `/rooms/{id}/book`.
+  - `call(&form)` posts the same urlencoded form `<ActionForm>` does, to the same URL, through the same CSRF check, limits and `Form<T>`. With `x-cf-call: 1` the action runner answers JSON: `422` with the first error per field and about the form, or `200` with where a form would have been redirected and the flash messages, taken out of the session.
+  - The token comes from `GET /_cf/csrf` (`no-store`, `Cross-Origin-Resource-Policy: same-origin`, `403` for `Sec-Fetch-Site: cross-site`), fetched once per page and again once after a `403`.
+  - The booking island sits inside an `<ActionForm>`, so with JavaScript off the page is a plain form, with old input and errors passed in as props.
+  - Tested: the server side in `examples/hello/tests/island_actions.rs` (one write per valid call, none for invalid, malformed, oversized or token-less calls), the compile-time checks with trybuild, and in Chromium (`tests/browser/booking.mjs`, in CI): a click before hydration sends one call, errors show in place with the input kept and the URL unchanged, and with JavaScript off the form posts and redirects.
+- [ ] `<ActionForm>` upgraded to `fetch` when an island on the page loads, without a stub (PLAN 5.5).
 - [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
 - [ ] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
 - [ ] Smaller wasm: run `wasm-opt` when installed, and look at what `serde_json` and the panic machinery cost.

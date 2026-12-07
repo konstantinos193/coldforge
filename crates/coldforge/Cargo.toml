@@ -41,4 +41,7 @@ tokio = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
+# The `#[action(client = ...)]` UI tests declare an island's stub and the form type it sends.
+coldforge-island.workspace = true
+serde.workspace = true
 trybuild = "=1.0.114"

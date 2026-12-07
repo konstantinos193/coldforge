@@ -10,7 +10,7 @@ error: #[layout] takes no arguments yet
 6 | #[layout(cache)]
   |          ^^^^^
 
-error: #[action] takes no arguments yet
+error: #[action] takes only `client = path::TO_STUB`
  --> tests/ui/fail/attribute_arguments.rs:9:10
   |
 9 | #[action(cache)]

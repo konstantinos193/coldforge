@@ -80,7 +80,23 @@ try {
     await page.close();
   }
 
-  console.log("lazy islands: nothing loads early, interaction replays its click, visible waits");
+  // "idle": starts after the page has loaded, with no interaction at all.
+  {
+    const page = await browser.newPage();
+    const wasm = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith(".wasm")) wasm.push(request.url());
+    });
+    await page.goto(`${base}/counter/idle`, { waitUntil: "load" });
+    await page.waitForFunction(() => performance.getEntriesByType("resource").some((r) => r.name.endsWith(".wasm")), null, { timeout: 5000 });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => document.querySelector("#idle button:nth-of-type(2)").click());
+    assert.equal(await page.textContent("#idle output"), "6");
+    assert.equal(wasm.length, 1);
+    await page.close();
+  }
+
+  console.log("lazy islands: nothing loads early, interaction replays its click, visible waits, idle starts alone");
 } finally {
   await browser.close();
 }

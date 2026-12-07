@@ -267,7 +267,7 @@ A page uses it as a tag: `<Counter start={3} />`. The setup:
 
 - `islands/` is a crate of its own (`coldforge = { ..., default-features = false, features = ["island"] }`), and the app depends on it. Server code cannot leak into the browser, because the islands crate cannot reach the app.
 - The app's build script, `coldforge::build()` with the `build-islands` feature, compiles that crate to WebAssembly (`rustup target add wasm32-unknown-unknown`) and runs wasm-bindgen on it. The wasm and a small script are embedded in the binary under content hashes. No other tool is needed, and Node never is.
-- Only pages that render an island load the script, through `<Head />` (or at the end of the page without it). The counter in `examples/hello` (`/counter`) is 38 KB gzipped, script included, in a release build.
+- Only pages that render an island load the script, through `<Head />` (or at the end of the page without it). `examples/hello` ships all its islands (the counters and the booking form) as one 59 KB gzipped download, script included, in a release build; the counter alone was 38 KB.
 
 In an island's `view!`:
 
@@ -283,7 +283,49 @@ By default an island starts as soon as the page loads. `#[island(load = "...")]`
 - `"idle"`: once the page has loaded and the browser has nothing else to do.
 - `"interaction"`: on the first hover, focus or touch. A click that arrives before the island is ready is held and replayed once it is, so it is never lost.
 
-The wasm is fetched only when the first island on the page is due, so a page whose islands all wait downloads none of it until then. `examples/hello` shows both at `/counter/lazy`.
+The wasm is fetched only when the first island on the page is due, so a page whose islands all wait downloads none of it until then. `examples/hello` shows both at `/counter/lazy`, and `"idle"` at `/counter/idle`.
+
+#### Calling actions from islands
+
+An island calls a server `#[action]` through a stub that names the action and the form it reads. The islands crate cannot see the server's code, so the stub lives there, and the action points back at it:
+
+```rust
+// islands/src/lib.rs
+#[derive(Serialize, Deserialize)]
+pub struct BookingForm { pub room: u32, pub name: String, pub nights: String }
+
+pub const REQUEST_BOOKING: ServerAction<BookingForm> = ServerAction::new("request_booking");
+
+// app/rooms/[id]/page.rs
+#[action(client = my_islands::REQUEST_BOOKING)]
+async fn request_booking(State(state): State<AppState>, session: Session, Form(form): Form<BookingForm>) -> Result<Redirect> {
+    let request = state.check_booking(&form)?; // an `Invalid` with field errors
+    session.flash("notice", format!("Thanks {}, we got your request.", request.name));
+    state.request_booking(request);
+    Ok(Redirect::back())
+}
+```
+
+`client = ...` is checked at compile time: a stub with another name, or one that sends something other than the `T` of the action's `Form<T>`, does not build. In the island, call it from a handler:
+
+```rust
+<button on:click={move |event: Event| {
+    event.prevent_default();
+    let form = BookingForm { room, name: form_value(&event, "name").unwrap_or_default(), /* ... */ };
+    spawn(async move {
+        match REQUEST_BOOKING.call(&form).await {
+            Ok(done) => notice.set(done.flash("notice").map(str::to_owned)),
+            Err(CallError::Invalid(errors)) => name_error.set(errors.error("name").map(str::to_owned)),
+            Err(error) => message.set(Some(error.to_string())),
+        }
+    });
+}}>"Ask"</button>
+```
+
+- The call is the same form post `<ActionForm>` makes, to the same URL, through the same checks: CSRF, the 2 MiB and 30 second limits, `Form<T>`, the rate limit. Only the answer differs. Field errors come back as `CallError::Invalid` with `422` instead of the page again; a redirect comes back as `Done`, with the flash messages the action left (taken out of the session, since the island shows them).
+- The CSRF token comes from `GET /_cf/csrf`, once per page, the first time an island calls an action. Pages stay free of per-visitor tokens, and other sites cannot read the answer. The call sends it in the `x-cf-csrf` header, with `x-cf-call: 1` to ask for JSON.
+- `form_value(&event, "name")` reads a field of the form the event happened in, as it is now, typing done before the island started included.
+- Put the island inside an `<ActionForm>` and the same page works without JavaScript: the form posts as usual, and the page passes `FormState`'s old input and errors to the island as props. `examples/hello` does this at `/rooms/{id}/book`, next to the plain form at `/rooms/{id}`.
 
 Hydration finds the dynamic parts by the `<!--[-->` and `<!--]-->` comments the server writes around them inside islands (pages outside islands get none). If the HTML no longer matches, for example because the browser rewrote invalid nesting like a `<div>` in a `<p>`, the island logs an error to the console and stays static.
 
