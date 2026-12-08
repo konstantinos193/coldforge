@@ -187,7 +187,9 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Tested: the server side in `examples/hello/tests/island_actions.rs` (one write per valid call, none for invalid, malformed, oversized or token-less calls), the compile-time checks with trybuild, and in Chromium (`tests/browser/booking.mjs`, in CI): a click before hydration sends one call, errors show in place with the input kept and the URL unchanged, and with JavaScript off the form posts and redirects.
 - [ ] `<ActionForm>` upgraded to `fetch` when an island on the page loads, without a stub (PLAN 5.5).
 - [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
-- [ ] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
+- [x] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
+  - The islands crate holds a `Counter` island, which the home page renders. Its README explains the crate and the wasm target, and its Dockerfile adds `wasm32-unknown-unknown` to the build stage. The command prints the `rustup target add` line.
+  - Tests: the generated project compiles (islands skipped, so the test job needs no wasm target), and the plain template stays free of islands. CI's islands job builds a generated project for real and checks in Chromium that the counter hydrates the server's HTML and reacts.
 - [ ] Smaller wasm: run `wasm-opt` when installed, and look at what `serde_json` and the panic machinery cost.
 - [ ] Left over: `#[wasm_bindgen(module = ...)]` and inline JavaScript in islands are refused (the script is one file).
 
