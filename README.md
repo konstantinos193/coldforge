@@ -5,6 +5,8 @@
 [![CI](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml/badge.svg)](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
+**Website and guide:** [coldforge.app](https://coldforge.app) · [Docs](https://coldforge.app/docs) · [API reference](https://docs.rs/coldforge)
+
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
 > **Status: pre-alpha.** Routing and server rendering (M1) and actions (M2) work: `app/` folders become typed routes, layouts nest, `view!` renders escaped HTML, and forms post to `#[action]` functions with CSRF protection, field errors and redirects, JavaScript optional. The `coldforge` command creates projects and runs them with rebuild on save and live reload. Islands (M3) have started: a Rust `#[island]` renders on the server and hydrates in the browser from a small WebAssembly bundle. Markup hot reload is next. The design lives in [PLAN.md](PLAN.md) and work is tracked against its milestones.
