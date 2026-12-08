@@ -191,7 +191,7 @@ Coldforge's own cryptography is symmetric: sessions use XChaCha20-Poly1305 and C
 **Directly**: enable the `tls` feature and point two variables at PEM files.
 
 ```toml
-coldforge = { version = "0.0.3", features = ["tls"] }
+coldforge = { version = "0.0.4", features = ["tls"] }
 ```
 
 ```sh

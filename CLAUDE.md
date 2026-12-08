@@ -46,7 +46,7 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Current state
 
-- Version 0.0.3 on crates.io. M0 to M2 done; M3, M4 and M5 in progress; "Ready for a first app" items being worked through.
+- Version 0.0.4 on crates.io. M0 to M2 done; M3, M4 and M5 in progress; "Ready for a first app" items being worked through.
 - Latest: islands call server actions (M3): `ServerAction<T>` stubs in the islands crate, `#[action(client = ...)]` on the server, `GET /_cf/csrf` for the token. `examples/hello` shows it at `/rooms/{id}/book`. Browser checks: run hello, then `node counter.mjs`, `lazy.mjs` and `booking.mjs` in `examples/hello/tests/browser` with `http://127.0.0.1:3000`, after `npm ci` there. `examples/hello/islands` is a crate of its own; hello's build script compiles it to wasm (needs `rustup target add wasm32-unknown-unknown`; `COLDFORGE_SKIP_ISLANDS=1` skips it). The islands bundle is 58.8 KB of the 60 KB budget.
 
 ## Next
