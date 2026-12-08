@@ -233,6 +233,7 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 - [x] One binary with every asset embedded, and a generated distroless Dockerfile.
 - [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
+  - From 0.0.4, every published crate links the website as its homepage and its docs.rs page (the CLI: its guide page) as documentation on crates.io. `tests/pipeline/tests/manifests.rs` checks each one.
 - [ ] Final name check: GitHub org, domains, trademark.
 
 ## Decided against
