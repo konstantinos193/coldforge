@@ -14,13 +14,14 @@ const USAGE: &str = "\
 Usage: coldforge <command> [arguments]
 
 Commands:
-  new <path> [--git | --coldforge-path <dir>] [--db sqlite]
+  new <path> [--islands] [--db sqlite] [--git | --coldforge-path <dir>]
                                        Create a project. It depends on Coldforge from crates.io,
                                        at this command's version; with --git, on the GitHub
                                        repository; with --coldforge-path, on a local checkout's
-                                       crates/coldforge folder. With --db sqlite, the project
-                                       also has sqlx, a migrations/ folder and the connection
-                                       pool in application state.
+                                       crates/coldforge folder. --islands adds an islands/
+                                       crate with a counter that runs in the browser. With
+                                       --db sqlite, the project also has sqlx, a migrations/
+                                       folder and the connection pool in application state.
   dev [dir]                            Run the app, rebuild when a file changes, and reload the
                                        browser.
   build [dir]                          Build the release binary, with every asset inside.
@@ -121,13 +122,16 @@ fn release(project: &Path) -> Result<PathBuf, String> {
 
 fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
     const USAGE: &str =
-        "Usage: coldforge new <path> [--git | --coldforge-path <dir>] [--db sqlite]";
+        "Usage: coldforge new <path> [--islands] [--db sqlite] [--git | --coldforge-path <dir>]";
     let mut path = None;
     let mut source = new::Source::Registry;
+    let mut template = new::Template::Basic;
     let mut database = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--git" {
+        if arg == "--islands" {
+            template = new::Template::Islands;
+        } else if arg == "--git" {
             source = new::Source::Git;
         } else if arg == "--coldforge-path" {
             let dir = args.next().ok_or(USAGE)?;
@@ -142,9 +146,15 @@ fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
         }
     }
     let path = path.ok_or(USAGE)?;
-    new::create(&path, &source, database)?;
+    new::create(&path, &source, template, database)?;
+    let wasm = match template {
+        new::Template::Basic => "",
+        new::Template::Islands => {
+            "  rustup target add wasm32-unknown-unknown   # once, for islands\n"
+        }
+    };
     println!(
-        "Created {}. Next:\n\n  cd {}\n  coldforge dev\n\nThen open http://127.0.0.1:3000",
+        "Created {}. Next:\n\n  cd {}\n{wasm}  coldforge dev\n\nThen open http://127.0.0.1:3000",
         path.display(),
         path.display()
     );

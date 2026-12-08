@@ -152,6 +152,18 @@ jobs:
           node counter.mjs http://127.0.0.1:3000
           node lazy.mjs http://127.0.0.1:3000
           node booking.mjs http://127.0.0.1:3000
+      - name: A project from coldforge new --islands hydrates
+        run: |
+          # rust-cache restores target/, which can hold the app from an earlier run, and
+          # `coldforge new` refuses a folder that is not empty.
+          rm -rf target/islands-app
+          cargo run --locked -p coldforge-cli -- new target/islands-app --islands --coldforge-path crates/coldforge
+          # The shared target folder reuses hello's release build of the dependencies.
+          (cd target/islands-app && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release)
+          (cd target/islands-app && PORT=3001 "$GITHUB_WORKSPACE/target/release/islands-app" &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3001/ > /dev/null && break; sleep 1; done
+          cd examples/hello/tests/browser
+          node new-islands.mjs http://127.0.0.1:3001
 
   # Single required check for the branch ruleset. Add new jobs to `needs`.
   ci-result:
