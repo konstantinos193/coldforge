@@ -134,7 +134,7 @@ const CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.91"
 publish = false
 
 [dependencies]

@@ -46,4 +46,12 @@ workspace = true
 # The `#[action(client = ...)]` UI tests declare an island's stub and the form type it sends.
 coldforge-island.workspace = true
 serde.workspace = true
-trybuild = "=1.0.114"
+trybuild = "=1.0.126"
+
+# The compile-fail snapshots include rustc's "other types implement this trait" lists, which change
+# with the enabled features. trybuild builds the cases with the features of this test binary, and a
+# workspace run unifies `island` in, so the snapshots are taken with it on and the test needs it:
+# `cargo test -p coldforge --features island --test ui`.
+[[test]]
+name = "ui"
+required-features = ["runtime", "island"]

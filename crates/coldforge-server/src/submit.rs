@@ -370,10 +370,10 @@ where
         };
     }
 
-    if response.extensions_mut().remove::<Back>().is_some() {
-        if let Some(location) = page.and_then(|page| HeaderValue::try_from(page).ok()) {
-            response.headers_mut().insert(header::LOCATION, location);
-        }
+    if response.extensions_mut().remove::<Back>().is_some()
+        && let Some(location) = page.and_then(|page| HeaderValue::try_from(page).ok())
+    {
+        response.headers_mut().insert(header::LOCATION, location);
     }
     response
 }

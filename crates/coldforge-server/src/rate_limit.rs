@@ -113,12 +113,12 @@ fn limiter() -> &'static Limiter {
 
 /// The middleware: limit `POST /_cf/action/...` per client.
 pub(crate) async fn layer(request: Request, next: Next) -> Response {
-    if request.method() == Method::POST && request.uri().path().starts_with(ACTION_PREFIX) {
-        if let Some(ip) = crate::client_ip::client_ip(request.headers(), request.extensions()) {
-            if let Err(wait) = limiter().check(ip, Instant::now()) {
-                return too_many(wait);
-            }
-        }
+    if request.method() == Method::POST
+        && request.uri().path().starts_with(ACTION_PREFIX)
+        && let Some(ip) = crate::client_ip::client_ip(request.headers(), request.extensions())
+        && let Err(wait) = limiter().check(ip, Instant::now())
+    {
+        return too_many(wait);
     }
     next.run(request).await
 }

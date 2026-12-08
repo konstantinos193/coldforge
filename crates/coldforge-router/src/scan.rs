@@ -260,13 +260,13 @@ impl Scanner {
             return;
         };
         for item in &file.items {
-            if let syn::Item::Fn(function) = item {
-                if has_attribute(&function.attrs, "action") {
-                    self.app.actions.push(ActionRoute {
-                        module,
-                        name: function.sig.ident.to_string(),
-                    });
-                }
+            if let syn::Item::Fn(function) = item
+                && has_attribute(&function.attrs, "action")
+            {
+                self.app.actions.push(ActionRoute {
+                    module,
+                    name: function.sig.ident.to_string(),
+                });
             }
         }
     }
@@ -276,27 +276,27 @@ impl Scanner {
             return Ok(());
         };
         for item in &file.items {
-            if let syn::Item::Fn(function) = item {
-                if function.sig.ident == "metadata" {
-                    if matches!(function.vis, syn::Visibility::Inherited)
-                        || function
-                            .sig
-                            .inputs
-                            .iter()
-                            .any(|arg| matches!(arg, syn::FnArg::Receiver(_)))
-                        || !function.sig.generics.params.is_empty()
-                    {
-                        return Err(RouterError::new(format!(
-                            "{}: metadata must be `pub fn metadata() -> Metadata` or its async equivalent",
-                            self.app.modules[module].display
-                        )));
-                    }
-                    self.app.metadata.push((
-                        module,
-                        function.sig.asyncness.is_some(),
-                        function.sig.inputs.len(),
-                    ));
+            if let syn::Item::Fn(function) = item
+                && function.sig.ident == "metadata"
+            {
+                if matches!(function.vis, syn::Visibility::Inherited)
+                    || function
+                        .sig
+                        .inputs
+                        .iter()
+                        .any(|arg| matches!(arg, syn::FnArg::Receiver(_)))
+                    || !function.sig.generics.params.is_empty()
+                {
+                    return Err(RouterError::new(format!(
+                        "{}: metadata must be `pub fn metadata() -> Metadata` or its async equivalent",
+                        self.app.modules[module].display
+                    )));
                 }
+                self.app.metadata.push((
+                    module,
+                    function.sig.asyncness.is_some(),
+                    function.sig.inputs.len(),
+                ));
             }
         }
         Ok(())

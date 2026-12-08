@@ -15,7 +15,7 @@
 use std::{io, sync::OnceLock};
 
 use axum::http::{HeaderMap, HeaderValue, header};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -35,13 +35,18 @@ static KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
 
 fn configured_key(required: bool) -> io::Result<Option<[u8; 32]>> {
     let problem = match std::env::var("COLDFORGE_SECRET") {
-        Ok(secret) if secret.len() >= 32 => return Ok(Some(Sha256::digest(secret).into())),
+        Ok(secret) if secret.len() >= 32 => return Ok(Some(secret_key(&secret))),
         Ok(_) => "COLDFORGE_SECRET must contain at least 32 bytes",
         Err(std::env::VarError::NotPresent) if !required => return Ok(None),
         Err(std::env::VarError::NotPresent) => "COLDFORGE_SECRET is required in production",
         Err(std::env::VarError::NotUnicode(_)) => "COLDFORGE_SECRET must be UTF-8",
     };
     Err(io::Error::new(io::ErrorKind::InvalidInput, problem))
+}
+
+/// The key behind tokens and sessions: the SHA-256 of `COLDFORGE_SECRET`.
+fn secret_key(secret: &str) -> [u8; 32] {
+    Sha256::digest(secret).into()
 }
 
 /// Check the configured secret before accepting requests and initialize the process key.
@@ -83,7 +88,7 @@ pub(crate) fn random<const N: usize>() -> Option<[u8; N]> {
 
 fn mac(key: &[u8; 32], nonce: &[u8]) -> Option<HmacSha256> {
     // HMAC takes keys of any length, so this is always `Some`.
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).ok()?;
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).ok()?;
     mac.update(b"coldforge-csrf:");
     mac.update(nonce);
     Some(mac)
@@ -233,14 +238,16 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     if digits.len() != N * 2 {
         return None;
     }
+    // The length check above leaves no remainder.
+    let (pairs, _) = digits.as_chunks::<2>();
     let mut out = [0; N];
-    for (byte, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
+    for (byte, &[high, low]) in out.iter_mut().zip(pairs) {
         let digit = |c: u8| {
             char::from(c)
                 .to_digit(16)
                 .and_then(|d| u8::try_from(d).ok())
         };
-        *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
+        *byte = (digit(high)? << 4) | digit(low)?;
     }
     Some(out)
 }
@@ -319,6 +326,22 @@ mod tests {
         assert_eq!(plain, "cf_csrf=t; Path=/; HttpOnly; SameSite=Lax");
         let secure = set_cookie("t", true).unwrap();
         assert_eq!(secure, "cf_csrf=t; Path=/; HttpOnly; SameSite=Lax; Secure");
+    }
+
+    /// Tokens minted before an upgrade of the hash crates must still verify, so the key and the tag
+    /// are pinned to what sha2 0.10 and hmac 0.12 produced (and Python's `hmac` agrees).
+    #[test]
+    fn key_and_tag_match_the_values_before_the_crypto_upgrade() {
+        let key = secret_key("0123456789abcdef0123456789abcdef");
+        assert_eq!(
+            hex(&key),
+            "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9"
+        );
+        let tag = mac(&key, &[9; NONCE_LEN]).unwrap().finalize().into_bytes();
+        assert_eq!(
+            hex(&tag),
+            "311b4144df5742ee56c0ddb2a893528e6d45551c1c34517ca630ed94c845b4bb"
+        );
     }
 
     #[test]
