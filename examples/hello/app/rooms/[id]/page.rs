@@ -1,5 +1,7 @@
 use coldforge::prelude::*;
 
+use hello_islands::{Counter, CounterProps};
+
 use crate::components::{Card, CardProps};
 use crate::{AppState, BookingForm};
 
@@ -16,13 +18,15 @@ async fn page(
             <p>{&room.description}</p>
             <p>"Sleeps " {room.beds} "."</p>
         </Card>
+        <h3>"Guests"</h3>
+        <Counter start={1} />
         <h3>"Ask to book it"</h3>
         <ActionForm action={request_booking}>
             {form.message().map(|message| view! { <p class="error">{message}</p> })}
             <input type="hidden" name="room" value={id} />
-            <label>"Name " <input name="name" value={form.old("name")} /></label>
+            <label>"Name " <input name="name" value={form.old("name")} aria-invalid={form.error("name").map(|_| "true")} /></label>
             {form.error("name").map(|error| view! { <p class="error">{error}</p> })}
-            <label>"Nights " <input name="nights" inputmode="numeric" value={form.old("nights")} /></label>
+            <label>"Nights " <input name="nights" inputmode="numeric" value={form.old("nights")} aria-invalid={form.error("nights").map(|_| "true")} /></label>
             {form.error("nights").map(|error| view! { <p class="error">{error}</p> })}
             <button>"Ask"</button>
         </ActionForm>

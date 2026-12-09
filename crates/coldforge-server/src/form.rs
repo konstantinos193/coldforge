@@ -24,6 +24,11 @@ use crate::Action;
 /// and [`Redirect::back`](crate::Redirect::back) goes. Read errors and old input on the page with
 /// [`FormState`](crate::FormState).
 ///
+/// The form carries a `data-cf-form` attribute. On a page that loads the islands script, the
+/// script posts the form with `fetch` instead of navigating and swaps in the page the server
+/// answers with, so islands and the visitor's place on the page survive; anything it cannot show
+/// is posted natively. Without that script nothing changes.
+///
 /// `action` takes only an action, never a URL string, so a form cannot post somewhere nothing
 /// answers.
 ///
@@ -44,6 +49,8 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
     if files {
         out.attribute("enctype", "multipart/form-data");
     }
+    // The islands script finds the form by this, and posts it with `fetch`.
+    out.raw(" data-cf-form");
     attributes
         .remove("method")
         .remove("action")
@@ -187,7 +194,7 @@ mod tests {
         .into_html();
         assert_eq!(
             html,
-            r#"<form method="post" action="/_cf/action/0123456789abcdef">&lt;fields&gt;</form>"#
+            r#"<form method="post" action="/_cf/action/0123456789abcdef" data-cf-form>&lt;fields&gt;</form>"#
         );
     }
 
@@ -202,7 +209,7 @@ mod tests {
         .into_html();
         assert_eq!(
             html,
-            r#"<form method="post" action="/_cf/action/0123456789abcdef" enctype="multipart/form-data"></form>"#
+            r#"<form method="post" action="/_cf/action/0123456789abcdef" enctype="multipart/form-data" data-cf-form></form>"#
         );
     }
 
@@ -219,7 +226,7 @@ mod tests {
         assert!(form.has_slot());
         assert_eq!(
             form.fill_slot(View::text("page")).into_html(),
-            r#"<form method="post" action="/_cf/action/0123456789abcdef">page</form>"#
+            r#"<form method="post" action="/_cf/action/0123456789abcdef" data-cf-form>page</form>"#
         );
     }
 }
