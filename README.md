@@ -297,6 +297,28 @@ By default an island starts as soon as the page loads. `#[island(load = "...")]`
 
 The wasm is fetched only when the first island on the page is due, so a page whose islands all wait downloads none of it until then. `examples/hello` shows both at `/counter/lazy`, and `"idle"` at `/counter/idle`.
 
+#### Using JavaScript from an island
+
+An island can call JavaScript through wasm-bindgen, inline or from a file in the islands crate:
+
+```rust
+// islands/src/lib.rs
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(inline_js = "export function beep() { new Audio('/beep.mp3').play(); }")]
+extern "C" {
+    fn beep();
+}
+
+// islands/js/clipboard.js is an ES module; "/" is the islands crate's root.
+#[wasm_bindgen(module = "/js/clipboard.js")]
+extern "C" {
+    fn copy(text: &str);
+}
+```
+
+Each snippet and file is served as a module of its own under `/_cf/islands/snippets/`, with a content hash in the name and a long cache lifetime, and the island script imports it from there. Editing the file rebuilds the islands. There is no bundler, so a module cannot import another relative file (`./x.js`); the build fails and says so. Keep to one file per module, or import an absolute URL. Each module adds a request the first time an island loads, so a large library belongs in an npm island instead.
+
 #### Calling actions from islands
 
 An island calls a server `#[action]` through a stub that names the action and the form it reads. The islands crate cannot see the server's code, so the stub lives there, and the action points back at it:

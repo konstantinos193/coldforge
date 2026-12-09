@@ -2,11 +2,15 @@
 //!
 //! [`build`] runs a nested `cargo rustc` for `wasm32-unknown-unknown` with its own target
 //! directory (so it never waits on the lock of the build that runs this script), passes the
-//! result through wasm-bindgen, and writes two files under a content hash:
+//! result through wasm-bindgen, and writes its files under content hashes:
 //!
 //! - `/_cf/islands.<hash>.wasm`, the islands;
 //! - `/_cf/islands.<hash>.js`, wasm-bindgen's glue plus a few lines that load the wasm and start
-//!   every `<cf-island>` on the page.
+//!   every `<cf-island>` on the page;
+//! - `/_cf/islands/snippets/<hash>.js`, one per JavaScript module the islands import with
+//!   `#[wasm_bindgen(inline_js = ...)]` or `#[wasm_bindgen(module = "/js/x.js")]`. The glue's
+//!   import specifiers are rewritten to these absolute URLs, so the browser loads them as the
+//!   ES modules they are. A module cannot import other relative files (there is no bundler).
 //!
 //! Every source file the wasm was built from is reported with `cargo:rerun-if-changed`, so an
 //! edit to an island (or to Coldforge's runtime) rebuilds it, and nothing else does.
@@ -30,12 +34,28 @@ pub(crate) struct Bundle {
     pub script: String,
 }
 
-/// Wrap wasm-bindgen's output: hash and write both files to `out_dir`, and add the code that
-/// starts the islands to the glue.
+/// A JavaScript module the glue imports: an inline snippet or a `module = "..."` file.
 #[cfg(any(feature = "islands", test))]
-pub(crate) fn package(glue: &str, wasm: &[u8], out_dir: &Path) -> Result<Bundle, RouterError> {
+pub(crate) struct Module {
+    /// The specifier the glue imports it by, like `./snippets/<crate>-<hash>/inline0.js`.
+    pub specifier: String,
+    /// Its source.
+    pub source: String,
+}
+
+/// Wrap wasm-bindgen's output: hash and write the files to `out_dir`, point the glue's imports
+/// at the JavaScript modules' own URLs, and add the code that starts the islands.
+#[cfg(any(feature = "islands", test))]
+pub(crate) fn package(
+    glue: &str,
+    modules: &[Module],
+    wasm: &[u8],
+    out_dir: &Path,
+) -> Result<Bundle, RouterError> {
     let wasm_hash = sha256_hex(wasm);
     let wasm_url = format!("/_cf/islands.{}.wasm", &wasm_hash[..16]);
+    let (glue, module_assets) = embed_modules(glue, modules, out_dir)?;
+    let glue = glue.as_str();
     let js = format!("{glue}\n{}", boot(&wasm_url, &island_names(glue)));
     let js_hash = sha256_hex(js.as_bytes());
     let js_url = format!("/_cf/islands.{}.js", &js_hash[..16]);
@@ -45,25 +65,120 @@ pub(crate) fn package(glue: &str, wasm: &[u8], out_dir: &Path) -> Result<Bundle,
     write_if_changed(&js_file, js.as_bytes())?;
     write_if_changed(&wasm_file, wasm)?;
 
-    let asset = |url: &str, file: &Path, digest: &str| {
-        let source = file.to_string_lossy();
-        let etag = format!("W/\"{digest}\"");
-        quote! {
-            ::coldforge::__private::StaticAsset {
-                path: #url,
-                bytes: include_bytes!(#source),
-                etag: #etag,
-                immutable: true,
-            }
-        }
-    };
+    let mut assets = vec![
+        asset(&js_url, &js_file, &js_hash),
+        asset(&wasm_url, &wasm_file, &wasm_hash),
+    ];
+    assets.extend(
+        module_assets
+            .iter()
+            .map(|module| asset(&module.url, &module.file, &module.digest)),
+    );
     Ok(Bundle {
-        assets: vec![
-            asset(&js_url, &js_file, &js_hash),
-            asset(&wasm_url, &wasm_file, &wasm_hash),
-        ],
+        assets,
         script: js_url,
     })
+}
+
+/// An embedded, content-hashed file.
+#[cfg(any(feature = "islands", test))]
+fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
+    let source = file.to_string_lossy();
+    let etag = format!("W/\"{digest}\"");
+    quote! {
+        ::coldforge::__private::StaticAsset {
+            path: #url,
+            bytes: include_bytes!(#source),
+            etag: #etag,
+            immutable: true,
+        }
+    }
+}
+
+/// A JavaScript module written to disk: where it is served, its file and its digest.
+#[cfg(any(feature = "islands", test))]
+struct EmbeddedModule {
+    url: String,
+    file: std::path::PathBuf,
+    digest: String,
+}
+
+/// Write each JavaScript module to `out_dir` and replace its import specifier in the glue with
+/// its content-hashed URL. Returns the new glue and each module's URL, file and digest.
+#[cfg(any(feature = "islands", test))]
+fn embed_modules(
+    glue: &str,
+    modules: &[Module],
+    out_dir: &Path,
+) -> Result<(String, Vec<EmbeddedModule>), RouterError> {
+    let mut glue = glue.to_owned();
+    let mut files: Vec<EmbeddedModule> = Vec::new();
+    for module in modules {
+        if let Some(import) = relative_import(&module.source) {
+            return Err(RouterError::new(format!(
+                "the JavaScript module `{}` imports `{import}`: islands load each module as one \
+                 file, so a module cannot import another relative file. Inline what it needs, or \
+                 import an absolute URL",
+                module.specifier
+            )));
+        }
+        let digest = sha256_hex(module.source.as_bytes());
+        let url = format!("/_cf/islands/snippets/{}.js", &digest[..16]);
+        let file = out_dir.join(format!("coldforge_snippet_{}.js", &digest[..16]));
+        write_if_changed(&file, module.source.as_bytes())?;
+        // The specifier is a string literal, in either quote style, wherever the glue uses it.
+        let mut found = false;
+        for quote in ['\'', '"'] {
+            let literal = format!("{quote}{}{quote}", module.specifier);
+            found |= glue.contains(&literal);
+            glue = glue.replace(&literal, &format!("{quote}{url}{quote}"));
+        }
+        if !found {
+            return Err(RouterError::new(format!(
+                "the glue does not import the JavaScript module `{}`",
+                module.specifier
+            )));
+        }
+        if !files.iter().any(|known| known.url == url) {
+            files.push(EmbeddedModule { url, file, digest });
+        }
+    }
+    if glue.contains("./snippets/") {
+        return Err(RouterError::new(
+            "the glue still imports a `./snippets/` module that was not embedded",
+        ));
+    }
+    Ok((glue, files))
+}
+
+/// The first relative specifier (`./x`, `../x`) a module imports or re-exports, if any. A rough
+/// scan for `from "."`, `import "."` and `import(".")`, which can also match inside a string
+/// or comment; refusing then is the safe side.
+#[cfg(any(feature = "islands", test))]
+fn relative_import(source: &str) -> Option<String> {
+    for keyword in ["from", "import"] {
+        for (at, _) in source.match_indices(keyword) {
+            let before = source[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
+                continue;
+            }
+            let rest = source[at + keyword.len()..].trim_start();
+            let rest = rest.strip_prefix('(').map_or(rest, str::trim_start);
+            let Some(quote) = rest
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '\'' | '"' | '`'))
+            else {
+                continue;
+            };
+            let literal = &rest[1..];
+            if literal.starts_with("./") || literal.starts_with("../") {
+                let end = literal.find(quote).unwrap_or(literal.len());
+                return Some(literal[..end].to_owned());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(any(feature = "islands", test))]
@@ -143,11 +258,11 @@ pub(crate) fn build(root: &Path, out_dir: &Path) -> Result<Option<Bundle>, Route
     let release = std::env::var("PROFILE").is_ok_and(|profile| profile == "release");
     let target_dir = wasm::target_dir(out_dir);
     let wasm = wasm::compile(&manifest, &target_dir, release)?;
-    let (glue, mut bytes) = wasm::bindgen(&wasm, release)?;
+    let (glue, modules, mut bytes) = wasm::bindgen(&wasm, release)?;
     if release {
         bytes = wasm::optimize(bytes, &target_dir);
     }
-    package(&glue, &bytes, out_dir).map(Some)
+    package(&glue, &modules, &bytes, out_dir).map(Some)
 }
 
 #[cfg(feature = "islands")]
@@ -157,6 +272,7 @@ mod wasm {
     use std::process::{Command, Stdio};
 
     use crate::RouterError;
+    use crate::islands::Module;
 
     /// The custom profile the islands build with, defined through the environment so the app's
     /// own manifest needs none. Apps can tune it with `[profile.cfislands]`.
@@ -318,7 +434,10 @@ mod wasm {
     }
 
     /// Run wasm-bindgen on `wasm`: the JavaScript glue (an ES module) and the final wasm.
-    pub(super) fn bindgen(wasm: &Path, release: bool) -> Result<(String, Vec<u8>), RouterError> {
+    pub(super) fn bindgen(
+        wasm: &Path,
+        release: bool,
+    ) -> Result<(String, Vec<Module>, Vec<u8>), RouterError> {
         let failed = |e: &dyn std::fmt::Display| {
             RouterError::new(format!("wasm-bindgen failed on {}: {e:#}", wasm.display()))
         };
@@ -332,20 +451,30 @@ mod wasm {
             .web(true)
             .map_err(|e| failed(&e))?;
         let mut output = bindgen.generate_output().map_err(|e| failed(&e))?;
-        // Every crate gets an entry, usually with no snippets in it.
-        let inline_js = output
-            .snippets()
-            .values()
-            .any(|snippets| !snippets.is_empty());
-        if inline_js || !output.local_modules().is_empty() {
-            return Err(RouterError::new(
-                "islands cannot use `#[wasm_bindgen(module = ...)]` or inline JavaScript yet: \
-                 the islands script is a single file",
-            ));
+        // JavaScript the islands import: inline snippets, per crate and in order, then the files
+        // named by `module = "..."`. wasm-bindgen names them as the glue imports them.
+        let mut modules: Vec<Module> = Vec::new();
+        for (crate_id, snippets) in output.snippets() {
+            for (index, source) in snippets.iter().enumerate() {
+                modules.push(Module {
+                    specifier: format!("./snippets/{crate_id}/inline{index}.js"),
+                    source: source.clone(),
+                });
+            }
         }
+        let mut local: Vec<Module> = output
+            .local_modules()
+            .iter()
+            .map(|(path, source)| Module {
+                specifier: format!("./snippets/{path}"),
+                source: source.clone(),
+            })
+            .collect();
+        local.sort_by(|a, b| a.specifier.cmp(&b.specifier));
+        modules.extend(local);
         let glue = output.js().to_owned();
         let bytes = output.wasm_mut().emit_wasm();
-        Ok((glue, bytes))
+        Ok((glue, modules, bytes))
     }
 
     /// Shrink the wasm with binaryen's `wasm-opt -Oz` when it is installed (or named by
@@ -413,6 +542,78 @@ mod wasm {
                 split_escaped(r"C:\a\b.rs C:\my\ app\c.rs  /x/y.rs"),
                 [r"C:\a\b.rs", r"C:\my app\c.rs", "/x/y.rs"]
             );
+        }
+
+        /// An island crate using both kinds of JavaScript, built for real: wasm-bindgen's glue
+        /// imports them, and they come out as embedded files the glue points at.
+        #[test]
+        #[allow(clippy::unwrap_used)] // Tests: panics are failures.
+        fn an_island_crate_with_javascript_builds_and_embeds_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::create_dir_all(root.join("js")).unwrap();
+            std::fs::write(
+                root.join("Cargo.toml"),
+                "[package]\nname = \"snippet-islands\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+                 [lib]\ncrate-type = [\"cdylib\"]\n\
+                 [dependencies]\nwasm-bindgen = \"=0.2.130\"\n[workspace]\n",
+            )
+            .unwrap();
+            // The repository's lockfile pins the dependencies, so this resolves offline too.
+            let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+            if let Ok(lock) = std::fs::read(lock) {
+                std::fs::write(root.join("Cargo.lock"), lock).unwrap();
+            }
+            std::fs::write(
+                root.join("src/lib.rs"),
+                r#"use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(inline_js = "export function inline_answer() { return 42; }")]
+extern "C" {
+    fn inline_answer() -> u32;
+}
+
+#[wasm_bindgen(module = "/js/greet.js")]
+extern "C" {
+    fn greet(name: &str) -> String;
+}
+
+#[wasm_bindgen]
+pub fn run() -> String {
+    format!("{} {}", greet("island"), inline_answer())
+}
+"#,
+            )
+            .unwrap();
+            let greet = "export function greet(name) { return `hello ${name}`; }\n";
+            std::fs::write(root.join("js/greet.js"), greet).unwrap();
+
+            let target = root.join("target");
+            let wasm = compile(&root.join("Cargo.toml"), &target, true).unwrap();
+            // Editing the JavaScript file must rebuild: cargo is told about it.
+            let dep_info = std::fs::read_to_string(wasm.with_extension("d")).unwrap();
+            assert!(dep_info.contains("greet.js"), "{dep_info}");
+
+            let (glue, modules, bytes) = bindgen(&wasm, true).unwrap();
+            assert_eq!(modules.len(), 2, "one inline snippet and one module");
+            assert!(modules.iter().any(|m| m.source.contains("inline_answer")));
+            assert!(modules.iter().any(|m| m.source == greet));
+
+            let out = root.join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            let bundle = crate::islands::package(&glue, &modules, &bytes, &out).unwrap();
+            let js = std::fs::read_to_string(out.join("coldforge_islands.js")).unwrap();
+            assert!(!js.contains("./snippets/"), "{js}");
+            assert!(js.matches("/_cf/islands/snippets/").count() >= 2);
+            assert_eq!(bundle.assets.len(), 4);
+            // The files are the modules as written.
+            let embedded: Vec<String> = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("coldforge_snippet_"))
+                .collect();
+            assert_eq!(embedded.len(), 2, "{embedded:?}");
         }
 
         #[test]
@@ -493,7 +694,7 @@ mod tests {
     #[test]
     fn packages_both_files_under_content_hashes() {
         let out = tempfile::tempdir().unwrap();
-        let bundle = package(GLUE, b"\0asm-1", out.path()).unwrap();
+        let bundle = package(GLUE, &[], b"\0asm-1", out.path()).unwrap();
         assert!(bundle.script.starts_with("/_cf/islands.") && bundle.script.ends_with(".js"));
         let js = std::fs::read_to_string(out.path().join("coldforge_islands.js")).unwrap();
         assert!(js.starts_with(GLUE));
@@ -515,10 +716,113 @@ mod tests {
         assert!(bundle.assets[1].to_string().contains(wasm_url));
 
         // New wasm, new URLs for both: the script names the wasm it loads.
-        let again = package(GLUE, b"\0asm-2", out.path()).unwrap();
+        let again = package(GLUE, &[], b"\0asm-2", out.path()).unwrap();
         assert_ne!(again.script, bundle.script);
-        let same = package(GLUE, b"\0asm-2", out.path()).unwrap();
+        let same = package(GLUE, &[], b"\0asm-2", out.path()).unwrap();
         assert_eq!(same.script, again.script);
+    }
+
+    const SNIPPET_GLUE: &str = "import * as __wbg_star0 from './snippets/app-1/inline0.js';\n\
+        import { greet } from \"./snippets/app-1/js/greet.js\";\n\
+        export function __cf_island_Counter(element) {}\n\
+        imports['./snippets/app-1/inline0.js'] = __wbg_star0;";
+
+    fn modules(inline: &str, greet: &str) -> Vec<Module> {
+        vec![
+            Module {
+                specifier: "./snippets/app-1/inline0.js".into(),
+                source: inline.into(),
+            },
+            Module {
+                specifier: "./snippets/app-1/js/greet.js".into(),
+                source: greet.into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn javascript_modules_are_embedded_under_their_own_hashed_urls() {
+        let out = tempfile::tempdir().unwrap();
+        let mods = modules("export const a = 1;", "export function greet() {}");
+        let bundle = package(SNIPPET_GLUE, &mods, b"\0asm", out.path()).unwrap();
+        let js = std::fs::read_to_string(out.path().join("coldforge_islands.js")).unwrap();
+        assert!(!js.contains("./snippets/"), "{js}");
+        // Both quote styles and the import object's key are rewritten.
+        assert_eq!(js.matches("/_cf/islands/snippets/").count(), 3);
+        assert_eq!(bundle.assets.len(), 4);
+        for (module, asset) in mods.iter().zip(&bundle.assets[2..]) {
+            let digest = sha256_hex(module.source.as_bytes());
+            let asset = asset.to_string();
+            assert!(asset.contains(&format!("/_cf/islands/snippets/{}.js", &digest[..16])));
+            assert!(asset.contains(&digest), "{asset}");
+            assert!(asset.contains("immutable : true"), "{asset}");
+            let file = out
+                .path()
+                .join(format!("coldforge_snippet_{}.js", &digest[..16]));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), module.source);
+        }
+    }
+
+    #[test]
+    fn editing_a_javascript_module_changes_the_script_url_too() {
+        let out = tempfile::tempdir().unwrap();
+        let before = package(SNIPPET_GLUE, &modules("a", "b"), b"\0asm", out.path()).unwrap();
+        let same = package(SNIPPET_GLUE, &modules("a", "b"), b"\0asm", out.path()).unwrap();
+        let edited = package(SNIPPET_GLUE, &modules("a", "c"), b"\0asm", out.path()).unwrap();
+        assert_eq!(before.script, same.script);
+        // The script imports the module by URL, so its own hash follows.
+        assert_ne!(before.script, edited.script);
+    }
+
+    #[test]
+    fn identical_modules_share_one_file() {
+        let out = tempfile::tempdir().unwrap();
+        let bundle = package(SNIPPET_GLUE, &modules("same", "same"), b"\0asm", out.path()).unwrap();
+        assert_eq!(bundle.assets.len(), 3);
+    }
+
+    #[test]
+    fn a_module_importing_a_relative_file_is_refused_clearly() {
+        let out = tempfile::tempdir().unwrap();
+        for source in [
+            "import { x } from './util.js';",
+            "export * from \"../shared.js\";",
+            "const m = await import('./lazy.js');",
+            "import './side-effect.js';",
+        ] {
+            let error = package(SNIPPET_GLUE, &modules("ok", source), b"\0asm", out.path())
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.contains("cannot import another relative file"),
+                "{error}"
+            );
+            assert!(error.contains("js/greet.js"), "{error}");
+        }
+        // Absolute URLs, bare names, `import.meta` and words that merely contain the keyword.
+        for source in [
+            "import { x } from 'https://cdn.example/x.js';",
+            "const a = important; const b = platform; // from home",
+            "const here = import.meta.url;",
+        ] {
+            assert!(relative_import(source).is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_module_the_glue_never_imports_is_an_error() {
+        let out = tempfile::tempdir().unwrap();
+        let error = package(
+            "export function f() {}",
+            &modules("a", "b"),
+            b"\0asm",
+            out.path(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("does not import"), "{error}");
     }
 
     #[test]

@@ -201,7 +201,11 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Smaller cuts: reply maps are lists rather than `BTreeMap`s, strings are sliced with `get` (indexing brings a panic message that formats with `char`'s `Debug`), and the error reporting in each island's `mount` is shared rather than copied.
   - In release builds, `wasm-opt -Oz` runs when it is installed (`COLDFORGE_WASM_OPT` names it, `off` skips it). It is optional because it saves only 3%, so nothing needs installing; when it fails, the build warns and keeps wasm-bindgen's output.
 - [ ] Smaller wasm, next: `core` is still 9.5 KB raw, mostly formatting for panic messages, which only a nightly `build-std` with immediate abort removes. dlmalloc is 7 KB, and a smaller allocator is worth measuring.
-- [ ] Left over: `#[wasm_bindgen(module = ...)]` and inline JavaScript in islands are refused (the script is one file).
+- [x] JavaScript from islands: `#[wasm_bindgen(inline_js = ...)]` and `#[wasm_bindgen(module = "/js/x.js")]` (a crate-relative file) work.
+  - Each snippet or module is embedded as a file of its own at `/_cf/islands/snippets/<hash>.js`, with the same immutable cache headers as the other island files, and the glue's import specifiers are rewritten to those URLs. The browser loads them as the ES modules they are, so no bundler or Node is involved. The hash follows the content, so an edit changes the script's URL as well; identical modules share one file.
+  - Editing a `module = "..."` file rebuilds: wasm-bindgen includes it with `include_str!`, so it is in the wasm's dep-info, which the build script already reports to cargo.
+  - Limit: a module cannot import another relative file (`./x.js`, `../x.js`), including `import()`. The build fails with an error naming the module and the import. Absolute URLs and bare names are left alone.
+  - Tests: unit tests for the rewrite (both quote styles, the import object's key, shared files, hashes, refused relative imports) and a build of a real island crate using both kinds of JavaScript, checking the embedded files and that cargo is told about the `.js` file. Hello's islands use no snippet, so its bundle is unchanged.
 
 ### M4: Dev loop
 
