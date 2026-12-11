@@ -1,6 +1,6 @@
 # Coldforge
 
-**File-based routing, one Rust binary, no Node in production, and React still usable where you need it.**
+**Pages, layouts and server actions in one Rust binary, with no Node in production.** If you know the Next.js App Router, you already know where the files go.
 
 [![CI](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml/badge.svg)](https://github.com/konstantinos193/coldforge/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
@@ -24,7 +24,9 @@
 
 ## The idea
 
-Pages are **cold**: rendered to HTML on the server, zero JavaScript by default. Only the parts you mark as islands **heat up** in the browser. When the ecosystem has something Rust does not (charts, rich text editors, date pickers), you drop in an npm component as an island instead of rewriting it.
+Pages are **cold**: rendered to HTML on the server, zero JavaScript by default. Only the parts you mark as islands **heat up** in the browser.
+
+Planned for M6, not built yet: when the ecosystem has something Rust does not (charts, rich text editors, date pickers), you will drop in an npm component as an island instead of rewriting it.
 
 ```rust
 use coldforge::prelude::*;
@@ -35,7 +37,6 @@ async fn page(Path(id): Path<u32>, db: State<Db>) -> Result<View> {
     Ok(view! {
         <h1>{room.name}</h1>
         <BookButton room_id={room.id} />
-        <JsIsland src="recharts:LineChart" props={room.occupancy} />
     })
 }
 ```
@@ -47,7 +48,7 @@ async fn page(Path(id): Path<u32>, db: State<Db>) -> Result<View> {
 3. **Conventions over configuration.** The `app/` folder is the router.
 4. **No waterfalls.** Every layout and page in a route loads in parallel.
 5. **One binary.** `coldforge build` produces a single executable with all assets embedded.
-6. **Do not fight npm.** Rust everywhere by default, npm components as an escape hatch.
+6. **Do not fight npm.** Rust everywhere by default, npm components as an escape hatch (planned, M6).
 7. **Stand on existing crates.** Axum, Tower, Tokio, serde. Write only what is new.
 
 ## Routing and rendering conventions
@@ -349,8 +350,8 @@ A required `[...slug]` field remains `Vec<String>` for compatibility. Supply at 
 | `coldforge-view` | `View` type, HTML rendering, escaping, streaming |
 | `coldforge-server` | Axum integration and request pipeline |
 | `coldforge-island` | Islands runtime: signals, server rendering of islands, hydration |
-| `coldforge-bridge` | npm islands: bundling and mounting React components |
-| `coldforge-cache` | Route and data cache, tags, revalidation |
+| `coldforge-bridge` | npm islands: bundling and mounting React components (planned, M6) |
+| `coldforge-cache` | Route and data cache, tags, revalidation (planned, M7) |
 | `coldforge-cli` | `coldforge new / dev / build / start / routes` |
 
 ## Roadmap
@@ -385,3 +386,5 @@ Licensed under either of
 at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+Next.js is a trademark of Vercel, Inc. Coldforge is not affiliated with or endorsed by Vercel.
