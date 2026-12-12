@@ -43,6 +43,8 @@ struct Node {
     subscribers: Vec<NodeId>,
     sources: Vec<NodeId>,
     owned: Vec<NodeId>,
+    /// Run before the node's next run and when it is disposed: see [`on_cleanup`].
+    cleanups: Vec<Box<dyn FnOnce()>>,
     dirty: bool,
 }
 
@@ -176,7 +178,7 @@ impl Runtime {
     /// Run a memo or effect: drop what its last run created, forget its old dependencies,
     /// and record new ones while it runs.
     fn run(&self, id: NodeId) {
-        let (compute, value, owned, sources) = {
+        let (compute, value, owned, sources, cleanups) = {
             let mut nodes = self.nodes.borrow_mut();
             let Some(node) = node_mut(&mut nodes, id) else {
                 return;
@@ -187,11 +189,15 @@ impl Runtime {
                 node.value.clone(),
                 std::mem::take(&mut node.owned),
                 std::mem::take(&mut node.sources),
+                std::mem::take(&mut node.cleanups),
             )
         };
         let Some(compute) = compute else {
             return;
         };
+        for cleanup in cleanups {
+            cleanup();
+        }
         for child in owned {
             self.dispose(child);
         }
@@ -214,7 +220,7 @@ impl Runtime {
     }
 
     fn dispose(&self, id: NodeId) {
-        let (owned, sources) = {
+        let (owned, sources, cleanups) = {
             let mut nodes = self.nodes.borrow_mut();
             let Some(node) = node_mut(&mut nodes, id) else {
                 return;
@@ -228,8 +234,12 @@ impl Runtime {
             (
                 std::mem::take(&mut node.owned),
                 std::mem::take(&mut node.sources),
+                std::mem::take(&mut node.cleanups),
             )
         };
+        for cleanup in cleanups {
+            cleanup();
+        }
         {
             let mut nodes = self.nodes.borrow_mut();
             for source in sources {
@@ -496,6 +506,40 @@ impl Scope {
     pub fn dispose(self) {
         with_runtime(|rt| rt.dispose(self.id));
     }
+
+    /// Run `f` with what it creates owned by this scope, wherever it is called from.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn within<R>(&self, f: impl FnOnce() -> R) -> R {
+        let owner = with_runtime(|rt| rt.owner.replace(Some(self.id)));
+        let result = f();
+        with_runtime(|rt| rt.owner.set(owner));
+        result
+    }
+}
+
+/// Whether something owns the code running now: an effect's run, or [`scope`].
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn has_owner() -> bool {
+    with_runtime(|rt| rt.owner.get().is_some())
+}
+
+/// Run `f` when the effect running now runs again, or when the scope or effect that owns the
+/// code running now is disposed. Use it to undo what an effect set up: a timer, a listener.
+///
+/// Returns `false`, and drops `f` without running it, when nothing owns the code running now
+/// (outside any effect or scope).
+pub fn on_cleanup(f: impl FnOnce() + 'static) -> bool {
+    with_runtime(|rt| {
+        let Some(owner) = rt.owner.get() else {
+            return false;
+        };
+        let mut nodes = rt.nodes.borrow_mut();
+        let Some(node) = node_mut(&mut nodes, owner) else {
+            return false;
+        };
+        node.cleanups.push(Box::new(f));
+        true
+    })
 }
 
 /// How many signals, memos, effects and scopes are alive on this thread. For tests.
@@ -508,6 +552,60 @@ pub fn live_nodes() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanups_run_before_a_rerun_and_on_dispose() {
+        let count = signal(0);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&log);
+        let ((), scope) = scope(move || {
+            effect(move || {
+                let n = count.get();
+                let seen = Rc::clone(&seen);
+                assert!(on_cleanup(move || seen.borrow_mut().push(n)));
+            });
+        });
+        count.set(1);
+        assert_eq!(*log.borrow(), [0]);
+        scope.dispose();
+        assert_eq!(*log.borrow(), [0, 1]);
+        count.set(2);
+        assert_eq!(
+            *log.borrow(),
+            [0, 1],
+            "a disposed effect cleans up once and stops"
+        );
+    }
+
+    #[test]
+    fn a_cleanup_with_no_owner_is_dropped() {
+        assert!(!on_cleanup(|| panic!("never runs")));
+    }
+
+    #[test]
+    fn within_makes_a_scope_own_what_is_created_elsewhere() {
+        let before = live_nodes();
+        let (list, outer) = scope(|| scope(|| ()).1);
+        let flag = signal(0);
+        effect(move || {
+            let _ = flag.get();
+            // Created during the effect's run but owned by `list`, so a rerun keeps it.
+            let ((), _item) = list.within(|| scope(|| drop(signal(1))));
+        });
+        let after_first = live_nodes();
+        flag.set(1);
+        assert_eq!(
+            live_nodes(),
+            after_first + 2,
+            "the first run's item survives the rerun"
+        );
+        outer.dispose();
+        assert_eq!(
+            live_nodes(),
+            before + 2,
+            "disposing the list's owner frees the list and its items: `flag` and the effect remain"
+        );
+    }
 
     #[test]
     fn signals_get_set_and_update() {

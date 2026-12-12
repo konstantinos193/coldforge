@@ -23,6 +23,8 @@
 //! - [`signal`] holds a value; [`memo`] derives one; [`effect`] runs code when they change.
 //! - In `view!`, `{signal}`, `{memo}` and `{move || ...}` are reactive text, and the same work as
 //!   attribute values. Anything else renders once, on the server.
+//! - A `{move || ...}` that returns a view (or an `Option` or `Vec` of views) shows, hides and
+//!   swaps markup; [`each`] keeps a keyed list in step with a signal.
 //! - `on:click={handler}` attaches a listener; the handler takes a [`web_sys::Event`].
 //! - Props are serialized into the page as JSON, so they must be `Serialize + Deserialize`.
 //! - [`ServerAction`] calls a server `#[action]` from an event handler, with [`spawn`].
@@ -41,12 +43,15 @@ mod json;
 mod reactive;
 #[doc(hidden)]
 pub use reactive::live_nodes;
-pub use reactive::{Memo, Scope, Signal, effect, memo, scope, signal, untrack};
+pub use reactive::{Memo, Scope, Signal, effect, memo, on_cleanup, scope, signal, untrack};
 
 /// The browser event passed to `on:` handlers.
 pub use web_sys::Event;
 
 mod render;
+
+mod each;
+pub use each::{Each, each};
 
 mod action;
 pub use action::{CallError, Done, FieldErrors, ServerAction, form_value, spawn};

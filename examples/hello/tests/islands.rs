@@ -115,7 +115,7 @@ async fn the_script_and_wasm_are_served_under_content_hashes() {
     let js = text(&script);
     assert!(js.contains(
         "const __cf_islands = { BookingFields: __cf_island_BookingFields, \
-         ClickCounter: __cf_island_ClickCounter, Counter: __cf_island_Counter, \
+         Checklist: __cf_island_Checklist, ClickCounter: __cf_island_ClickCounter, Counter: __cf_island_Counter, \
          IdleCounter: __cf_island_IdleCounter, VisibleCounter: __cf_island_VisibleCounter };"
     ));
 
@@ -148,6 +148,28 @@ async fn the_download_stays_under_budget() {
         wasm.body.len()
     );
     assert!(total < BUDGET, "{total} B is over the {BUDGET} B budget");
+}
+
+#[tokio::test]
+async fn a_list_renders_each_row_as_a_part_inside_the_part_that_shows_it() {
+    let page = get("/counter/list", false).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let html = text(&page);
+    // The part that shows or hides the list, the list's own part, then one part per row: the
+    // browser finds each row by its markers to match it by key.
+    assert!(
+        html.contains(
+            r#"</p><!--[--><ul><!--[--><!--[--><li data-id="1"><input type="checkbox" aria-label="Done"> <!--[-->Make the beds<!--]--> "#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<button type="button" class="remove">Remove</button></li><!--]--><!--]--></ul><!--]--><form>"#
+        ),
+        "{html}"
+    );
+    assert_eq!(html.matches(r#"<li data-id=""#).count(), 3, "{html}");
 }
 
 #[tokio::test]
