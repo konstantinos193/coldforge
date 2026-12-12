@@ -24,8 +24,9 @@ Last updated: 07/12/2026
 - CI on Linux, Windows and macOS: format, Clippy with warnings as errors, tests, docs, MSRV.
 - Project rules: CONTRIBUTING, GOVERNANCE, SECURITY, Code of Conduct, issue and pull request templates, CODEOWNERS, Dependabot.
 - License: MIT OR Apache-2.0.
-- MSRV: Rust 1.85, the first with edition 2024. Raised to 1.86 in M3: wasm-bindgen's post-processor needs it. Raised to 1.91 on 07/12/2026 to take every dependency at its latest stable release: notify 9 needs 1.91, and trybuild 1.0.126 and sha2 0.11.3 need 1.88. Let-chains are now allowed, and Clippy asks for them.
+- MSRV: Rust 1.85, the first with edition 2024. Raised to 1.86 in M3: wasm-bindgen's post-processor needs it. Raised to 1.91 on 07/12/2026 to take every dependency at its latest stable release: notify 9 needs 1.91, and trybuild 1.0.126 and sha2 0.11.3 need 1.88. Let-chains are now allowed, and Clippy asks for them. Raised to 1.100, the latest stable, on 12/12/2026, with every dependency, GitHub Action and test tool moved to its latest release at the same time.
 - Dependencies updated 07/12/2026: the RustCrypto 0.11 generation (sha2 0.11, hmac 0.13, chacha20poly1305 0.11) under CSRF tokens and sessions, toml 1, tower-http 0.7, base64 0.23, notify 9, trybuild 1.0.126. Tokens and session cookies from before the update still verify. Pre-releases (rustls 0.24.0-dev, multer 4.0.0-rc) stay out.
+- Dependencies updated 12/12/2026: every requirement raised to the latest release (tokio 1.54, axum 0.8.9, syn 3.0.10 and the rest), hyper-util 0.1.22, rustls 0.23.49, trybuild 1.0.127, the lockfile refreshed, `actions/checkout` and `actions/setup-node` v7, Playwright 1.66.
 - `view!` syntax: JSX-like, parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust.
 
 ### M1: Routing and SSR

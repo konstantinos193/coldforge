@@ -265,7 +265,7 @@ const CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.100"
 publish = false
 
 [dependencies]
@@ -284,7 +284,7 @@ const SQLITE_CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.100"
 publish = false
 
 [dependencies]
