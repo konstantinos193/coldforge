@@ -40,8 +40,10 @@ const START: &str = "PORT=8080 coldforge start";
 const ROUTES: &str = "coldforge routes
 METHOD  PATH  SOURCE
 GET, HEAD  /  app/page.rs
+not_found  /*  app/not_found.rs
 POST  /_cf/action/3de323734bba96e4  app/rooms/[id]/page.rs
 GET  /api/health  app/api/health/route.rs
+error  /rooms/*  app/rooms/error.rs
 GET, HEAD  /rooms/{id}  app/rooms/[id]/page.rs";
 
 #[page]
@@ -94,7 +96,8 @@ fn page() -> View {
             <h2 id="routes">"coldforge routes"</h2>
             <p>
                 "Prints every URL the app answers: pages, handlers from route.rs, and the stable "
-                "URL of each server action, with the file each one comes from."
+                "URL of each server action, with the file each one comes from. The not_found.rs and "
+                "error.rs pages are listed too, each with the URLs it covers."
             </p>
             <Code lang={Lang::Plain} file="Terminal" code={ROUTES} />
         </DocPage>

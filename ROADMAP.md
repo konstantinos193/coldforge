@@ -216,7 +216,8 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - A `GET` or `HEAD` to a URL no route takes shows the `not_found.rs` of the deepest folder matching its start, with status `404`. The request goes through a router mounting that file on its folder's URL, so layouts' `Path` extractors work as on a page there.
   - Redirects and form errors pass through. No boundary, or a boundary that fails too, sends the original response.
 - [ ] `loading.rs` and out-of-order streaming: the shell first, then `<Await>` blocks as they resolve (step 2).
-- [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL), and `coldforge routes` does not list boundaries.
+- [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL).
+- [x] `coldforge routes` lists the `not_found.rs` and `error.rs` boundaries, each with the URLs it covers (`not_found  /rooms/*  app/rooms/not_found.rs`).
 
 ### M6: npm bridge
 
