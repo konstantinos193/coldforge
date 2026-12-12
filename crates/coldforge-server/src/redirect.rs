@@ -39,10 +39,14 @@ pub struct Redirect {
 
 impl Redirect {
     /// Go to a page of this app with `303 See Other`.
+    ///
+    /// A route whose first segment is empty renders as `//segment`, which a browser reads as a
+    /// host on another site. Leading slashes, backslashes and tabs or line breaks (browsers
+    /// ignore those in a URL) are collapsed to one `/`, so the redirect stays on this site.
     pub fn to(route: impl AppRoute) -> Self {
         Self {
             status: StatusCode::SEE_OTHER,
-            location: route.to_string(),
+            location: on_site(route.to_string()),
             back: false,
         }
     }
@@ -62,7 +66,7 @@ impl Redirect {
     pub fn permanent(route: impl AppRoute) -> Self {
         Self {
             status: StatusCode::PERMANENT_REDIRECT,
-            location: route.to_string(),
+            location: on_site(route.to_string()),
             back: false,
         }
     }
@@ -90,6 +94,20 @@ impl Redirect {
     #[must_use]
     pub fn location(&self) -> &str {
         &self.location
+    }
+}
+
+/// Keep a rendered route on this site: a location that starts with `/` followed by another `/`
+/// or `\` (or a tab or line break a browser would skip) would be read as `//host`. Collapse that
+/// run to a single `/` rather than refuse, so a route with an empty segment still goes to a page
+/// of this app instead of answering an error. Anything else is returned as it is.
+fn on_site(location: String) -> String {
+    const SKIPPED: [char; 5] = ['/', '\\', '\t', '\r', '\n'];
+    match location.strip_prefix('/') {
+        Some(rest) if rest.starts_with(SKIPPED) => {
+            format!("/{}", rest.trim_start_matches(SKIPPED))
+        }
+        _ => location,
     }
 }
 
@@ -138,6 +156,26 @@ mod tests {
         let response = redirect.into_response();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(location(&response), Some("/rooms/1"));
+    }
+
+    #[test]
+    fn a_route_cannot_redirect_to_another_host() {
+        for (rendered, expected) in [
+            ("//evil.example", "/evil.example"),
+            ("///evil.example/x", "/evil.example/x"),
+            ("/\\evil.example", "/evil.example"),
+            ("/\t/evil.example", "/evil.example"),
+            ("//", "/"),
+            ("/a//b", "/a//b"),
+            ("/rooms/1", "/rooms/1"),
+        ] {
+            assert_eq!(
+                Redirect::to(Page(rendered)).location(),
+                expected,
+                "{rendered:?}"
+            );
+            assert_eq!(Redirect::permanent(Page(rendered)).location(), expected);
+        }
     }
 
     #[test]
