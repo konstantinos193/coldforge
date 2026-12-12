@@ -1,0 +1,53 @@
+error[E0277]: `&str` is not an action
+ --> tests/ui/fail/action_form_url.rs:5:40
+  |
+5 |     let _ = view! { <ActionForm action="/rooms">"Send"</ActionForm> };
+  |                                 ------ ^^^^^^^^ expected a function marked `#[action]`
+  |                                 |
+  |                                 required by a bound introduced by this call
+  |
+  = help: the trait `Action` is not implemented for `&str`
+  = note: mark the function with `#[action]` and put it in `page.rs`, `layout.rs` or `actions.rs` under `app/`
+note: required by a bound in `coldforge_server::form::ActionFormPropsBuilder::<A>::action`
+ --> $WORKSPACE/crates/coldforge-server/src/form.rs
+  |
+  | impl<A> ActionFormPropsBuilder<A> {
+  |     #[doc = "Set the action endpoint."]
+  |     pub fn action<B: Action>(self, action: B) -> ActionFormPropsBuilder<B> {
+  |                      ^^^^^^ required by this bound in `ActionFormPropsBuilder::<A>::action`
+
+error[E0599]: the method `__cf_build` exists for struct `coldforge_server::form::ActionFormPropsBuilder<&str>`, but its trait bounds were not satisfied
+ --> tests/ui/fail/action_form_url.rs:5:22
+  |
+5 |     let _ = view! { <ActionForm action="/rooms">"Send"</ActionForm> };
+  |                      ^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
+  |
+  = note: the following trait bounds were not satisfied:
+          `&str: Action`
+
+error[E0277]: `&str` is not an action
+ --> tests/ui/fail/action_form_url.rs:6:41
+  |
+6 |     let _ = view! { <ActionForm action={url}>"Send"</ActionForm> };
+  |                                 ------  ^^^ expected a function marked `#[action]`
+  |                                 |
+  |                                 required by a bound introduced by this call
+  |
+  = help: the trait `Action` is not implemented for `&str`
+  = note: mark the function with `#[action]` and put it in `page.rs`, `layout.rs` or `actions.rs` under `app/`
+note: required by a bound in `coldforge_server::form::ActionFormPropsBuilder::<A>::action`
+ --> $WORKSPACE/crates/coldforge-server/src/form.rs
+  |
+  | impl<A> ActionFormPropsBuilder<A> {
+  |     #[doc = "Set the action endpoint."]
+  |     pub fn action<B: Action>(self, action: B) -> ActionFormPropsBuilder<B> {
+  |                      ^^^^^^ required by this bound in `ActionFormPropsBuilder::<A>::action`
+
+error[E0599]: the method `__cf_build` exists for struct `coldforge_server::form::ActionFormPropsBuilder<&str>`, but its trait bounds were not satisfied
+ --> tests/ui/fail/action_form_url.rs:6:22
+  |
+6 |     let _ = view! { <ActionForm action={url}>"Send"</ActionForm> };
+  |                      ^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
+  |
+  = note: the following trait bounds were not satisfied:
+          `&str: Action`

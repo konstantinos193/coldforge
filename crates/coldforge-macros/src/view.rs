@@ -331,6 +331,7 @@ fn component_call(
 ) -> Option<TokenStream> {
     let mut props_path = path.path.clone();
     let last = props_path.segments.last_mut()?;
+    let action_form = last.ident == "ActionForm";
     last.ident = format_ident!("{}Props", last.ident, span = last.ident.span());
 
     let mut fields = Vec::new();
@@ -346,7 +347,7 @@ fn component_call(
                     ));
                     continue;
                 }
-                match prop(attribute) {
+                match prop(attribute, action_form) {
                     Ok(Some(field)) => fields.push(field),
                     Ok(None) => {}
                     Err(error) => errors.push(error),
@@ -382,7 +383,10 @@ fn component_call(
     Some(quote_spanned! {span=> #path(#builder #(#fields)* .__cf_build()) })
 }
 
-fn prop(attribute: &KeyedAttribute) -> syn::Result<Option<TokenStream>> {
+/// The builder call for one prop. `action_form` says the component is `ActionForm`, whose
+/// `action` takes a function marked `#[action]`: a string there is passed as written, so it meets
+/// the "is not an action" error instead of an unsolvable `Into::into`.
+fn prop(attribute: &KeyedAttribute, action_form: bool) -> syn::Result<Option<TokenStream>> {
     let not_ident = || {
         syn::Error::new(
             attribute.key.span(),
@@ -404,7 +408,11 @@ fn prop(attribute: &KeyedAttribute) -> syn::Result<Option<TokenStream>> {
                 lit: Lit::Str(text),
                 ..
             })) => {
-                quote_spanned! {text.span()=> ::core::convert::Into::into(#text) }
+                if action_form && ident == "action" {
+                    text.to_token_stream()
+                } else {
+                    quote_spanned! {text.span()=> ::core::convert::Into::into(#text) }
+                }
             }
             // Struct field values need no parentheses (and must not get them: they would
             // trigger `unused_parens` in the user's crate).
