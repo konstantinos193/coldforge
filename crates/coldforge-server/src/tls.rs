@@ -99,12 +99,30 @@ pub(crate) async fn serve(
     config: ServerConfig,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
+    serve_with(
+        listener,
+        router,
+        config,
+        crate::conn::Limits::DEFAULT,
+        shutdown,
+    )
+    .await
+}
+
+/// [`serve`] with other limits, for tests that cannot wait for the real ones.
+pub(crate) async fn serve_with(
+    listener: TcpListener,
+    router: Router,
+    config: ServerConfig,
+    limits: crate::conn::Limits,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(config));
     crate::conn::serve(
         listener,
         router,
         crate::conn::Accept::Tls(acceptor),
-        crate::conn::Limits::DEFAULT,
+        limits,
         shutdown,
     )
     .await
@@ -144,6 +162,7 @@ mod tests {
     use super::*;
     use rustls::pki_types::ServerName;
     use rustls::{ClientConfig, NamedGroup, RootCertStore};
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // A self-signed certificate for `localhost`, used by these tests only. Its key is public on
@@ -342,6 +361,70 @@ mod tests {
         let response = raw_over_tls(huge.as_bytes()).await;
         assert!(response.starts_with("HTTP/1.1 431"), "{response}");
         assert!(!response.contains("secret page"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_http2_connection_is_closed_but_a_busy_one_is_not() {
+        use crate::conn::Limits;
+        let limits = Limits {
+            header_read_timeout: Duration::from_millis(400),
+            ..Limits::DEFAULT
+        };
+        let router = Router::new()
+            .route("/", axum::routing::get(|| async { "idle soon" }))
+            .route(
+                "/slow",
+                axum::routing::get(|| async {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    "done"
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let config = config(Path::new(CERT), Path::new(KEY)).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_with(listener, router, config, limits, async {
+            let _ = stopped.await;
+        }));
+
+        let mut roots = RootCertStore::empty();
+        for cert in CertificateDer::pem_file_iter(CERT).unwrap() {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        let mut client =
+            ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        client.alpn_protocols = vec![b"h2".to_vec()];
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        let (requests, connection) = h2::client::handshake(tls).await.unwrap();
+        let driver = tokio::spawn(connection);
+        let get = |path: &str| {
+            axum::http::Request::get(format!("https://localhost{path}"))
+                .body(())
+                .unwrap()
+        };
+
+        // A request that outlasts the idle limit keeps the connection open.
+        let mut ready = requests.clone().ready().await.unwrap();
+        let (slow, _) = ready.send_request(get("/slow"), true).unwrap();
+        let slow = slow.await.unwrap();
+        assert_eq!(slow.status(), axum::http::StatusCode::OK);
+        let mut body = slow.into_body();
+        assert_eq!(body.data().await.unwrap().unwrap(), "done");
+
+        // Then, with nothing open, the server says GOAWAY and the connection ends.
+        let closed = tokio::time::timeout(Duration::from_secs(10), driver).await;
+        assert!(closed.is_ok(), "an idle HTTP/2 connection was not closed");
+        drop(requests);
+        let _ = stop.send(());
+        server.await.unwrap().unwrap();
     }
 
     #[tokio::test]

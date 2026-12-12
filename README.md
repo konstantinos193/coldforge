@@ -214,7 +214,7 @@ COLDFORGE_TLS_CERT=cert.pem COLDFORGE_TLS_KEY=key.pem ./my-app   # listening on 
 
 What the scanners on our production servers ask for (`/.env`, `/.git/config`, `/wp-login.php`, `/actuator/env`, `/_next/image`, `/../../etc/passwd`) gets a `404` from a Coldforge app: `public/` is embedded at build time, nothing is read from disk at runtime, and there is no PHP or remote image proxy. On top of that, with nothing to configure:
 
-- **Connections**, plain or HTTPS: the first request must start, and headers must arrive, within 10 s; headers over 64 KiB get `431`; at most 10,000 connections at once; HTTP/2 streams capped and Rapid Reset cut off. Form bodies get 30 s, uploads 120 s.
+- **Connections**, plain or HTTPS: the first request must start, and headers must arrive, within 10 s; headers over 64 KiB get `431`; at most 10,000 connections at once; the plain port speaks HTTP/1.1 only (no cleartext HTTP/2), while HTTP/2 comes with HTTPS and ALPN, where streams are capped, Rapid Reset is cut off and a connection with no request in flight for 10 s is closed with a GOAWAY. Form bodies get 30 s, uploads 120 s.
 - **Headers** on every response: a `Content-Security-Policy` on pages (scripts only from the site or with the response's nonce, no framing, no `<base>`, forms post only to the site), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and HSTS over HTTPS. Set a header yourself to replace Coldforge's.
 - **Actions** are rate limited per visitor (a burst of 20, then one per second), on top of the CSRF check.
 - **The build fails** if `public/` holds something that looks like a secret, a key, a database or a backup.

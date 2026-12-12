@@ -33,6 +33,8 @@ tokio = { workspace = true, features = ["sync", "time"] }
 # Already in the tree through axum. `serve()` drives connections with it directly, plain or TLS,
 # so both get the same header timeout and size limits.
 hyper-util = { version = "=0.1.21", features = ["server-auto", "server-graceful", "service", "tokio", "http1"] }
+# Already in the tree through axum: the body wrapper that counts a connection's requests in flight.
+http-body = "=1.1.0"
 toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
@@ -50,7 +52,5 @@ tls = ["hyper-util/http2", "dep:rustls", "dep:tokio-rustls"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "time", "test-util"] }
-# Already in the tree through axum: a request body that never finishes, for the body deadline test.
-http-body = "=1.1.0"
 # Already in the tree through hyper: an HTTP/2 client for the HTTPS tests.
 h2 = "=0.4.21"
