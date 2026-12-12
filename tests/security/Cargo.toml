@@ -1,0 +1,25 @@
+[package]
+name = "coldforge-security-tests"
+description = "Fixture app for the security audit: each Next.js advisory class tried against Coldforge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+coldforge = { path = "../../crates/coldforge" }
+serde.workspace = true
+tokio.workspace = true
+
+[build-dependencies]
+coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+tokio = { workspace = true, features = ["time", "io-util", "process"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

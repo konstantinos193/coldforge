@@ -587,6 +587,46 @@ mod tests {
     }
 
     #[test]
+    fn null_and_look_alike_origins_may_not_listen() {
+        // Next.js CVE-2026-27977 (null origin) and CVE-2025-48068 (dev server read by other
+        // sites): compile errors quote source code.
+        let head = |origin: &str| format!("GET /_cf/dev HTTP/1.1\r\nOrigin: {origin}\r\n\r\n");
+        let local = Address(SocketAddr::from((Ipv4Addr::LOCALHOST, 3000)));
+        for origin in [
+            "null",
+            "",
+            "http://localhost.evil.example:3000",
+            "http://evil.example:3000#localhost:3000",
+            "http://127.0.0.1.nip.io:3000",
+            "http://127.1:3000",
+            "http://0.0.0.0:3000",
+            "http://localhost:3000.evil.example",
+            "file://",
+        ] {
+            assert!(allowed_origin(&head(origin), &local).is_none(), "{origin}");
+        }
+    }
+
+    #[test]
+    fn listening_everywhere_still_refuses_public_sites() {
+        // With HOST=0.0.0.0 a phone on the LAN may listen, but a page served from a public
+        // address on port 3000 must not read compile errors from the developer's machine.
+        let head = |origin: &str| format!("GET /_cf/dev HTTP/1.1\r\nOrigin: {origin}\r\n\r\n");
+        let everywhere = Address(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 3000)));
+        assert!(allowed_origin(&head("http://192.168.1.3:3000"), &everywhere).is_some());
+        for origin in [
+            "http://203.0.113.9:3000",
+            "http://8.8.8.8:3000",
+            "http://[2001:db8::1]:3000",
+        ] {
+            assert!(
+                allowed_origin(&head(origin), &everywhere).is_none(),
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
     fn late_tabs_get_the_latest_state_but_never_a_reload() {
         let hub = Hub {
             events: broadcast::channel(4).0,
