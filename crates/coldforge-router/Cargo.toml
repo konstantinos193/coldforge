@@ -21,6 +21,7 @@ proc-macro2.workspace = true
 quote.workspace = true
 sha2.workspace = true
 syn.workspace = true
+toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 serde_json = { workspace = true, optional = true }
 wasm-bindgen-cli-support = { workspace = true, optional = true }
 
