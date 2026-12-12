@@ -28,6 +28,9 @@ fn save() -> &'static str {
     "Saved"
 }
 
+// Not an app: pretend the router mounted it.
+impl coldforge::__private::Mounted for save {}
+
 fn main() {
     let _ = view! { <Card title="Hello">"Content"</Card> };
     let _ = view! { <ActionForm action={save}>"Submit"</ActionForm> };

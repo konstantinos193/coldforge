@@ -15,6 +15,9 @@ fn Generic<'a, T: Render>(value: T, #[prop(default = "fallback")] label: &'a str
 #[action]
 fn save() {}
 
+// Not an app: pretend the router mounted it.
+impl coldforge::__private::Mounted for save {}
+
 #[test]
 fn optional_props_have_defaults_and_explicit_values_override_them() {
     assert_eq!(

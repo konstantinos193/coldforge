@@ -244,6 +244,22 @@ pub trait Action: Copy + Send + Sync + 'static {
     const PATH: &'static str;
 }
 
+/// Marks an [`Action`] as mounted by the router generated from `app/`.
+///
+/// The generated router implements it for every action it finds in `app/`. `#[action]` asserts
+/// it, so an action written anywhere else fails to build instead of answering `404` when its form
+/// is posted.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is an `#[action]` outside `app/`, so no route is mounted for it",
+    label = "this action would answer 404",
+    note = "move the function into `page.rs`, `layout.rs`, `route.rs` or `actions.rs` under `app/`, because the router only mounts actions it finds there"
+)]
+pub trait Mounted: Action {}
+
+/// Fails to compile unless `A` is [`Mounted`]. `#[action]` calls it for every action.
+#[doc(hidden)]
+pub const fn assert_mounted<A: Mounted>() {}
+
 /// The app's stylesheets, linked on every page by `<Head />`. The generated router attaches them
 /// to each request; they are the URL of the bundled `styles/` folder, when it has CSS.
 #[doc(hidden)]
