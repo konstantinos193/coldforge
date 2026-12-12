@@ -153,7 +153,11 @@ pub struct App {
 }
 
 impl App {
-    #[doc = "Print the stable route table, including source files and action endpoints."]
+    /// The stable route table: pages, handlers, action endpoints and the `not_found.rs` and
+    /// `error.rs` boundaries, each with its source file.
+    ///
+    /// A boundary's row names its kind in the method column and covers its folder's URL and
+    /// everything below it, written as `/rooms/*`.
     #[must_use]
     pub fn route_table(&self) -> String {
         let mut rows = Vec::new();
@@ -186,6 +190,21 @@ impl App {
                 format!("/_cf/action/{hash:016x}"),
                 "POST".to_owned(),
                 self.modules[action.module].display.as_str(),
+            ));
+        }
+        for boundary in &self.boundaries {
+            let kind = match boundary.kind {
+                BoundaryKind::NotFound => "not_found",
+                BoundaryKind::Error => "error",
+            };
+            let folder = Self::axum_paths(&boundary.segments)
+                .pop()
+                .unwrap_or_default();
+            let path = format!("{}/*", folder.trim_end_matches('/'));
+            rows.push((
+                path,
+                kind.to_owned(),
+                self.modules[boundary.module].display.as_str(),
             ));
         }
         rows.sort();

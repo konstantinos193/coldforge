@@ -3,7 +3,7 @@
 use std::process::Command;
 
 #[test]
-fn routes_prints_pages_handlers_and_stable_action_urls() {
+fn routes_prints_pages_handlers_boundaries_and_stable_action_urls() {
     let project = tempfile::tempdir().unwrap();
     let app = project.path().join("app");
     std::fs::create_dir(&app).unwrap();
@@ -14,6 +14,11 @@ fn routes_prints_pages_handlers_and_stable_action_urls() {
     .unwrap();
     std::fs::create_dir(app.join("api")).unwrap();
     std::fs::write(app.join("api/route.rs"), "pub fn get() {} pub fn post() {}").unwrap();
+    std::fs::write(app.join("not_found.rs"), "#[page] fn page() {}").unwrap();
+    std::fs::create_dir_all(app.join("rooms/[id]")).unwrap();
+    std::fs::write(app.join("rooms/[id]/page.rs"), "#[page] fn page() {}").unwrap();
+    std::fs::write(app.join("rooms/error.rs"), "#[page] fn page() {}").unwrap();
+    std::fs::write(app.join("rooms/[id]/not_found.rs"), "#[page] fn page() {}").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_coldforge"))
         .arg("routes")
         .arg(project.path())
@@ -32,6 +37,15 @@ fn routes_prints_pages_handlers_and_stable_action_urls() {
     );
     assert!(
         table.contains("POST  /_cf/action/d92516ef6ff92286  app/page.rs"),
+        "{table}"
+    );
+    assert!(table.contains("not_found  /*  app/not_found.rs"), "{table}");
+    assert!(
+        table.contains("error  /rooms/*  app/rooms/error.rs"),
+        "{table}"
+    );
+    assert!(
+        table.contains("not_found  /rooms/{id}/*  app/rooms/[id]/not_found.rs"),
         "{table}"
     );
     let output = Command::new(env!("CARGO_BIN_EXE_coldforge"))

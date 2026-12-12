@@ -336,7 +336,7 @@ Set `COLDFORGE_SKIP_ISLANDS=1` to build without compiling the islands: pages sti
 
 ### Inspecting routes and catch-all links
 
-Run `cargo run -p coldforge-cli -- routes examples/hello` to print the route table, including HTTP handlers and stable action URLs. From an installed CLI inside a project, use `coldforge routes`; an optional directory argument selects another project.
+Run `cargo run -p coldforge-cli -- routes examples/hello` to print the route table, including HTTP handlers, stable action URLs, and the `not_found.rs` and `error.rs` pages with the URLs each one covers (`not_found  /rooms/*  app/rooms/not_found.rs`). From an installed CLI inside a project, use `coldforge routes`; an optional directory argument selects another project.
 
 A required `[...slug]` field remains `Vec<String>` for compatibility. Supply at least one non-empty segment when constructing its `Route` variant. An empty vector builds the base URL (for example `/docs`), which does **not** match the required catch-all and can answer 404. Use `[[...slug]]` when an empty path should match. This contract is also included in the generated field's Rust documentation.
 
