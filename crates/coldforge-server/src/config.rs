@@ -41,6 +41,17 @@ impl FromStr for Mode {
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     server: FileServer,
+    /// Read at build time (`tailwind`, the Tailwind CLI), not by the server.
+    #[serde(rename = "styles")]
+    _styles: FileStyles,
+}
+
+/// `[styles]`: build settings, checked here only so a typo is still an error.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileStyles {
+    #[serde(rename = "tailwind")]
+    _tailwind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +208,26 @@ mod tests {
         assert_eq!(config.address().to_string(), "[::1]:8080");
         assert!(config.is_production());
         assert_eq!(config.shutdown_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn the_build_settings_under_styles_do_not_stop_the_server() {
+        let file = toml::from_str::<ConfigFile>(
+            "[server]
+port = 9000
+
+[styles]
+tailwind = \"bin/tailwindcss\"",
+        )
+        .unwrap();
+        assert_eq!(file.server.port, 9000);
+        assert!(
+            toml::from_str::<ConfigFile>(
+                "[styles]
+tailwnd = \"x\""
+            )
+            .is_err()
+        );
     }
 
     #[test]
