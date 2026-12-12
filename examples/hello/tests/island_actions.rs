@@ -273,7 +273,7 @@ async fn without_javascript_the_island_page_is_a_plain_form() {
     let cookie = cookie_set(&page, "cf_csrf").expect("the CSRF cookie");
     // The fields are an island, inside a real form that posts to the action.
     let action = format!(
-        r#"<form method="post" action="{}">"#,
+        r#"<form method="post" action="{}" data-cf-form>"#,
         <request_booking as Action>::PATH
     );
     assert!(page.body.contains(&action), "{}", page.body);

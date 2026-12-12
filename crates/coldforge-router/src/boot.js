@@ -56,20 +56,78 @@ const __cf_on_interaction = (island) => {
   );
 };
 
-for (const island of document.querySelectorAll("cf-island")) {
-  // An island inside another is hydrated by its parent.
-  if (island.parentElement && island.parentElement.closest("cf-island")) continue;
-  const when = island.dataset.load;
-  if (when === "visible" && __cf_seen && island.children.length > 0) {
-    for (const child of island.children) {
-      __cf_owner.set(child, island);
-      __cf_seen.observe(child);
+const __cf_scan = () => {
+  for (const island of document.querySelectorAll("cf-island")) {
+    // An island inside another is hydrated by its parent.
+    if (island.parentElement && island.parentElement.closest("cf-island")) continue;
+    const when = island.dataset.load;
+    if (when === "visible" && __cf_seen && island.children.length > 0) {
+      for (const child of island.children) {
+        __cf_owner.set(child, island);
+        __cf_seen.observe(child);
+      }
+    } else if (when === "idle") {
+      __cf_idle(() => __cf_start(island));
+    } else if (when === "interaction") {
+      __cf_on_interaction(island);
+    } else {
+      __cf_start(island);
     }
-  } else if (when === "idle") {
-    __cf_idle(() => __cf_start(island));
-  } else if (when === "interaction") {
-    __cf_on_interaction(island);
-  } else {
-    __cf_start(island);
   }
-}
+};
+__cf_scan();
+
+// `<ActionForm>`s (`data-cf-form`) post with `fetch` instead of navigating, so the page, its
+// islands and what the visitor has open survive. The answer is the page the plain post would
+// have shown (the redirect target, or the form again with its errors), and it replaces the
+// body. A submit an island already handled (`defaultPrevented`) is left alone. Anything this
+// cannot show (a network error, not HTML, 403, 413) is submitted natively instead.
+let __cf_busy = false;
+const __cf_native = (form, submitter) => {
+  if (submitter && submitter.name) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = submitter.name;
+    input.value = submitter.value;
+    form.append(input);
+  }
+  HTMLFormElement.prototype.submit.call(form);
+  __cf_busy = false;
+};
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (event.defaultPrevented || !form.matches("form[data-cf-form]")) return;
+  event.preventDefault();
+  if (__cf_busy) return;
+  __cf_busy = true;
+  const submitter = event.submitter;
+  const data = new FormData(form, submitter);
+  let res, doc;
+  try {
+    res = await fetch(form.action, {
+      method: "POST",
+      body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data),
+      credentials: "same-origin",
+      redirect: "follow",
+    });
+    if (!/html/.test(res.headers.get("content-type")) || res.status == 403 || res.status == 413)
+      throw 0;
+    doc = new DOMParser().parseFromString(await res.text(), "text/html");
+  } catch {
+    return __cf_native(form, submitter);
+  }
+  // A redirect is a new page: its address, from the top. Otherwise this is the form again at
+  // `/_cf/action/<hash>`, and the address stays.
+  if (res.redirected) {
+    history.replaceState({ cf: 1 }, "");
+    history.pushState({ cf: 1 }, "", res.url);
+  }
+  document.title = doc.title;
+  document.body.replaceWith(document.adoptNode(doc.body));
+  __cf_busy = false;
+  if (res.redirected) scrollTo(0, 0);
+  else document.querySelector('[aria-invalid="true"]')?.focus();
+  __cf_scan();
+});
+// Back and forward across pages this script swapped in: load the page that belongs there.
+addEventListener("popstate", (event) => event.state?.cf && location.reload());
