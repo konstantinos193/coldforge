@@ -146,7 +146,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
 - [ ] HTTP/2 idle timeout: a client that sends one request over HTTP/2 and then stays connected keeps its slot until keep-alive pings fail.
 - [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
 - [x] Config and deploy basics: `coldforge.toml` plus environment, production concurrency and handler deadlines, `/_cf/health` liveness, a bounded shutdown wait, and a distroless `Dockerfile` from `coldforge new`.
-- [ ] A database pattern: `coldforge new` with SQLite and sqlx, migrations included, in application state.
+- [x] A database pattern: `coldforge new --db sqlite` writes a project with sqlx (`=0.9.1`, runtime-checked queries so no `DATABASE_URL` is needed to build), a `migrations/` folder embedded with `sqlx::migrate!` and run at startup, the pool in `AppState`, a page that reads a table and an `#[action]` that writes it with bound parameters, `data/` ignored by git and Docker, and a `/data` volume in the Dockerfile.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
 - [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
 - [ ] Accept the hybrid `SecP384r1MLKEM1024` (RFC 10024) once rustls offers it, for clients that want ML-KEM's highest level, as the CIRG advises. rustls 0.23.48 has ML-KEM-1024 only without the classical half.

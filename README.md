@@ -20,7 +20,7 @@
 > coldforge dev
 > ```
 >
-> Then open <http://127.0.0.1:3000>, edit `app/page.rs` and save: the page rebuilds and reloads. For a bigger example, `cargo run -p hello` in this repository serves [examples/hello](examples/hello), with a booking form at `/rooms/1`.
+> Then open <http://127.0.0.1:3000>, edit `app/page.rs` and save: the page rebuilds and reloads. For an app with a database, `coldforge new my-app --db sqlite` adds sqlx and SQLite: a `migrations/` folder applied at startup, the pool in application state, a page that reads a table and an action that writes to it. For a bigger example, `cargo run -p hello` in this repository serves [examples/hello](examples/hello), with a booking form at `/rooms/1`.
 
 ## The idea
 

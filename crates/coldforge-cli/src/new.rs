@@ -13,6 +13,29 @@ pub enum Source {
     Path(PathBuf),
 }
 
+/// A database the new project is set up with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Database {
+    /// SQLite through sqlx, with migrations run at startup and the pool in application state.
+    Sqlite,
+}
+
+impl Database {
+    /// The database named on the command line after `--db`.
+    ///
+    /// # Errors
+    ///
+    /// When the name is not one the command knows.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "sqlite" => Ok(Self::Sqlite),
+            other => Err(format!(
+                "`{other}` is not a database coldforge new knows; use --db sqlite"
+            )),
+        }
+    }
+}
+
 const REPOSITORY: &str = "https://github.com/konstantinos193/coldforge";
 
 /// Create the project at `dir`. The package is named after the folder.
@@ -21,7 +44,7 @@ const REPOSITORY: &str = "https://github.com/konstantinos193/coldforge";
 ///
 /// When the name is not a valid package name, the folder exists and is not empty, or a file
 /// cannot be written.
-pub fn create(dir: &Path, source: &Source) -> Result<(), String> {
+pub fn create(dir: &Path, source: &Source, database: Option<Database>) -> Result<(), String> {
     let name = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -38,12 +61,17 @@ pub fn create(dir: &Path, source: &Source) -> Result<(), String> {
     let lib = name.replace('-', "_");
     let fill = |template: &str| {
         template
+            .replace("__SQLX_DEPENDENCY__", SQLX_DEPENDENCY)
             .replace("__NAME__", name)
             .replace("__LIB__", &lib)
             .replace("__DEPENDENCY__", &dependency)
             .replace("__BUILD_DEPENDENCY__", &build_dependency)
     };
-    for (path, template) in FILES {
+    let files = match database {
+        None => FILES.to_vec(),
+        Some(Database::Sqlite) => sqlite_files(),
+    };
+    for (path, template) in files {
         let path = dir.join(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -130,6 +158,46 @@ const FILES: &[(&str, &str)] = &[
     ("README.md", README_MD),
 ];
 
+/// The files of a project with SQLite: the plain project, with these changed or added.
+fn sqlite_files() -> Vec<(&'static str, &'static str)> {
+    let mut files: Vec<(&'static str, &'static str)> = FILES
+        .iter()
+        .map(|&(path, template)| match path {
+            "Cargo.toml" => (path, SQLITE_CARGO_TOML),
+            "Dockerfile" => (path, SQLITE_DOCKERFILE),
+            ".dockerignore" => (
+                path,
+                "/target
+/.git
+/data
+.env
+.env.*
+",
+            ),
+            ".gitignore" => (
+                path,
+                "/target
+/data
+.env
+.env.*
+",
+            ),
+            "src/lib.rs" => (path, SQLITE_LIB_RS),
+            "src/main.rs" => (path, SQLITE_MAIN_RS),
+            "app/page.rs" => (path, SQLITE_PAGE_RS),
+            "README.md" => (path, SQLITE_README_MD),
+            _ => (path, template),
+        })
+        .collect();
+    files.push(("src/db.rs", SQLITE_DB_RS));
+    files.push(("migrations/0001_create_notes.sql", SQLITE_MIGRATION));
+    files
+}
+
+/// The sqlx line of a generated `Cargo.toml`. Runtime-checked queries, so no `DATABASE_URL` is
+/// needed to build; `macros` is for `sqlx::migrate!`, which embeds `migrations/` in the binary.
+const SQLX_DEPENDENCY: &str = r#"sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }"#;
+
 const CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
 version = "0.1.0"
@@ -139,6 +207,27 @@ publish = false
 
 [dependencies]
 coldforge = __DEPENDENCY__
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+
+[build-dependencies]
+coldforge = __BUILD_DEPENDENCY__
+
+# This project is its own workspace, even when created inside another one.
+[workspace]
+"#;
+
+const SQLITE_CARGO_TOML: &str = r#"[package]
+name = "__NAME__"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+coldforge = __DEPENDENCY__
+serde = { version = "1", features = ["derive"] }
+__SQLX_DEPENDENCY__
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
@@ -169,6 +258,28 @@ WORKDIR /app
 COPY --from=build /build/release/__NAME__ /app/server
 COPY --from=build /src/coldforge.toml /app/coldforge.toml
 ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production
+EXPOSE 8080
+ENTRYPOINT ["/app/server"]
+"#;
+
+/// Like the plain Dockerfile, plus a `/data` folder the non-root user can write, for SQLite.
+const SQLITE_DOCKERFILE: &str = r#"FROM rust:1-trixie AS build
+WORKDIR /src
+ENV CARGO_TARGET_DIR=/build
+COPY . .
+RUN cargo build --locked --release --bin __NAME__
+# Distroless has no shell, so the data folder is made here and copied over.
+RUN mkdir /data
+
+FROM gcr.io/distroless/cc-debian13:nonroot
+WORKDIR /app
+COPY --from=build /build/release/__NAME__ /app/server
+COPY --from=build /src/coldforge.toml /app/coldforge.toml
+COPY --from=build --chown=nonroot:nonroot /data /data
+# The database file lives in /data. Mount a volume there to keep it between containers:
+# docker run -v __NAME__-data:/data ...
+VOLUME /data
+ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production DATABASE_URL=sqlite:///data/app.db
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]
 "#;
@@ -307,6 +418,182 @@ Set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through your runtim
 configuration. Use the same secret on each instance and terminate TLS at a reverse proxy.
 The container defaults to production mode and port 8080. Point your liveness probe at
 `GET /_cf/health`. Add a separate readiness check if your app depends on external services.
+"#;
+
+const SQLITE_LIB_RS: &str = r#"//! __NAME__: a Coldforge app. Pages live in app/.
+
+pub mod db;
+
+/// What every page and action can ask for with `State<AppState>`.
+#[derive(Clone)]
+pub struct AppState {
+    /// The SQLite connection pool.
+    pub db: sqlx::SqlitePool,
+}
+
+coldforge::app!(state = crate::AppState);
+"#;
+
+const SQLITE_DB_RS: &str = r#"//! The database: where the file lives, and opening it with its migrations applied.
+
+use std::error::Error;
+use std::str::FromStr;
+
+use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+/// Used when `DATABASE_URL` is not set. The file is created on first start.
+const DEFAULT_URL: &str = "sqlite://data/app.db";
+
+/// Open the database named by `DATABASE_URL` (by default `data/app.db`, created when missing),
+/// then apply every file in `migrations/` that has not run yet.
+///
+/// The migrations are embedded in the binary at build time, so a deployed app needs no
+/// `migrations/` folder next to it.
+///
+/// # Errors
+///
+/// When the URL is invalid, the file cannot be opened or a migration fails. The app should not
+/// start then.
+pub async fn connect() -> Result<SqlitePool, Box<dyn Error + Send + Sync>> {
+    let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| DEFAULT_URL.to_owned());
+    let options = SqliteConnectOptions::from_str(&url)?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    if let Some(folder) = options.get_filename().parent()
+        && !folder.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(folder)?;
+    }
+    let pool = SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?;
+    sqlx::migrate!().run(&pool).await?;
+    Ok(pool)
+}
+"#;
+
+const SQLITE_MIGRATION: &str = r#"-- Migrations run at startup, in file name order, each one once. Add the next change as
+-- 0002_something.sql; never edit a file that has been applied.
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"#;
+
+const SQLITE_MAIN_RS: &str = r#"//! Opens the database, then serves the app on HOST:PORT, by default 127.0.0.1:3000.
+
+use __LIB__::{AppState, db};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    let state = AppState { db: db::connect().await? };
+    coldforge::serve(__LIB__::router().with_state(state)).await?;
+    Ok(())
+}
+"#;
+
+const SQLITE_PAGE_RS: &str = r#"use coldforge::prelude::*;
+
+use crate::AppState;
+
+/// Reads the notes from the database and shows a form that adds one.
+#[page]
+async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Result<View> {
+    let notes: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, body FROM notes ORDER BY id DESC LIMIT 50")
+            .fetch_all(&state.db)
+            .await?;
+    Ok(view! {
+        <h1>"Welcome to __NAME__"</h1>
+        <p>"These notes are rows in SQLite. The page reads them in " <code>"app/page.rs"</code> ", and the form below writes one."</p>
+        <ActionForm action={add_note}>
+            {form.message().map(|message| view! { <p>{message}</p> })}
+            <label>"Note " <input name="body" value={form.old("body")} /></label>
+            {form.error("body").map(|error| view! { <p>{error}</p> })}
+            <button>"Add"</button>
+        </ActionForm>
+        <ul>
+            {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
+        </ul>
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct NoteForm {
+    body: String,
+}
+
+/// Inserts the note and shows the page again. The value goes in as a bound parameter, never
+/// into the SQL text.
+#[action]
+async fn add_note(State(state): State<AppState>, Form(form): Form<NoteForm>) -> Result<Redirect> {
+    let body = form.body.trim();
+    if body.is_empty() {
+        let mut invalid = Invalid::new();
+        invalid.add("body", "Write something first");
+        return Err(invalid.into());
+    }
+    sqlx::query("INSERT INTO notes (body) VALUES (?)")
+        .bind(body)
+        .execute(&state.db)
+        .await?;
+    Ok(Redirect::back())
+}
+"#;
+
+const SQLITE_README_MD: &str = r#"# __NAME__
+
+A [Coldforge](https://github.com/konstantinos193/coldforge) app with SQLite through
+[sqlx](https://github.com/launchbadge/sqlx).
+
+```sh
+coldforge dev      # run, rebuild on save, reload the browser
+coldforge build    # release binary with every asset inside
+coldforge start    # build, then run the release binary
+coldforge routes   # list the URLs the app answers
+```
+
+Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `not_found.rs`
+is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
+is bundled into one file that every page links through `<Head />`. Static files in `public/`
+are served from the root URL.
+
+## Database
+
+- `src/db.rs` opens the pool and applies the migrations. `src/main.rs` calls it before the
+  server starts, and the pool lives in `AppState`, which pages and actions take as
+  `State<AppState>`.
+- The database is the file `data/app.db`, created on first start and ignored by git. Set
+  `DATABASE_URL` (for example `sqlite://other.db`) to use another file.
+- `migrations/` holds the schema as numbered `.sql` files, applied once each at startup and
+  embedded in the binary. Add a change as a new file, such as `0002_add_title.sql`, and never
+  edit one that has run.
+- `app/page.rs` shows the loop: the page reads rows and an `#[action]` writes one. Queries use
+  `sqlx::query` and `query_as` with `.bind`, which are checked when they run, so the project
+  builds without a database. Always pass values with `.bind`; never put them into the SQL text
+  with `format!`.
+
+## Deploy
+
+Generate and commit `Cargo.lock` with `cargo generate-lockfile`. Build with
+`cargo build --locked --release`, or run `docker build -t __NAME__ .` with the generated
+Dockerfile. If you used `--coldforge-path`, put the dependency in the build context and
+update the manifest to a container-visible path, or switch to the Git dependency.
+
+The container keeps the database at `/data/app.db`. Mount a volume on `/data` (for example
+`docker run -v __NAME__-data:/data ...`) or the data is lost with the container. SQLite
+needs one writer, so run one instance of the app per database file.
+
+Set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through your runtime's secret
+configuration. Terminate TLS at a reverse proxy. The container defaults to production mode and
+port 8080. Point your liveness probe at `GET /_cf/health`.
 "#;
 
 #[cfg(test)]
