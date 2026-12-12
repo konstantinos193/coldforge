@@ -93,6 +93,14 @@ pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
         https,
         crate::dev::port(),
     );
+    // An error answer must not be stored and shown to everyone else (CVE-2023-46298 was a CDN
+    // caching an empty error). An app that sets its own `Cache-Control` keeps it.
+    if response.status().as_u16() >= 400 {
+        response
+            .headers_mut()
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+    }
     response
 }
 
@@ -173,6 +181,7 @@ mod tests {
     use super::*;
     use axum::Router;
     use axum::body::Body;
+    use axum::http::StatusCode;
     use axum::response::{Html, IntoResponse};
     use tower::ServiceExt;
 
@@ -252,6 +261,46 @@ mod tests {
         assert!(!scripts.contains("'unsafe-eval'"), "{policy}");
         assert!(!scripts.contains("'unsafe-inline'"), "{policy}");
         assert!(!policy.contains("upgrade-insecure-requests"), "{policy}");
+    }
+
+    #[tokio::test]
+    async fn error_answers_are_never_cached_unless_the_app_says_so() {
+        let app = crate::http_layers(
+            Router::new()
+                .route(
+                    "/fail",
+                    axum::routing::get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+                )
+                .route(
+                    "/bad",
+                    axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "no") }),
+                )
+                .route(
+                    "/own",
+                    axum::routing::get(|| async {
+                        (
+                            StatusCode::NOT_FOUND,
+                            [(header::CACHE_CONTROL, "public, max-age=60")],
+                        )
+                    }),
+                )
+                .route("/ok", axum::routing::get(|| async { "fine" })),
+        );
+        let cache = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                header(&response, "cache-control").map(str::to_owned)
+            }
+        };
+        assert_eq!(cache("/fail").await.as_deref(), Some("no-store"));
+        assert_eq!(cache("/bad").await.as_deref(), Some("no-store"));
+        assert_eq!(cache("/missing").await.as_deref(), Some("no-store"));
+        assert_eq!(cache("/own").await.as_deref(), Some("public, max-age=60"));
+        assert_eq!(cache("/ok").await, None);
     }
 
     #[tokio::test]

@@ -8,9 +8,13 @@
 //! - they may be at most [`Limits::max_header_bytes`] long, past which the answer is `431`;
 //! - at most [`Limits::max_connections`] connections are open at once; past that, new ones wait
 //!   in the kernel's queue instead of taking file descriptors and memory;
-//! - over HTTP/2 (HTTPS only), a connection may run at most 100 streams at once, its headers have
-//!   the same size limit, and clients that open and cancel streams in a loop (Rapid Reset,
-//!   CVE-2023-44487) are cut off;
+//! - HTTP/2 is spoken over HTTPS only (negotiated with ALPN); the plain port is HTTP/1.1, so a
+//!   cleartext HTTP/2 client (h2c) gets no connection that outlives the HTTP/1 idle limit. Over
+//!   HTTP/2 a connection may run at most 100 streams at once, its headers have the same size
+//!   limit, clients that open and cancel streams in a loop (Rapid Reset, CVE-2023-44487) are cut
+//!   off, and a connection with no open stream for [`Limits::header_read_timeout`] is closed
+//!   with a GOAWAY, as HTTP/1 does with a kept-alive connection, so idle ones cannot hold every
+//!   slot;
 //! - it closes gracefully (see [`Lingering`]), so an answer sent before the whole request was
 //!   read, like that `431`, reaches the client instead of being lost to a reset.
 //!
@@ -21,18 +25,20 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, Response};
+use http_body::{Body as HttpBody, Frame, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
-use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tower::ServiceExt;
 
 /// The address of the other end of the TCP connection a request came on: the browser, or the
@@ -84,8 +90,14 @@ pub(crate) async fn serve(
     limits: Limits,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    let builder = Arc::new(builder(limits));
-    let graceful = GracefulShutdown::new();
+    // Plain connections are HTTP/1.1 only; HTTP/2 comes with TLS and ALPN.
+    let plain = Arc::new(builder(limits).http1_only());
+    #[cfg(feature = "tls")]
+    let secure = Arc::new(builder(limits));
+    // Graceful shutdown: `stop` tells connections to finish, and `finished` closes once every
+    // connection task has dropped its sender.
+    let (stop, stopped) = watch::channel(());
+    let (done, mut finished) = mpsc::channel::<()>(1);
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
@@ -110,34 +122,50 @@ pub(crate) async fn serve(
             () = shutdown.as_mut() => break,
         };
         let accept = accept.clone();
-        let builder = Arc::clone(&builder);
+        let plain = Arc::clone(&plain);
+        #[cfg(feature = "tls")]
+        let secure = Arc::clone(&secure);
         let router = router.clone();
-        let watcher = graceful.watcher();
+        let stopped = stopped.clone();
+        let done = done.clone();
         tokio::spawn(async move {
             // The slot goes with the socket, so it is freed only once the socket has closed.
             let stream = Lingering::new(stream, slot, limits.linger);
             let tls = !matches!(accept, Accept::Plain);
             let started = Arc::new(AtomicBool::new(false));
-            let service =
-                TowerToHyperService::new(router.map_request(mark(peer, tls, Arc::clone(&started))));
+            let idle = Arc::new(Idle::new());
+            let service = TowerToHyperService::new(Counted {
+                inner: router.map_request(mark(peer, tls, Arc::clone(&started))),
+                idle: Arc::clone(&idle),
+            });
             let result = match accept {
                 Accept::Plain => {
-                    let connection = builder
+                    let connection = plain
                         .serve_connection(TokioIo::new(stream), service)
                         .into_owned();
-                    first_request_within(limits, &started, watcher.watch(connection)).await
+                    let connection = drive(connection, stopped, None, |connection| {
+                        connection.graceful_shutdown();
+                    });
+                    first_request_within(limits, &started, connection).await
                 }
                 #[cfg(feature = "tls")]
                 Accept::Tls(acceptor) => {
                     let Some(stream) = crate::tls::handshake(&acceptor, stream, peer).await else {
                         return;
                     };
-                    let connection = builder
+                    let connection = secure
                         .serve_connection(TokioIo::new(stream), service)
                         .into_owned();
-                    first_request_within(limits, &started, watcher.watch(connection)).await
+                    let connection = drive(
+                        connection,
+                        stopped,
+                        Some((&idle, limits.header_read_timeout)),
+                        |connection| connection.graceful_shutdown(),
+                    );
+                    first_request_within(limits, &started, connection).await
                 }
             };
+            drop(done);
             match result {
                 Some(Err(error)) => {
                     tracing::debug!(%peer, %error, "connection ended with an error");
@@ -148,8 +176,167 @@ pub(crate) async fn serve(
         });
     }
     drop(listener);
-    graceful.shutdown().await;
+    drop(done);
+    // A send fails only when no connection is left to tell.
+    let _ = stop.send(());
+    // Resolves (to `None`) once every connection has finished and dropped its sender.
+    finished.recv().await;
     Ok(())
+}
+
+/// Run `connection` until it ends. On `stopped` (the server is shutting down), or when `idle`
+/// says the connection has had no request in flight for that long, it starts a graceful
+/// shutdown (`finish`: a GOAWAY over HTTP/2) and keeps running it until it completes.
+async fn drive<C, T, E>(
+    connection: C,
+    mut stopped: watch::Receiver<()>,
+    idle: Option<(&Idle, Duration)>,
+    finish: impl Fn(Pin<&mut C>),
+) -> Result<T, E>
+where
+    C: Future<Output = Result<T, E>>,
+{
+    let mut connection = std::pin::pin!(connection);
+    let mut finishing = false;
+    // Look often enough that an idle connection closes soon after its limit, not much sooner.
+    let tick = idle.map_or(Duration::from_secs(3600), |(_, limit)| {
+        (limit / 4).max(Duration::from_millis(10))
+    });
+    let mut ticker = tokio::time::interval(tick);
+    loop {
+        tokio::select! {
+            output = connection.as_mut() => return output,
+            // An error means the server is gone, which is the same as being told to stop.
+            _ = stopped.changed(), if !finishing => {
+                finish(connection.as_mut());
+                finishing = true;
+            }
+            _ = ticker.tick(), if !finishing => {
+                if let Some((idle, limit)) = idle
+                    && idle.idle_for() >= limit
+                {
+                    tracing::debug!("closing an HTTP/2 connection with no open stream");
+                    finish(connection.as_mut());
+                    finishing = true;
+                }
+            }
+        }
+    }
+}
+
+/// How many requests a connection has in flight (from the call to the end of the response body)
+/// and since when it has had none. Hyper's HTTP/2 server does not expose its stream count.
+struct Idle {
+    started: Instant,
+    active: AtomicUsize,
+    /// Milliseconds after `started` at which `active` last became zero.
+    since: AtomicU64,
+}
+
+impl Idle {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            active: AtomicUsize::new(0),
+            since: AtomicU64::new(0),
+        }
+    }
+
+    fn millis(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// A request begins; it ends when the returned guard is dropped.
+    fn begin(self: &Arc<Self>) -> InFlight {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        InFlight(Arc::clone(self))
+    }
+
+    /// How long the connection has had nothing in flight; zero while something is.
+    fn idle_for(&self) -> Duration {
+        if self.active.load(Ordering::Acquire) > 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(
+            self.millis()
+                .saturating_sub(self.since.load(Ordering::Acquire)),
+        )
+    }
+}
+
+/// One request in flight on a connection.
+struct InFlight(Arc<Idle>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        // Stamp the time first, so a reader that sees zero active also sees a fresh stamp.
+        self.0.since.store(self.0.millis(), Ordering::Release);
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A service that counts its requests in flight on the connection, until their response bodies
+/// are done too (a streaming response keeps its connection busy).
+#[derive(Clone)]
+struct Counted<S> {
+    inner: S,
+    idle: Arc<Idle>,
+}
+
+impl<S, B> tower::Service<Request<B>> for Counted<S>
+where
+    S: tower::Service<Request<B>, Response = Response<Body>, Error = std::convert::Infallible>,
+    S::Future: Send + 'static,
+{
+    type Response = Response<Body>;
+    type Error = std::convert::Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response<Body>, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request<B>) -> Self::Future {
+        let guard = self.idle.begin();
+        let call = self.inner.call(request);
+        Box::pin(async move {
+            let response = call.await?;
+            let (parts, body) = response.into_parts();
+            Ok(Response::from_parts(
+                parts,
+                Body::new(Guarded {
+                    body,
+                    _guard: guard,
+                }),
+            ))
+        })
+    }
+}
+
+/// A response body that keeps its request counted as in flight until it is dropped.
+struct Guarded {
+    body: Body,
+    _guard: InFlight,
+}
+
+impl HttpBody for Guarded {
+    type Data = <Body as HttpBody>::Data;
+    type Error = <Body as HttpBody>::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
 }
 
 /// A connection's socket that closes gracefully once dropped: it sends its FIN, then reads and
@@ -303,14 +490,18 @@ fn mark<B>(
     }
 }
 
-/// The HTTP/1.1 (and, over TLS, HTTP/2) settings every connection gets.
+/// The HTTP/1.1 and HTTP/2 settings connections get; plain ones are cut down to HTTP/1.1 only.
 fn builder(limits: Limits) -> auto::Builder<TokioExecutor> {
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_read_timeout)
-        .max_buf_size(limits.max_header_bytes.max(8 * 1024));
+        // Hyper stops a head when its read buffer holds this much and the head is still incomplete,
+        // but accepts one that a single read (at most this size) completes. Half the limit makes
+        // the bound hold however the bytes arrive: a head of `max_header_bytes` or more is never
+        // served, where the full limit let a 100 KiB head through when one read finished it.
+        .max_buf_size((limits.max_header_bytes / 2).max(8 * 1024));
     #[cfg(feature = "tls")]
     builder
         .http2()
@@ -400,6 +591,25 @@ mod tests {
         .await;
         assert_eq!(status(&response), 200, "{response}");
         assert!(response.ends_with("Some(127.0.0.1)"), "{response}");
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_plain_port_does_not_speak_cleartext_http2() {
+        // HTTP/2 prior knowledge: no idle limit of its own, so it is not served without TLS.
+        let (address, stop, server) = start(FAST).await;
+        let mut stream = connect(address).await;
+        stream
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        let read =
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
+        assert!(read.is_ok(), "the connection stayed open");
+        let response = String::from_utf8_lossy(&response);
+        assert!(!response.contains("HTTP/2"), "{response}");
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }

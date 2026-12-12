@@ -1,6 +1,6 @@
 //! Sessions: small per-visitor data kept in an encrypted cookie.
 //!
-//! The whole session lives in the `cf_session` cookie, encrypted and authenticated with
+//! The whole session lives in the `cf_session` cookie (`__Host-cf_session` over HTTPS), encrypted and authenticated with
 //! XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. The browser holds it but can
 //! neither read nor change it, and every instance with the same secret reads it, so there is no
 //! store to run. The price: it must stay small (a cookie is at most about 4 KB), and a session
@@ -32,8 +32,17 @@ use sha2::Sha256;
 
 use crate::{Error, csrf};
 
-/// The cookie that holds the session.
+/// The cookie that holds the session. It is also the associated data of the encryption, so the
+/// same sealed value works under either of the names below.
 const COOKIE: &str = "cf_session";
+/// The session cookie over HTTPS: the `__Host-` prefix stops a sibling subdomain from planting a
+/// session of its own (cookie tossing).
+const SECURE_COOKIE: &str = "__Host-cf_session";
+
+/// The cookie name for a request: the prefixed one when cookies are `Secure`. Never the other one.
+const fn cookie_name(secure: bool) -> &'static str {
+    if secure { SECURE_COOKIE } else { COOKIE }
+}
 /// How long a session lasts after it was last written: 14 days.
 pub const MAX_AGE_SECONDS: u64 = 14 * 24 * 60 * 60;
 /// Browsers keep cookies up to 4096 bytes, name and attributes included.
@@ -187,7 +196,8 @@ impl Session {
     /// Read the session from the request's cookies. An expired, forged or unreadable cookie gives
     /// an empty session.
     pub(crate) fn load(headers: &HeaderMap, secure: bool, now: u64) -> Self {
-        let stored = csrf::cookie_values(headers, COOKIE).find_map(|value| open(value, now));
+        let stored =
+            csrf::cookie_values(headers, cookie_name(secure)).find_map(|value| open(value, now));
         let from_cookie = stored.is_some();
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -214,16 +224,17 @@ impl Session {
         if !inner.changed && !renew {
             return Ok(());
         }
+        let name = cookie_name(inner.secure);
         let empty = inner.stored.data.is_empty() && inner.stored.flash.is_empty();
         let cookie = if empty {
             if !inner.from_cookie {
                 return Ok(());
             }
-            format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            format!("{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
         } else {
             inner.stored.exp = now.saturating_add(MAX_AGE_SECONDS);
             let value = seal(&inner.stored)?;
-            format!("{COOKIE}={value}; Path=/; Max-Age={MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax")
+            format!("{name}={value}; Path=/; Max-Age={MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax")
         };
         let cookie = if inner.secure {
             cookie + "; Secure"
@@ -513,7 +524,26 @@ mod tests {
         assert_eq!(next.take_flash("notice"), None);
         // Taking the last message empties the session, so the cookie is deleted.
         let cookie = set_cookie(&written(&next, NOW)).unwrap();
-        assert!(cookie.starts_with("cf_session=; Path=/; Max-Age=0"));
+        assert!(cookie.starts_with("__Host-cf_session=; Path=/; Max-Age=0"));
+    }
+
+    #[test]
+    fn over_https_the_session_cookie_is_prefixed_and_a_plain_one_is_ignored() {
+        let session = Session::load(&HeaderMap::new(), true, NOW);
+        session.insert("user_id", 7_u32).unwrap();
+        let cookie = set_cookie(&written(&session, NOW)).unwrap();
+        assert!(cookie.starts_with("__Host-cf_session="), "{cookie}");
+        assert!(cookie.contains("; Path=/") && !cookie.contains("Domain"));
+        let value = pair(&cookie).replacen("__Host-cf_session=", "", 1);
+
+        let own = Session::load(&headers(&pair(&cookie)), true, NOW);
+        assert_eq!(own.get::<u32>("user_id"), Some(7));
+        // A valid session planted under the plain name (cookie tossing) is not read over HTTPS.
+        let tossed = Session::load(&headers(&format!("cf_session={value}")), true, NOW);
+        assert_eq!(tossed.get::<u32>("user_id"), None);
+        // And the prefixed name is not read over plain HTTP.
+        let plain = Session::load(&headers(&pair(&cookie)), false, NOW);
+        assert_eq!(plain.get::<u32>("user_id"), None);
     }
 
     #[test]

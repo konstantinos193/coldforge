@@ -90,7 +90,7 @@ async fn page(error: PageError) -> View {
 
 ### Request middleware and public files
 
-`app/middleware.rs` runs before matching every external request, including actions, public files and missing routes. It can reject, redirect, rewrite the request URI, or call `next.run(request)` and change the response. Axum request-parts extractors, including `State<AppState>`, work before the final `Request` and `Next` arguments.
+`app/middleware.rs` runs before matching every external request, including actions, public files and missing routes. The page an action shows again after `Invalid` goes through it too, so it cannot be used to reach a page the middleware guards. It can reject, redirect, rewrite the request URI, or call `next.run(request)` and change the response. Axum request-parts extractors, including `State<AppState>`, work before the final `Request` and `Next` arguments.
 
 ```rust
 use coldforge::axum::{extract::Request, middleware::Next, response::Response};
@@ -190,7 +190,7 @@ async fn layout(children: Children, session: Session) -> View {
 
 `get` reads a value back as the type asked for (`None` if missing or another type), `remove` takes it out, and `clear` forgets everything and deletes the cookie, for signing out. A "signed-in user" extractor built on `Session` is in the website's Sessions page.
 
-The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. Store IDs to stay within the 4 KB cookie limit. An oversized cookie fails the request with a 500. Sessions last 14 days after the last write and renew when used after half of that time. Changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production or behind HTTPS. Responses that use the session receive `Cache-Control: private, no-store`.
+The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. Store IDs to stay within the 4 KB cookie limit. An oversized cookie fails the request with a 500. Sessions last 14 days after the last write and renew when used after half of that time. Changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production or behind HTTPS, where it is named `__Host-cf_session` so a sibling subdomain cannot plant one (upgrading from a release that used `cf_session` over HTTPS signs everyone out once). Responses that use the session receive `Cache-Control: private, no-store`.
 
 ### HTTPS and post-quantum key exchange
 
@@ -214,9 +214,9 @@ COLDFORGE_TLS_CERT=cert.pem COLDFORGE_TLS_KEY=key.pem ./my-app   # listening on 
 
 What the scanners on our production servers ask for (`/.env`, `/.git/config`, `/wp-login.php`, `/actuator/env`, `/_next/image`, `/../../etc/passwd`) gets a `404` from a Coldforge app: `public/` is embedded at build time, nothing is read from disk at runtime, and there is no PHP or remote image proxy. On top of that, with nothing to configure:
 
-- **Connections**, plain or HTTPS: the first request must start, and headers must arrive, within 10 s; headers over 64 KiB get `431`; at most 10,000 connections at once; HTTP/2 streams capped and Rapid Reset cut off. Form bodies get 30 s, uploads 120 s.
+- **Connections**, plain or HTTPS: the first request must start, and headers must arrive, within 10 s; headers over 64 KiB get `431`; at most 10,000 connections at once; the plain port speaks HTTP/1.1 only (no cleartext HTTP/2), while HTTP/2 comes with HTTPS and ALPN, where streams are capped, Rapid Reset is cut off and a connection with no request in flight for 10 s is closed with a GOAWAY. Form bodies get 30 s, uploads 120 s.
 - **Headers** on every response: a `Content-Security-Policy` on pages (scripts only from the site or with the response's nonce, no framing, no `<base>`, forms post only to the site), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and HSTS over HTTPS. Set a header yourself to replace Coldforge's.
-- **Actions** are rate limited per visitor (a burst of 20, then one per second), on top of the CSRF check.
+- **Actions** are rate limited per visitor (a burst of 20, then one per second), on top of the CSRF check. The check refuses posts the browser marks `Sec-Fetch-Site: cross-site` or `same-site`, and over HTTPS the token cookie is `__Host-cf_csrf`, which a sibling subdomain cannot set (cookie tossing). After upgrading, a form left open is refused once and reloading it fixes that.
 - **The build fails** if `public/` holds something that looks like a secret, a key, a database or a backup.
 
 Your own inline scripts need the nonce:
@@ -248,6 +248,8 @@ fn Badge(label: String, #[prop(default = 1)] count: u32) -> View {
 `<Badge label="Rooms" />` uses the default count. Missing required props, unknown props and wrong types fail to compile. A full props value can be spread with `<Badge {..props} count={3} />`; explicit props override the spread. At most one props spread is accepted.
 
 HTML elements accept attribute collections: `<button {..attributes}>"Book"</button>`, where `attributes` can be an `Attributes` value, an array/slice/vector of name-value pairs, or a `BTreeMap`. Values use the usual escaping and boolean rules; malformed names cannot inject attributes. For mixed value types, use `Attributes::new().set("class", "book").set("disabled", false)`. Element spreads are emitted in source order; avoid duplicate HTML attribute names.
+
+URL attributes (`href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `data`) set from an expression are checked. A value that starts with `javascript:` or `vbscript:` (any case, with leading spaces or tabs and newlines inside the scheme, as browsers read it) is written as `about:blank#blocked`, and so is `data:` in `href`, `action` and `formaction`. `data:` images in `src` still work. Literal values you write in the template are left as written.
 
 `<ActionForm action={book} class="booking" id="booking-form">...</ActionForm>` supports optional styling props and an `attributes={attributes}` collection. Its POST method, typed action and urlencoded encoding cannot be overridden through that collection.
 

@@ -110,6 +110,10 @@ impl Generator {
 
     fn node(&mut self, node: &Node, raw_text: bool) {
         match node {
+            Node::Element(element) if raw_text => self.error(
+                element.span(),
+                "only string literals can go inside `<script>` and `<style>`",
+            ),
             Node::Element(element) => self.element(element),
             Node::Fragment(fragment) => {
                 for child in &fragment.children {
@@ -124,7 +128,7 @@ impl Generator {
                     self.push_static(&escape(&value));
                 }
             }
-            Node::Block(block) => self.block(block),
+            Node::Block(block) => self.block(block, raw_text),
             Node::Doctype(doctype) => {
                 let value = doctype.value.to_token_stream_string();
                 self.push_static(&format!("<!DOCTYPE {value}>"));
@@ -140,7 +144,21 @@ impl Generator {
         }
     }
 
-    fn block(&mut self, block: &NodeBlock) {
+    fn block(&mut self, block: &NodeBlock, raw_text: bool) {
+        if raw_text {
+            // Inside `<script>` and `<style>` escaping does not help: the text is code. Escaped
+            // input cannot close the element, but it is still run, so it is refused outright.
+            self.error(
+                block.span(),
+                concat!(
+                    "dynamic content cannot go inside `<script>` or `<style>`: the text would ",
+                    "run as code, and HTML escaping does not stop that. Put the value in a ",
+                    "`data-` attribute and read it with `dataset`, or pass it to an island as ",
+                    "a prop",
+                ),
+            );
+            return;
+        }
         let NodeBlock::ValidBlock(block) = block else {
             // rstml already reported the parse error inside the braces.
             return;

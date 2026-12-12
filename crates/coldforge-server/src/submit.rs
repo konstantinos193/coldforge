@@ -89,7 +89,8 @@ impl FormContext {
     /// [`respond`](crate::respond) sets as a cookie if the page renders a form.
     #[must_use]
     pub fn from_parts(parts: &Parts) -> Self {
-        let existing = csrf::cookie_token(&parts.headers).map(str::to_owned);
+        let secure = secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+        let existing = csrf::cookie_token(&parts.headers, secure).map(str::to_owned);
         let minted = existing.is_none();
         Self {
             token: existing.or_else(csrf::mint),
@@ -98,7 +99,7 @@ impl FormContext {
                 .uri
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), ToString::to_string),
-            secure: secure_cookies(&parts.extensions, &parts.uri, &parts.headers),
+            secure,
             production: parts.extensions.get::<Mode>() == Some(&Mode::Production),
             stylesheets: parts
                 .extensions
@@ -250,13 +251,17 @@ fn refused() -> Response {
 
 /// Run action `A` for one `POST`, with CSRF checks before and form handling after.
 ///
-/// `handle` runs the action's extractors and body. `pages` builds the router of the app's pages,
-/// used to render the form's page again when the action answers [`Invalid`].
+/// `handle` runs the action's extractors and body. `pages` builds the router of the app's pages
+/// for the given state, used to render the form's page again when the action answers [`Invalid`].
+/// That router must run the app's middleware first, as for any request: the page is chosen by the
+/// client (`_cf_page`), so rendering it around the middleware would skip its checks. When the
+/// middleware answers with a redirect, `401` or `403` instead of the page, that answer is the
+/// action's answer, so a form posted after the session ended goes to sign in.
 pub async fn run_action<A, S, F>(
     request: Request,
     state: &S,
     handle: impl FnOnce(Request) -> F,
-    pages: fn() -> Router<S>,
+    pages: fn(&S) -> Router,
 ) -> Response
 where
     A: Action,
@@ -265,8 +270,8 @@ where
 {
     let (mut parts, body) = request.into_parts();
     let call = parts.headers.contains_key(CALL_HEADER);
-    if csrf::is_cross_site(&parts.headers) {
-        tracing::debug!(action = A::NAME, "refused a cross-site post");
+    if csrf::is_foreign_site(&parts.headers) {
+        tracing::debug!(action = A::NAME, "refused a cross-site or same-site post");
         return refused();
     }
 
@@ -334,7 +339,8 @@ where
         body
     };
 
-    if !csrf::verify(&parts.headers, submitted.as_deref()) {
+    let secure = secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+    if !csrf::verify(&parts.headers, secure, submitted.as_deref()) {
         tracing::debug!(
             action = A::NAME,
             "refused a post without a valid CSRF token"
@@ -457,7 +463,7 @@ async fn render_again<S>(
     carried: Carried,
     submission: Submission,
     state: &S,
-    pages: fn() -> Router<S>,
+    pages: fn(&S) -> Router,
 ) -> Option<Response>
 where
     S: Clone + Send + Sync + 'static,
@@ -487,7 +493,13 @@ where
         request.extensions_mut().insert(islands);
     }
 
-    let Ok(mut response) = pages().with_state(state.clone()).oneshot(request).await;
+    let Ok(mut response) = pages(state).oneshot(request).await;
+    if response.status().is_redirection()
+        || response.status() == StatusCode::UNAUTHORIZED
+        || response.status() == StatusCode::FORBIDDEN
+    {
+        return Some(response);
+    }
     if response.status() != StatusCode::OK {
         return None;
     }
@@ -561,10 +573,45 @@ Content-Disposition: form-data; name=\"photo\";                     filename=\"a
             request,
             &(),
             |_| async { StatusCode::OK.into_response() },
-            Router::new,
+            |_| Router::new(),
         )
         .await;
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    async fn render(pages: fn(&()) -> Router) -> Option<Response> {
+        let carried = Carried {
+            session: None,
+            stylesheets: None,
+            mode: None,
+            islands: None,
+        };
+        let submission = Submission {
+            action: "test",
+            old: Vec::new(),
+            invalid: Invalid::default(),
+        };
+        render_again("/admin", HeaderMap::new(), carried, submission, &(), pages).await
+    }
+
+    #[tokio::test]
+    async fn a_page_answered_by_middleware_is_the_actions_answer() {
+        let guarded =
+            render(|_| Router::new().fallback(|| async { StatusCode::FORBIDDEN.into_response() }))
+                .await;
+        assert_eq!(guarded.map(|r| r.status()), Some(StatusCode::FORBIDDEN));
+        let sign_in = render(|_| {
+            Router::new().fallback(|| async { axum::response::Redirect::to("/sign-in") })
+        })
+        .await;
+        assert_eq!(sign_in.map(|r| r.status()), Some(StatusCode::SEE_OTHER));
+        let page = render(|_| Router::new().fallback(|| async { "page" })).await;
+        assert_eq!(
+            page.map(|r| r.status()),
+            Some(StatusCode::UNPROCESSABLE_ENTITY)
+        );
+        let missing = render(|_| Router::new()).await;
+        assert!(missing.is_none());
     }
 
     #[test]

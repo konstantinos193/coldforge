@@ -104,8 +104,16 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    let mime = mime_guess::from_path(asset.path).first_or_octet_stream();
+    if mime.essence_str() == "image/svg+xml" {
+        // An SVG opened as a page runs its scripts on this site's origin. Sandboxed with no
+        // script, it is still an image; `<img>` never ran them anyway.
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+        );
+    }
     if !not_modified {
-        let mime = mime_guess::from_path(asset.path).first_or_octet_stream();
         if let Ok(content_type) = HeaderValue::from_str(mime.as_ref()) {
             headers.insert(header::CONTENT_TYPE, content_type);
         }
@@ -270,6 +278,29 @@ mod tests {
         assert_eq!(
             get("/hello.txt").headers()[header::CACHE_CONTROL],
             "public, max-age=0, must-revalidate"
+        );
+    }
+
+    #[test]
+    fn svg_files_are_sandboxed_and_other_files_are_not() {
+        static SVG: &[StaticAsset] = &[StaticAsset {
+            path: "/pic.svg",
+            bytes: b"<svg onload=\"alert(1)\"/>",
+            etag: "W/\"1\"",
+            immutable: false,
+        }];
+        let get =
+            |path, assets| static_response(Request::get(path).body(Body::empty()).unwrap(), assets);
+        let csp = get("/pic.svg", SVG).headers()[header::CONTENT_SECURITY_POLICY].clone();
+        let csp = csp.to_str().unwrap();
+        assert!(
+            csp.contains("sandbox") && csp.contains("default-src 'none'"),
+            "{csp}"
+        );
+        assert!(
+            !get("/hello.txt", ASSETS)
+                .headers()
+                .contains_key(header::CONTENT_SECURITY_POLICY)
         );
     }
 

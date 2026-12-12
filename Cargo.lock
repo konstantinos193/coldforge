@@ -303,6 +303,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "coldforge-security-tests"
+version = "0.0.4"
+dependencies = [
+ "coldforge",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "coldforge-server"
 version = "0.0.4"
 dependencies = [

@@ -128,7 +128,8 @@ fn page() -> View {
             <h2 id="how">"How it is stored"</h2>
             <ul>
                 <li>
-                    "The session lives in the " <code>"cf_session"</code> " cookie, encrypted "
+                    "The session lives in the " <code>"cf_session"</code> " cookie ("
+                    <code>"__Host-cf_session"</code> " over HTTPS), encrypted "
                     "with XChaCha20-Poly1305 under a key derived from "
                     <code>"COLDFORGE_SECRET"</code> ". The visitor can neither read nor change it, "
                     "and every instance with the same secret reads it, so there is no store to run."
