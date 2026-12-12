@@ -90,7 +90,7 @@ async fn page(error: PageError) -> View {
 
 ### Request middleware and public files
 
-`app/middleware.rs` runs before matching every external request, including actions, public files and missing routes. It can reject, redirect, rewrite the request URI, or call `next.run(request)` and change the response. Axum request-parts extractors, including `State<AppState>`, work before the final `Request` and `Next` arguments.
+`app/middleware.rs` runs before matching every external request, including actions, public files and missing routes. The page an action shows again after `Invalid` goes through it too, so it cannot be used to reach a page the middleware guards. It can reject, redirect, rewrite the request URI, or call `next.run(request)` and change the response. Axum request-parts extractors, including `State<AppState>`, work before the final `Request` and `Next` arguments.
 
 ```rust
 use coldforge::axum::{extract::Request, middleware::Next, response::Response};

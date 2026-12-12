@@ -144,6 +144,7 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Form bodies must arrive within 30 s and uploads within 120 s, else `408`.
   - The build fails when `public/` holds what looks like a secret, key, database, backup or repository (`.env*`, `.git`, `*.pem`, `*.key`, `*.sql`, `*.sqlite`, `*.bak`, `*~`, `id_rsa`, `credentials.json` and the like), naming the file. `public/.well-known/` is now served (it was skipped with every other dotfile, which broke `security.txt`).
   - `tests/pipeline/tests/attacks.rs` replays 310 probe paths from those logs (`attack-corpus.txt`, paths only) with GET, HEAD and POST, plus injection payloads, junk methods and forged actions: nothing served, nothing above `405`, nothing leaked, every answer with the headers.
+  - [x] A failed action no longer renders a page around `app/middleware.rs` (the Next.js CVE-2025-29927 class): the page re-rendered for `Invalid` runs through the middleware like any request, and a redirect, `401` or `403` from it is the action's answer. Test: `a_failed_action_does_not_render_a_page_middleware_protects`.
 - [ ] Rate limits configurable per app in `coldforge.toml` (and for `route.rs` handlers).
 - [ ] HTTP/2 idle timeout: a client that sends one request over HTTP/2 and then stays connected keeps its slot until keep-alive pings fail.
 - [x] Tailwind through its standalone CLI (#22).

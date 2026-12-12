@@ -24,18 +24,22 @@ pub(crate) fn generate(
         }
     });
     let components = crate::conventions::component_modules(&app.components)?;
-    let dispatch = match app.middleware {
+    // The middleware (if any) around a router that already has its state.
+    let guard = |routes: TokenStream| match app.middleware {
         Some(index) => {
             let module = module_name(index);
             quote! {
-                let routes = routes.clone().with_state(state.clone());
-                let routes = ::coldforge::__private::axum::Router::new()
-                    .fallback_service(routes)
-                    .layer(::coldforge::__private::axum::middleware::from_fn_with_state(state, #module::middleware));
+                ::coldforge::__private::axum::Router::new()
+                    .fallback_service(#routes)
+                    .layer(::coldforge::__private::axum::middleware::from_fn_with_state(::core::clone::Clone::clone(&state), #module::middleware))
             }
         }
-        None => quote! { let routes = routes.clone().with_state(state); },
+        None => routes,
     };
+    let guarded = guard(quote! { routes.clone().with_state(::core::clone::Clone::clone(&state)) });
+    let dispatch = quote! { let routes = #guarded; };
+    let guarded_pages =
+        guard(quote! { __cf_page_router().with_state(::core::clone::Clone::clone(&state)) });
     let modules = app.modules.iter().enumerate().map(|(i, file)| {
         let name = module_name(i);
         let path = file.path.to_string_lossy();
@@ -91,7 +95,7 @@ pub(crate) fn generate(
                     __cf_request,
                     &__cf_state,
                     |__cf_request| #action::__cf_handle(__cf_request, &__cf_state),
-                    __cf_page_router,
+                    __cf_guarded_pages,
                 )
                 .await
             }
@@ -164,7 +168,16 @@ pub(crate) fn generate(
                 #(#page_routes)*
         }
 
+        /// The pages behind the app's middleware: actions render a form's page again through it,
+        /// so a page the middleware protects or rewrites is not rendered around it.
+        #[allow(clippy::clone_on_copy, clippy::let_unit_value, clippy::unit_arg)]
+        fn __cf_guarded_pages(state: &__CfAppState) -> ::coldforge::__private::axum::Router {
+            let state = ::core::clone::Clone::clone(state);
+            #guarded_pages
+        }
+
         /// The Axum router for every page, `route.rs` handler and action in `app/`.
+        #[allow(clippy::clone_on_copy, clippy::let_unit_value, clippy::unit_arg)]
         pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
             let routes = __cf_page_router()
                 #(#handler_routes)*
