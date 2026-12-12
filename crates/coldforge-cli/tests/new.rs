@@ -220,3 +220,151 @@ fn unknown_commands_and_extra_arguments_fail() {
         assert!(help.contains(&format!("  {command} ")), "{help}");
     }
 }
+
+#[test]
+fn new_with_islands_compiles_as_generated() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("my-app");
+    let coldforge = coldforge_crate();
+    let output = new(
+        &project,
+        &["--islands", "--coldforge-path", coldforge.to_str().unwrap()],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let told = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        told.contains("rustup target add wasm32-unknown-unknown"),
+        "{told}"
+    );
+
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    let manifest = read("Cargo.toml");
+    assert!(
+        manifest.contains("my-app-islands = { path = \"islands\" }"),
+        "{manifest}"
+    );
+    assert!(
+        manifest.contains("features = [\"build-islands\"]"),
+        "{manifest}"
+    );
+    let islands = read("islands/Cargo.toml");
+    assert!(islands.contains("name = \"my-app-islands\""), "{islands}");
+    assert!(
+        islands.contains("default-features = false, features = [\"island\"]"),
+        "{islands}"
+    );
+    assert!(read("islands/src/lib.rs").contains("#[island]\npub fn Counter"));
+    assert!(read("app/page.rs").contains("<Counter start={0} />"));
+    assert!(read("Dockerfile").contains("RUN rustup target add wasm32-unknown-unknown\n"));
+    assert!(read("README.md").contains("## Islands"));
+    assert!(read("styles/app.css").contains(".counter"));
+    for file in ["Cargo.toml", "app/page.rs", "Dockerfile", "README.md"] {
+        assert!(!read(file).contains("__"), "{file} has a placeholder left");
+    }
+
+    // The islands' WebAssembly build is checked in CI's islands job, which has the target and
+    // a browser. Here the app and its islands crate must compile for the server.
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/coldforge-new-test");
+    let check = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["check", "--quiet"])
+        .current_dir(&project)
+        .env("CARGO_TARGET_DIR", target)
+        .env("COLDFORGE_SKIP_ISLANDS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "the generated islands project does not compile:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn new_with_islands_and_sqlite_compiles_as_generated() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("both-app");
+    let coldforge = coldforge_crate();
+    let output = new(
+        &project,
+        &[
+            "--islands",
+            "--db",
+            "sqlite",
+            "--coldforge-path",
+            coldforge.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    let manifest = read("Cargo.toml");
+    assert!(manifest.contains("both-app-islands = { path = \"islands\" }"));
+    assert!(manifest.contains("sqlx = "), "{manifest}");
+    assert!(manifest.contains("features = [\"build-islands\"]"));
+    let page = read("app/page.rs");
+    assert!(
+        page.contains("use both_app_islands::{Counter, CounterProps};"),
+        "{page}"
+    );
+    assert!(page.contains("<Counter start={0} />"), "{page}");
+    assert!(page.contains(".bind(body)"), "{page}");
+    let dockerfile = read("Dockerfile");
+    assert!(dockerfile.contains("rustup target add wasm32-unknown-unknown"));
+    assert!(dockerfile.contains("VOLUME /data"));
+    let readme = read("README.md");
+    assert!(readme.contains("## Islands") && readme.contains("## Database"));
+    assert!(project.join("islands/src/lib.rs").is_file());
+    assert!(project.join("src/db.rs").is_file());
+    for file in ["Cargo.toml", "app/page.rs", "Dockerfile", "README.md"] {
+        assert!(!read(file).contains("__"), "{file} has a placeholder left");
+    }
+
+    // Shares the sqlite test's target folder, so sqlx and SQLite are compiled once.
+    let target =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/coldforge-new-sqlite-test");
+    let check = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["check", "--quiet"])
+        .current_dir(&project)
+        .env("CARGO_TARGET_DIR", target)
+        .env("COLDFORGE_SKIP_ISLANDS", "1")
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "the generated islands and sqlite project does not compile:
+{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn new_without_islands_has_none() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("plain");
+    let output = new(&project, &[]);
+    assert!(output.status.success());
+    assert!(!project.join("islands").exists());
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    assert!(read("Cargo.toml").contains("features = [\"build\"]"));
+    assert!(!read("Dockerfile").contains("wasm32"));
+    assert!(!read("README.md").contains("## Islands"));
+    for file in [
+        "Cargo.toml",
+        "app/page.rs",
+        "Dockerfile",
+        "README.md",
+        "styles/app.css",
+    ] {
+        assert!(!read(file).contains("__"), "{file} has a placeholder left");
+    }
+    let told = String::from_utf8_lossy(&output.stdout);
+    assert!(!told.contains("wasm32"), "{told}");
+}

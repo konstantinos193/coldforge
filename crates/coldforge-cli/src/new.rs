@@ -36,6 +36,16 @@ impl Database {
     }
 }
 
+/// What the project starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Template {
+    /// Pages, a layout, a stylesheet: no JavaScript at all. The default.
+    Basic,
+    /// The same, plus an `islands/` crate with a counter island on the home page, compiled to
+    /// WebAssembly by the build script.
+    Islands,
+}
+
 const REPOSITORY: &str = "https://github.com/konstantinos193/coldforge";
 
 /// Create the project at `dir`. The package is named after the folder.
@@ -44,7 +54,12 @@ const REPOSITORY: &str = "https://github.com/konstantinos193/coldforge";
 ///
 /// When the name is not a valid package name, the folder exists and is not empty, or a file
 /// cannot be written.
-pub fn create(dir: &Path, source: &Source, database: Option<Database>) -> Result<(), String> {
+pub fn create(
+    dir: &Path,
+    source: &Source,
+    template: Template,
+    database: Option<Database>,
+) -> Result<(), String> {
     let name = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -57,20 +72,51 @@ pub fn create(dir: &Path, source: &Source, database: Option<Database>) -> Result
             return Err(format!("{} already exists and is not empty", dir.display()));
         }
     }
-    let (dependency, build_dependency) = dependencies(source)?;
+    let dependencies = dependencies(source, template)?;
     let lib = name.replace('-', "_");
-    let fill = |template: &str| {
-        template
-            .replace("__SQLX_DEPENDENCY__", SQLX_DEPENDENCY)
-            .replace("__NAME__", name)
-            .replace("__LIB__", &lib)
-            .replace("__DEPENDENCY__", &dependency)
-            .replace("__BUILD_DEPENDENCY__", &build_dependency)
+    let islands = template == Template::Islands;
+    // The template's own parts go in first: they hold __NAME__ and __LIB__ too.
+    let fill = |text: &str| {
+        text.replace(
+            "__ISLANDS_DEPENDENCY__",
+            if islands { ISLANDS_DEPENDENCY } else { "" },
+        )
+        .replace("__DOCKER_WASM__", if islands { DOCKER_WASM } else { "" })
+        .replace(
+            "__README_ISLANDS__",
+            if islands { README_ISLANDS } else { "" },
+        )
+        .replace(
+            "__STYLES_ISLANDS__",
+            if islands { STYLES_ISLANDS } else { "" },
+        )
+        .replace(
+            "__PAGE_ISLANDS_USE__",
+            if islands { PAGE_ISLANDS_USE } else { "" },
+        )
+        .replace(
+            "__PAGE_ISLANDS_VIEW__",
+            if islands { PAGE_ISLANDS_VIEW } else { "" },
+        )
+        .replace("__SQLX_DEPENDENCY__", SQLX_DEPENDENCY)
+        .replace("__NAME__", name)
+        .replace("__LIB__", &lib)
+        .replace("__DEPENDENCY__", &dependencies.app)
+        .replace("__BUILD_DEPENDENCY__", &dependencies.build)
+        .replace("__ISLAND_DEPENDENCY__", &dependencies.island)
     };
     let files = match database {
         None => FILES.to_vec(),
         Some(Database::Sqlite) => sqlite_files(),
     };
+    let files = files
+        .into_iter()
+        .filter_map(|(path, text)| match (path, template, database) {
+            // With a database, its page shows the counter too (see SQLITE_PAGE_RS).
+            ("app/page.rs", Template::Islands, None) => Some((path, PAGE_RS_ISLANDS)),
+            (path, Template::Basic, _) if path.starts_with("islands/") => None,
+            _ => Some((path, text)),
+        });
     for (path, template) in files {
         let path = dir.join(path);
         if let Some(parent) = path.parent() {
@@ -112,8 +158,18 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The `coldforge` entries for `[dependencies]` and `[build-dependencies]`.
-fn dependencies(source: &Source) -> Result<(String, String), String> {
+/// The `coldforge` entries a new project's manifests hold.
+struct Dependencies {
+    /// The app's `[dependencies]`.
+    app: String,
+    /// The app's `[build-dependencies]`: routes, and with islands the WebAssembly build.
+    build: String,
+    /// The islands crate's `[dependencies]`.
+    island: String,
+}
+
+/// The `coldforge` entries for each manifest, from `source`.
+fn dependencies(source: &Source, template: Template) -> Result<Dependencies, String> {
     let location = match source {
         Source::Registry => format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
         Source::Git => format!("git = \"{REPOSITORY}\""),
@@ -136,10 +192,15 @@ fn dependencies(source: &Source) -> Result<(String, String), String> {
             format!("path = '{path}'")
         }
     };
-    Ok((
-        format!("{{ {location} }}"),
-        format!("{{ {location}, default-features = false, features = [\"build\"] }}"),
-    ))
+    let build = match template {
+        Template::Basic => "build",
+        Template::Islands => "build-islands",
+    };
+    Ok(Dependencies {
+        app: format!("{{ {location} }}"),
+        build: format!("{{ {location}, default-features = false, features = [\"{build}\"] }}"),
+        island: format!("{{ {location}, default-features = false, features = [\"island\"] }}"),
+    })
 }
 
 const FILES: &[(&str, &str)] = &[
@@ -156,6 +217,8 @@ const FILES: &[(&str, &str)] = &[
     ("app/not_found.rs", NOT_FOUND_RS),
     ("styles/app.css", STYLES_CSS),
     ("README.md", README_MD),
+    ("islands/Cargo.toml", ISLANDS_CARGO_TOML),
+    ("islands/src/lib.rs", ISLANDS_LIB_RS),
 ];
 
 /// The files of a project with SQLite: the plain project, with these changed or added.
@@ -207,7 +270,7 @@ publish = false
 
 [dependencies]
 coldforge = __DEPENDENCY__
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+__ISLANDS_DEPENDENCY__tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
 [build-dependencies]
@@ -228,7 +291,7 @@ publish = false
 coldforge = __DEPENDENCY__
 serde = { version = "1", features = ["derive"] }
 __SQLX_DEPENDENCY__
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+__ISLANDS_DEPENDENCY__tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
 [build-dependencies]
@@ -248,7 +311,7 @@ max_concurrent_requests = 64
 "#;
 
 const DOCKERFILE: &str = r#"FROM rust:1-trixie AS build
-WORKDIR /src
+__DOCKER_WASM__WORKDIR /src
 ENV CARGO_TARGET_DIR=/build
 COPY . .
 RUN cargo build --locked --release --bin __NAME__
@@ -264,7 +327,7 @@ ENTRYPOINT ["/app/server"]
 
 /// Like the plain Dockerfile, plus a `/data` folder the non-root user can write, for SQLite.
 const SQLITE_DOCKERFILE: &str = r#"FROM rust:1-trixie AS build
-WORKDIR /src
+__DOCKER_WASM__WORKDIR /src
 ENV CARGO_TARGET_DIR=/build
 COPY . .
 RUN cargo build --locked --release --bin __NAME__
@@ -389,7 +452,7 @@ code {
   body { color: #ededed; background: #0a0a0a; }
   code { background: #1c1c1c; }
 }
-"#;
+__STYLES_ISLANDS__"#;
 
 const README_MD: &str = r#"# __NAME__
 
@@ -406,7 +469,7 @@ Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `no
 is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
 is bundled into one file that every page links through `<Head />`. Static files in `public/`
 are served from the root URL.
-
+__README_ISLANDS__
 ## Deploy
 
 Generate and commit `Cargo.lock` with `cargo generate-lockfile`. Build with
@@ -500,7 +563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 "#;
 
 const SQLITE_PAGE_RS: &str = r#"use coldforge::prelude::*;
-
+__PAGE_ISLANDS_USE__
 use crate::AppState;
 
 /// Reads the notes from the database and shows a form that adds one.
@@ -519,7 +582,7 @@ async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Resul
             {form.error("body").map(|error| view! { <p>{error}</p> })}
             <button>"Add"</button>
         </ActionForm>
-        <ul>
+        __PAGE_ISLANDS_VIEW__<ul>
             {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
         </ul>
     })
@@ -564,7 +627,7 @@ Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `no
 is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
 is bundled into one file that every page links through `<Head />`. Static files in `public/`
 are served from the root URL.
-
+__README_ISLANDS__
 ## Database
 
 - `src/db.rs` opens the pool and applies the migrations. `src/main.rs` calls it before the
@@ -596,6 +659,88 @@ configuration. Terminate TLS at a reverse proxy. The container defaults to produ
 port 8080. Point your liveness probe at `GET /_cf/health`.
 "#;
 
+/// The app's dependency on its islands crate, in `[dependencies]`.
+const ISLANDS_DEPENDENCY: &str = "__NAME__-islands = { path = \"islands\" }\n";
+
+/// The Dockerfile's build stage needs the WebAssembly target for the islands.
+const DOCKER_WASM: &str = "RUN rustup target add wasm32-unknown-unknown\n";
+
+const ISLANDS_CARGO_TOML: &str = r#"[package]
+name = "__NAME__-islands"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+coldforge = __ISLAND_DEPENDENCY__
+"#;
+
+const ISLANDS_LIB_RS: &str = r#"//! __NAME__'s islands: components that also run in the browser.
+//!
+//! The server renders them into pages like any component. The app's build script compiles
+//! this crate to WebAssembly, and the browser hydrates each island from the server's HTML.
+//! This crate cannot reach the app's code, so nothing from the server leaks into the browser.
+
+use coldforge::prelude::*;
+
+/// A counter: the server renders the starting value, the browser makes the buttons work.
+#[island]
+pub fn Counter(start: i32) -> View {
+    let count = signal(start);
+    view! {
+        <div class="counter">
+            <button type="button" on:click={move |_| count.update(|n| *n -= 1)}>"−"</button>
+            <output>{count}</output>
+            <button type="button" on:click={move |_| count.update(|n| *n += 1)}>"+"</button>
+        </div>
+    }
+}
+"#;
+
+const PAGE_RS_ISLANDS: &str = r#"use coldforge::prelude::*;
+use __LIB___islands::{Counter, CounterProps};
+
+#[page]
+fn page() -> View {
+    view! {
+        <h1>"Welcome to __NAME__"</h1>
+        <p>"This counter is an island. The server rendered it, then the browser made the buttons work from a small WebAssembly file. Change it in " <code>"islands/src/lib.rs"</code> "."</p>
+        <Counter start={0} />
+        <p>"The rest of the page is plain HTML. Edit " <code>"app/page.rs"</code> " and save: " <code>"coldforge dev"</code> " rebuilds and reloads it."</p>
+    }
+}
+"#;
+
+/// With a database and islands, the notes page imports the counter...
+const PAGE_ISLANDS_USE: &str = "use __LIB___islands::{Counter, CounterProps};
+";
+
+/// ...and shows it under the form.
+const PAGE_ISLANDS_VIEW: &str = "<Counter start={0} />
+        ";
+
+const STYLES_ISLANDS: &str = r#"
+.counter { display: flex; align-items: center; gap: 12px; margin: 24px 0; }
+.counter output { min-width: 3ch; font-size: 24px; text-align: center; }
+.counter button { width: 40px; height: 40px; border: 1px solid #c9ccd1; border-radius: 8px; background: none; color: inherit; font-size: 20px; cursor: pointer; }
+"#;
+
+const README_ISLANDS: &str = r#"
+## Islands
+
+`islands/` holds the parts that run in the browser. Each `#[island]` there renders on the
+server like any component, and the build script compiles the crate to WebAssembly so the
+browser can make it interactive. Pages without islands still ship no JavaScript. The
+WebAssembly build needs its target once:
+
+```sh
+rustup target add wasm32-unknown-unknown
+```
+
+Set `COLDFORGE_SKIP_ISLANDS=1` to build without it: islands then render but do not react.
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,18 +757,40 @@ mod tests {
 
     #[test]
     fn registry_source_matches_this_command_line() {
-        let (dependency, build) = dependencies(&Source::Registry).unwrap_or_default();
+        let dependencies = dependencies(&Source::Registry, Template::Basic).unwrap();
         assert_eq!(
-            dependency,
+            dependencies.app,
             format!("{{ version = \"{}\" }}", env!("CARGO_PKG_VERSION"))
         );
-        assert!(build.ends_with("default-features = false, features = [\"build\"] }"));
+        assert!(
+            dependencies
+                .build
+                .ends_with("default-features = false, features = [\"build\"] }")
+        );
     }
 
     #[test]
     fn git_source_points_at_the_repository() {
-        let (dependency, build) = dependencies(&Source::Git).unwrap_or_default();
-        assert_eq!(dependency, format!("{{ git = \"{REPOSITORY}\" }}"));
-        assert!(build.ends_with("default-features = false, features = [\"build\"] }"));
+        let dependencies = dependencies(&Source::Git, Template::Basic).unwrap();
+        assert_eq!(dependencies.app, format!("{{ git = \"{REPOSITORY}\" }}"));
+        assert!(
+            dependencies
+                .build
+                .ends_with("default-features = false, features = [\"build\"] }")
+        );
+    }
+
+    #[test]
+    fn islands_build_the_wasm_and_use_the_island_feature() {
+        let dependencies = dependencies(&Source::Registry, Template::Islands).unwrap();
+        let version = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            dependencies.build,
+            format!("{{ {version}, default-features = false, features = [\"build-islands\"] }}")
+        );
+        assert_eq!(
+            dependencies.island,
+            format!("{{ {version}, default-features = false, features = [\"island\"] }}")
+        );
     }
 }
