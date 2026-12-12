@@ -120,7 +120,8 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
 - [x] Multipart forms (file uploads) carry the CSRF token in the form body.
   - `<ActionForm action={upload} files={true}>` renders `enctype="multipart/form-data"`; the hidden fields come first, as in any `ActionForm`.
   - The action runner reads the whole upload (at most `UPLOAD_LIMIT`, 10 MiB, else `413`), takes the token and the page from it, and keeps the text fields as old input, so `Invalid` shows the form again with them filled in.
-  - The action reads the fields with `coldforge::Multipart` (built on `multer`), which skips Coldforge's `_cf_` fields. Files are held in memory; streaming large uploads to disk is for later, as is a configurable limit.
+  - The action reads the fields with `coldforge::Multipart` (built on `multer`), which skips Coldforge's `_cf_` fields. Files are held in memory; streaming large uploads to disk is for later.
+  - The limit is configurable: `max_upload_bytes` under `[server]` in `coldforge.toml`, or `COLDFORGE_MAX_UPLOAD_BYTES`, 10 MiB by default. A per-action limit can come later.
 - [x] Stylesheets: global CSS from `styles/`, served under a content hash with a year-long cache.
   - Every `.css` file under `styles/` (hidden files skipped, symlinks refused) is joined in path order into one file at `/_cf/styles.<hash>.css`, embedded in the binary, with `Cache-Control: public, max-age=31536000, immutable`. Name files `00-reset.css`, `10-layout.css` to order them.
   - `<Head />` links it on every page, error and not-found pages and forms shown again included. `Metadata::stylesheet(href)` adds more; stylesheets add up from layouts to the page, each linked once.
