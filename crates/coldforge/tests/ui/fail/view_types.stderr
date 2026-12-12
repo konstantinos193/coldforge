@@ -13,11 +13,11 @@ help: the trait `Render` is not implemented for `NotRenderable`
             &T
             ()
             Children
+            Each<I, K, F>
             Memo<T>
             Signal<T>
             View
             [T; N]
-            [T]
           and $N others
 
 error[E0277]: the trait bound `NotRenderable: AttributeValue` is not satisfied
