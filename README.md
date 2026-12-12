@@ -190,7 +190,7 @@ async fn layout(children: Children, session: Session) -> View {
 
 `get` reads a value back as the type asked for (`None` if missing or another type), `remove` takes it out, and `clear` forgets everything and deletes the cookie, for signing out. A "signed-in user" extractor built on `Session` is in the website's Sessions page.
 
-The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. Store IDs to stay within the 4 KB cookie limit. An oversized cookie fails the request with a 500. Sessions last 14 days after the last write and renew when used after half of that time. Changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production or behind HTTPS. Responses that use the session receive `Cache-Control: private, no-store`.
+The whole session lives in the `cf_session` cookie, encrypted with XChaCha20-Poly1305 under a key derived from `COLDFORGE_SECRET`. Store IDs to stay within the 4 KB cookie limit. An oversized cookie fails the request with a 500. Sessions last 14 days after the last write and renew when used after half of that time. Changing the secret ends every session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production or behind HTTPS, where it is named `__Host-cf_session` so a sibling subdomain cannot plant one (upgrading from a release that used `cf_session` over HTTPS signs everyone out once). Responses that use the session receive `Cache-Control: private, no-store`.
 
 ### HTTPS and post-quantum key exchange
 
@@ -216,7 +216,7 @@ What the scanners on our production servers ask for (`/.env`, `/.git/config`, `/
 
 - **Connections**, plain or HTTPS: the first request must start, and headers must arrive, within 10 s; headers over 64 KiB get `431`; at most 10,000 connections at once; the plain port speaks HTTP/1.1 only (no cleartext HTTP/2), while HTTP/2 comes with HTTPS and ALPN, where streams are capped, Rapid Reset is cut off and a connection with no request in flight for 10 s is closed with a GOAWAY. Form bodies get 30 s, uploads 120 s.
 - **Headers** on every response: a `Content-Security-Policy` on pages (scripts only from the site or with the response's nonce, no framing, no `<base>`, forms post only to the site), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and HSTS over HTTPS. Set a header yourself to replace Coldforge's.
-- **Actions** are rate limited per visitor (a burst of 20, then one per second), on top of the CSRF check.
+- **Actions** are rate limited per visitor (a burst of 20, then one per second), on top of the CSRF check. The check refuses posts the browser marks `Sec-Fetch-Site: cross-site` or `same-site`, and over HTTPS the token cookie is `__Host-cf_csrf`, which a sibling subdomain cannot set (cookie tossing). After upgrading, a form left open is refused once and reloading it fixes that.
 - **The build fails** if `public/` holds something that looks like a secret, a key, a database or a backup.
 
 Your own inline scripts need the nonce:

@@ -144,8 +144,9 @@ fn page() -> View {
             <h2 id="csrf">"CSRF protection"</h2>
             <p>
                 "Every action checks a signed double-submit token: a cookie and a form field that "
-                "must match and be signed by the server. Posts the browser marks as cross-site are "
-                "refused. Scripts can send the token in an " <code>"x-cf-csrf"</code> " header."
+                "must match and be signed by the server. Posts the browser marks as cross-site or same-site "
+                "are refused, and over HTTPS the cookie is named " <code>"__Host-cf_csrf"</code>
+                ", which a sibling subdomain cannot set. Scripts can send the token in an " <code>"x-cf-csrf"</code> " header."
             </p>
             <Note>
                 <p>

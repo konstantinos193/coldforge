@@ -355,7 +355,7 @@ async fn production_answers_carry_their_protections() {
     )
     .await;
     let head = reply.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
-    assert!(head.contains("set-cookie: cf_csrf="), "{head}");
+    assert!(head.contains("set-cookie: __host-cf_csrf="), "{head}");
     assert!(
         head.contains("; secure"),
         "production cookies must be Secure: {head}"

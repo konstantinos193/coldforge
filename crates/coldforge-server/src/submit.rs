@@ -89,7 +89,8 @@ impl FormContext {
     /// [`respond`](crate::respond) sets as a cookie if the page renders a form.
     #[must_use]
     pub fn from_parts(parts: &Parts) -> Self {
-        let existing = csrf::cookie_token(&parts.headers).map(str::to_owned);
+        let secure = secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+        let existing = csrf::cookie_token(&parts.headers, secure).map(str::to_owned);
         let minted = existing.is_none();
         Self {
             token: existing.or_else(csrf::mint),
@@ -98,7 +99,7 @@ impl FormContext {
                 .uri
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), ToString::to_string),
-            secure: secure_cookies(&parts.extensions, &parts.uri, &parts.headers),
+            secure,
             production: parts.extensions.get::<Mode>() == Some(&Mode::Production),
             stylesheets: parts
                 .extensions
@@ -269,8 +270,8 @@ where
 {
     let (mut parts, body) = request.into_parts();
     let call = parts.headers.contains_key(CALL_HEADER);
-    if csrf::is_cross_site(&parts.headers) {
-        tracing::debug!(action = A::NAME, "refused a cross-site post");
+    if csrf::is_foreign_site(&parts.headers) {
+        tracing::debug!(action = A::NAME, "refused a cross-site or same-site post");
         return refused();
     }
 
@@ -338,7 +339,8 @@ where
         body
     };
 
-    if !csrf::verify(&parts.headers, submitted.as_deref()) {
+    let secure = secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+    if !csrf::verify(&parts.headers, secure, submitted.as_deref()) {
         tracing::debug!(
             action = A::NAME,
             "refused a post without a valid CSRF token"

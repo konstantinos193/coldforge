@@ -1,13 +1,17 @@
 //! CSRF tokens: a signed double-submit token.
 //!
-//! The browser holds a token in the `cf_csrf` cookie, and every `<ActionForm>` repeats it in a
+//! The browser holds a token in the `cf_csrf` cookie (`__Host-cf_csrf` over HTTPS), and every `<ActionForm>` repeats it in a
 //! hidden `_cf_csrf` field. An action runs only when both are present, equal, and signed with the
 //! server's key. Another site can make the browser send the cookie, but cannot read it, so it
 //! cannot fill in the field.
 //!
 //! A token is `<nonce>.<mac>`: 32 random bytes and HMAC-SHA256 of them under the server key, both
-//! in hex. The signature means a cookie planted from elsewhere (a sibling subdomain, say) is
-//! rejected unless this server made it.
+//! in hex. The signature means a cookie planted from elsewhere is rejected unless this server made
+//! it. It does not say for which browser, so an attacker could still plant a token of their own
+//! from a sibling subdomain (cookie tossing). Two rules close that: over HTTPS the cookie is named
+//! `__Host-cf_csrf`, which a browser only accepts with `Secure`, `Path=/` and no `Domain`, so a
+//! sibling cannot set it, and only the cookie that matches how the request arrived is read; and
+//! `Sec-Fetch-Site: same-site` (a sibling subdomain) is refused like `cross-site`.
 //!
 //! The key comes from `COLDFORGE_SECRET` (at least 32 characters). Without it, a random key is made
 //! per process: tokens then stop working on restart and are not shared between instances.
@@ -19,8 +23,16 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-/// The cookie that holds the token.
+/// The cookie that holds the token, as named over plain HTTP (development).
 pub(crate) const COOKIE: &str = "cf_csrf";
+/// The same cookie over HTTPS: the `__Host-` prefix stops a sibling subdomain from setting it.
+pub(crate) const SECURE_COOKIE: &str = "__Host-cf_csrf";
+
+/// The name of the token cookie for a request: `__Host-cf_csrf` when cookies are `Secure`, else
+/// `cf_csrf`. The two never stand in for each other.
+pub(crate) const fn cookie_name(secure: bool) -> &'static str {
+    if secure { SECURE_COOKIE } else { COOKIE }
+}
 /// The form field that repeats it.
 pub(crate) const FIELD: &str = "_cf_csrf";
 /// The header that repeats it, for requests that are not urlencoded forms.
@@ -131,41 +143,47 @@ pub(crate) fn cookie_values<'a>(
         .map(|(_, value)| value)
 }
 
-/// Every value of the `cf_csrf` cookie the request carries.
-pub(crate) fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
-    cookie_values(headers, COOKIE)
+/// Every value of the token cookie that fits how the request arrived (`secure`: over HTTPS). Over
+/// HTTPS a plain `cf_csrf` cookie is ignored, since a sibling subdomain could have set it.
+pub(crate) fn cookies(headers: &HeaderMap, secure: bool) -> impl Iterator<Item = &str> {
+    cookie_values(headers, cookie_name(secure))
 }
 
 /// The request's signed cookie token, if it has one.
-pub(crate) fn cookie_token(headers: &HeaderMap) -> Option<&str> {
-    cookies(headers).find(|token| is_signed(token))
+pub(crate) fn cookie_token(headers: &HeaderMap, secure: bool) -> Option<&str> {
+    cookies(headers, secure).find(|token| is_signed(token))
 }
 
 /// Whether `submitted` (from the form or header) proves the request came from one of our pages.
-pub(crate) fn verify(headers: &HeaderMap, submitted: Option<&str>) -> bool {
+pub(crate) fn verify(headers: &HeaderMap, secure: bool, submitted: Option<&str>) -> bool {
     let Some(submitted) = submitted else {
         return false;
     };
     // Accept any of the cookies (a browser may send two with different paths), but only when it is
     // the same token as the form's and this server signed it.
-    cookies(headers).any(|cookie| {
+    cookies(headers, secure).any(|cookie| {
         bool::from(cookie.as_bytes().ct_eq(submitted.as_bytes())) && is_signed(cookie)
     })
 }
 
-/// Whether the browser says the request came from another site (`Sec-Fetch-Site: cross-site`).
-pub(crate) fn is_cross_site(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"cross-site"))
+/// Whether the browser says the request did not come from this origin: `Sec-Fetch-Site` is
+/// `cross-site`, or `same-site`, which is a sibling subdomain and could be one that planted a
+/// cookie. `same-origin`, `none` (typed address, bookmark) and a missing header (old browsers,
+/// non-browser clients) pass.
+pub(crate) fn is_foreign_site(headers: &HeaderMap) -> bool {
+    headers.get("sec-fetch-site").is_some_and(|value| {
+        let value = value.as_bytes();
+        value.eq_ignore_ascii_case(b"cross-site") || value.eq_ignore_ascii_case(b"same-site")
+    })
 }
 
-/// The `Set-Cookie` value for `token`. `Secure` when the request came over HTTPS, directly or
-/// through a proxy that says so.
+/// The `Set-Cookie` value for `token`. `Secure` (and named `__Host-cf_csrf`) when the request came
+/// over HTTPS, directly or through a proxy that says so.
 pub(crate) fn set_cookie(token: &str, secure: bool) -> Option<HeaderValue> {
-    let secure = if secure { "; Secure" } else { "" };
+    let name = cookie_name(secure);
+    let attribute = if secure { "; Secure" } else { "" };
     HeaderValue::try_from(format!(
-        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax{secure}"
+        "{name}={token}; Path=/; HttpOnly; SameSite=Lax{attribute}"
     ))
     .ok()
 }
@@ -179,17 +197,19 @@ pub(crate) const ENDPOINT: &str = "/_cf/csrf";
 ///
 /// Another site can make the browser request this but cannot read the answer (no CORS headers,
 /// `Cross-Origin-Resource-Policy: same-origin`, and `nosniff` with `text/plain`, so a `<script>`
-/// tag cannot run it either). A browser that says the request is cross-site gets `403`.
+/// tag cannot run it either). A browser that says the request is
+/// cross-site or same-site gets `403`.
 /// Without a cookie it mints a token and sets it, as a page with a form does.
 pub(crate) async fn endpoint(request: axum::extract::Request) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
 
     let (parts, _) = request.into_parts();
-    if is_cross_site(&parts.headers) {
+    if is_foreign_site(&parts.headers) {
         return (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response();
     }
-    let (token, minted) = match cookie_token(&parts.headers) {
+    let secure = crate::submit::secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+    let (token, minted) = match cookie_token(&parts.headers, secure) {
         Some(token) => (token.to_owned(), false),
         None => match mint() {
             Some(token) => (token, true),
@@ -214,11 +234,8 @@ pub(crate) async fn endpoint(request: axum::extract::Request) -> axum::response:
         token.clone(),
     )
         .into_response();
-    if minted {
-        let secure = crate::submit::secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
-        if let Some(cookie) = set_cookie(&token, secure) {
-            response.headers_mut().append(header::SET_COOKIE, cookie);
-        }
+    if minted && let Some(cookie) = set_cookie(&token, secure) {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
     }
     response
 }
@@ -289,35 +306,70 @@ mod tests {
     fn verify_needs_the_same_signed_token_in_cookie_and_form() {
         let token = mint().unwrap();
         let headers = with_cookie(&format!("theme=dark; {COOKIE}={token}"));
-        assert!(verify(&headers, Some(&token)));
-        assert_eq!(cookie_token(&headers), Some(token.as_str()));
+        assert!(verify(&headers, false, Some(&token)));
+        assert_eq!(cookie_token(&headers, false), Some(token.as_str()));
 
-        assert!(!verify(&headers, None));
-        assert!(!verify(&headers, Some(&mint().unwrap())));
-        assert!(!verify(&HeaderMap::new(), Some(&token)));
+        assert!(!verify(&headers, false, None));
+        assert!(!verify(&headers, false, Some(&mint().unwrap())));
+        assert!(!verify(&HeaderMap::new(), false, Some(&token)));
 
         // Same value in both places, but not signed by us: a planted cookie.
         let planted = format!("{}.{}", "ab".repeat(NONCE_LEN), "cd".repeat(MAC_LEN));
         let headers = with_cookie(&format!("{COOKIE}={planted}"));
-        assert!(!verify(&headers, Some(&planted)));
-        assert_eq!(cookie_token(&headers), None);
+        assert!(!verify(&headers, false, Some(&planted)));
+        assert_eq!(cookie_token(&headers, false), None);
     }
 
     #[test]
     fn any_matching_cookie_counts() {
         let token = mint().unwrap();
         let headers = with_cookie(&format!("{COOKIE}=stale; {COOKIE}={token}"));
-        assert!(verify(&headers, Some(&token)));
+        assert!(verify(&headers, false, Some(&token)));
     }
 
     #[test]
-    fn cross_site_is_read_from_fetch_metadata() {
+    fn foreign_sites_are_read_from_fetch_metadata() {
         let mut headers = HeaderMap::new();
-        assert!(!is_cross_site(&headers));
-        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        assert!(!is_cross_site(&headers));
-        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
-        assert!(is_cross_site(&headers));
+        assert!(!is_foreign_site(&headers), "a missing header passes");
+        for (value, foreign) in [
+            ("same-origin", false),
+            ("none", false),
+            ("cross-site", true),
+            ("Cross-Site", true),
+            ("same-site", true),
+            ("SAME-SITE", true),
+        ] {
+            headers.insert("sec-fetch-site", HeaderValue::from_static(value));
+            assert_eq!(is_foreign_site(&headers), foreign, "{value}");
+        }
+    }
+
+    #[test]
+    fn the_cookie_name_follows_how_the_request_arrived() {
+        assert_eq!(cookie_name(false), "cf_csrf");
+        assert_eq!(cookie_name(true), "__Host-cf_csrf");
+    }
+
+    #[test]
+    fn over_https_a_plain_named_cookie_is_ignored() {
+        let token = mint().unwrap();
+        let plain = with_cookie(&format!("{COOKIE}={token}"));
+        assert_eq!(cookie_token(&plain, true), None);
+        assert!(!verify(&plain, true, Some(&token)));
+        // The same cookie is what plain HTTP reads.
+        assert!(verify(&plain, false, Some(&token)));
+
+        let prefixed = with_cookie(&format!("{SECURE_COOKIE}={token}"));
+        assert_eq!(cookie_token(&prefixed, true), Some(token.as_str()));
+        assert!(verify(&prefixed, true, Some(&token)));
+        // Over plain HTTP the prefixed one is not read either.
+        assert!(!verify(&prefixed, false, Some(&token)));
+
+        // A tossed plain cookie next to a real prefixed one changes nothing.
+        let tossed = mint().unwrap();
+        let both = with_cookie(&format!("{COOKIE}={tossed}; {SECURE_COOKIE}={token}"));
+        assert_eq!(cookie_token(&both, true), Some(token.as_str()));
+        assert!(!verify(&both, true, Some(&tossed)));
     }
 
     #[test]
@@ -325,7 +377,10 @@ mod tests {
         let plain = set_cookie("t", false).unwrap();
         assert_eq!(plain, "cf_csrf=t; Path=/; HttpOnly; SameSite=Lax");
         let secure = set_cookie("t", true).unwrap();
-        assert_eq!(secure, "cf_csrf=t; Path=/; HttpOnly; SameSite=Lax; Secure");
+        assert_eq!(
+            secure,
+            "__Host-cf_csrf=t; Path=/; HttpOnly; SameSite=Lax; Secure"
+        );
     }
 
     /// Tokens minted before an upgrade of the hash crates must still verify, so the key and the tag
@@ -408,6 +463,40 @@ mod endpoint_tests {
         let (_, headers, token) = get(&[("cookie", "cf_csrf=forged.token")]).await;
         assert_ne!(token, "forged.token");
         assert!(headers.get(header::SET_COOKIE).is_some());
+    }
+
+    #[tokio::test]
+    async fn over_https_the_token_is_a_host_prefixed_cookie_and_a_plain_one_is_replaced() {
+        let https = ("x-forwarded-proto", "https");
+        let (_, headers, token) = get(&[https]).await;
+        let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(
+            cookie.starts_with(&format!("{SECURE_COOKIE}={token};")),
+            "{cookie}"
+        );
+        assert!(cookie.contains("; Path=/") && cookie.ends_with("; Secure"));
+        assert!(!cookie.contains("Domain"));
+
+        // The prefixed cookie is read back.
+        let (_, headers, again) =
+            get(&[https, ("cookie", &format!("{SECURE_COOKIE}={token}"))]).await;
+        assert_eq!(again, token);
+        assert!(headers.get(header::SET_COOKIE).is_none());
+
+        // A validly signed token under the plain name (planted by a sibling) is not accepted.
+        let planted = mint().unwrap();
+        let (_, headers, fresh) = get(&[https, ("cookie", &format!("{COOKIE}={planted}"))]).await;
+        assert_ne!(fresh, planted);
+        assert!(headers.get(header::SET_COOKIE).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_same_site_request_is_refused() {
+        let (status, headers, _) = get(&[("sec-fetch-site", "same-site")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(headers.get(header::SET_COOKIE).is_none());
+        let (status, ..) = get(&[("sec-fetch-site", "same-origin")]).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
