@@ -348,9 +348,17 @@ impl HtmlWriter {
     }
 
     /// Append an attribute: ` name="value"` with the value escaped.
+    ///
+    /// A URL attribute (`href`, `src`, `action`, ...) whose value would run script or load a
+    /// document when followed (`javascript:`, `vbscript:`, and `data:` where it is a
+    /// navigation) is written as [`BLOCKED_URL`] instead.
     pub fn attribute(&mut self, name: &str, value: &str) {
         self.attribute_start(name);
-        self.text(value);
+        self.text(if blocked_url(name, value) {
+            BLOCKED_URL
+        } else {
+            value
+        });
         self.current.push('"');
     }
 
@@ -614,9 +622,117 @@ impl<T: AttributeValue> AttributeValue for Option<T> {
     }
 }
 
+/// What a dynamic URL attribute is written as when its value would run script.
+pub const BLOCKED_URL: &str = "about:blank#blocked";
+
+/// Whether `value` for the attribute `name` is a URL a browser would run or navigate to as a
+/// document: a `javascript:` or `vbscript:` scheme anywhere a URL is read, and `data:` where the
+/// URL is followed as a page (`href`, `action`, `formaction`, `xlink:href`). Browsers drop
+/// leading control characters and spaces and tabs or newlines inside the scheme, and compare
+/// it without regard to case; so does this. `data:` stays allowed in `src` and `poster`, where
+/// it is an image or media and never runs script.
+fn blocked_url(name: &str, value: &str) -> bool {
+    const URLS: [&str; 7] = [
+        "href",
+        "src",
+        "action",
+        "formaction",
+        "xlink:href",
+        "poster",
+        "data",
+    ];
+    const NAVIGATION_URLS: [&str; 4] = ["href", "action", "formaction", "xlink:href"];
+    let is = |list: &[&str]| list.iter().any(|n| name.eq_ignore_ascii_case(n));
+    if !is(&URLS) {
+        return false;
+    }
+    let lead = value.trim_start_matches(|c: char| c.is_ascii_control() || c == ' ');
+    let mut scheme = String::new();
+    let mut closed = false;
+    for c in lead.chars() {
+        match c {
+            '\t' | '\n' | '\r' => {}
+            ':' => {
+                closed = true;
+                break;
+            }
+            c if c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.') => {
+                scheme.push(c.to_ascii_lowercase());
+            }
+            _ => return false,
+        }
+        if scheme.len() > 16 {
+            return false;
+        }
+    }
+    if !closed {
+        return false;
+    }
+    match scheme.as_str() {
+        "javascript" | "vbscript" => true,
+        "data" => is(&NAVIGATION_URLS),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn url_attr(name: &str, value: &str) -> String {
+        let mut out = HtmlWriter::new();
+        out.attribute(name, value);
+        out.finish().into_html()
+    }
+
+    #[test]
+    fn script_urls_are_blocked_in_url_attributes() {
+        for value in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "  \u{1}javascript:alert(1)",
+            "java\tscr\nipt:alert(1)",
+            "vbscript:x",
+            "data:text/html,<script>alert(1)</script>",
+        ] {
+            assert_eq!(
+                url_attr("href", value),
+                " href=\"about:blank#blocked\"",
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            url_attr("SRC", "javascript:x"),
+            " SRC=\"about:blank#blocked\""
+        );
+        assert_eq!(
+            url_attr("formaction", "javascript:x"),
+            " formaction=\"about:blank#blocked\""
+        );
+    }
+
+    #[test]
+    fn ordinary_urls_and_data_images_pass() {
+        assert_eq!(
+            url_attr("href", "/a?b=javascript:x"),
+            " href=\"/a?b=javascript:x\""
+        );
+        assert_eq!(
+            url_attr("href", "https://example.com"),
+            " href=\"https://example.com\""
+        );
+        assert_eq!(url_attr("href", "#javascript:x"), " href=\"#javascript:x\"");
+        assert_eq!(
+            url_attr("href", "my javascript: notes"),
+            " href=\"my javascript: notes\""
+        );
+        assert_eq!(
+            url_attr("src", "data:image/png;base64,AA"),
+            " src=\"data:image/png;base64,AA\""
+        );
+        assert_eq!(url_attr("title", "javascript:x"), " title=\"javascript:x\"");
+        assert_eq!(url_attr("value", "javascript:x"), " value=\"javascript:x\"");
+    }
 
     fn render(value: &dyn Render) -> String {
         let mut out = HtmlWriter::new();
