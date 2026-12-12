@@ -38,7 +38,10 @@ async fn start() -> Server {
         .env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("COLDFORGE_ENV", "production")
-        .env("COLDFORGE_SECRET", "wire-test-secret-0123456789abcdefghijklmnop")
+        .env(
+            "COLDFORGE_SECRET",
+            "wire-test-secret-0123456789abcdefghijklmnop",
+        )
         .env_remove("COLDFORGE_TRUSTED_PROXIES")
         .env_remove("COLDFORGE_DEV_RELOAD")
         .stdout(Stdio::null())
@@ -48,7 +51,10 @@ async fn start() -> Server {
     let address: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let started = Instant::now();
     while TcpStream::connect(address).await.is_err() {
-        assert!(started.elapsed() < Duration::from_secs(20), "the server did not start");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the server did not start"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Server { child, address }
@@ -77,7 +83,10 @@ fn statuses(response: &str) -> Vec<u16> {
 }
 
 async fn alive(server: &mut Server) {
-    assert!(server.child.try_wait().unwrap().is_none(), "the server process died");
+    assert!(
+        server.child.try_wait().unwrap().is_none(),
+        "the server process died"
+    );
     let reply = exchange(
         server.address,
         b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
@@ -126,11 +135,23 @@ async fn ambiguous_framing_never_lets_a_hidden_request_through() {
     for (name, raw) in &cases {
         let reply = exchange(server.address, raw).await;
         let served = reply.contains("SMUGGLED");
-        report.push(format!("{name:<24} {:?}{}", statuses(&reply), if served { "  <-- hidden request served" } else { "" }));
+        report.push(format!(
+            "{name:<24} {:?}{}",
+            statuses(&reply),
+            if served {
+                "  <-- hidden request served"
+            } else {
+                ""
+            }
+        ));
     }
     println!("{}", report.join("\n"));
     let served: Vec<_> = report.iter().filter(|line| line.contains("<--")).collect();
-    assert!(served.is_empty(), "hidden requests were served:\n{}", report.join("\n"));
+    assert!(
+        served.is_empty(),
+        "hidden requests were served:\n{}",
+        report.join("\n")
+    );
     alive(&mut server).await;
 }
 
@@ -141,8 +162,20 @@ async fn lenient_but_unambiguous_chunked_messages() {
     let server = start().await;
     let chunked_then_hidden = format!("0\r\n\r\n{HIDDEN}");
     for (name, raw) in [
-        ("TE identity then chunked", smuggle("Transfer-Encoding: identity\r\nTransfer-Encoding: chunked\r\n", &chunked_then_hidden)),
-        ("chunk size `0 `", smuggle("Transfer-Encoding: chunked\r\n", &format!("0 \r\n\r\n{HIDDEN}"))),
+        (
+            "TE identity then chunked",
+            smuggle(
+                "Transfer-Encoding: identity\r\nTransfer-Encoding: chunked\r\n",
+                &chunked_then_hidden,
+            ),
+        ),
+        (
+            "chunk size `0 `",
+            smuggle(
+                "Transfer-Encoding: chunked\r\n",
+                &format!("0 \r\n\r\n{HIDDEN}"),
+            ),
+        ),
     ] {
         let reply = exchange(server.address, &raw).await;
         println!("{name:<26} {:?}", statuses(&reply));
@@ -154,11 +187,19 @@ async fn bare_lf_requests_are_parsed_like_a_strict_proxy_would() {
     // A proxy that splits only on CRLF and a server that also accepts bare LF disagree on where
     // headers end. Report what the server does; refuse only what leads to a desync.
     let server = start().await;
-    let reply = exchange(server.address, b"GET / HTTP/1.1\nHost: x\nConnection: close\n\n").await;
+    let reply = exchange(
+        server.address,
+        b"GET / HTTP/1.1\nHost: x\nConnection: close\n\n",
+    )
+    .await;
     println!("bare LF request: {:?}", statuses(&reply));
     let reply = exchange(
         server.address,
-        format!("GET / HTTP/1.1\r\nHost: x\r\nX-A: a\nContent-Length: {}\r\n\r\n{HIDDEN}", HIDDEN.len()).as_bytes(),
+        format!(
+            "GET / HTTP/1.1\r\nHost: x\r\nX-A: a\nContent-Length: {}\r\n\r\n{HIDDEN}",
+            HIDDEN.len()
+        )
+        .as_bytes(),
     )
     .await;
     println!("bare LF inside headers: {:?}", statuses(&reply));
@@ -219,8 +260,17 @@ async fn no_path_reaches_a_file_outside_the_embedded_assets() {
         .await;
         let status = statuses(&reply);
         report.push(format!("{path:<48} {status:?}"));
-        for leak in ["[package]", "[fonts]", "HIDDEN_DOTFILE_CONTENT", "fn main", "Coldforge public asset"] {
-            assert!(!reply.contains(leak), "{path} answered with {leak}:\n{reply}");
+        for leak in [
+            "[package]",
+            "[fonts]",
+            "HIDDEN_DOTFILE_CONTENT",
+            "fn main",
+            "Coldforge public asset",
+        ] {
+            assert!(
+                !reply.contains(leak),
+                "{path} answered with {leak}:\n{reply}"
+            );
         }
         assert!(status.iter().all(|s| *s >= 400), "{path}: {status:?}");
     }
@@ -235,8 +285,15 @@ async fn no_path_reaches_a_file_outside_the_embedded_assets() {
         b"GET file:///c:/windows/win.ini HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
     ] {
         let reply = exchange(server.address, raw).await;
-        assert!(!reply.contains("[package]") && !reply.contains("[fonts]"), "{reply}");
-        assert!(statuses(&reply).iter().all(|s| *s >= 400), "{}: {reply}", String::from_utf8_lossy(raw));
+        assert!(
+            !reply.contains("[package]") && !reply.contains("[fonts]"),
+            "{reply}"
+        );
+        assert!(
+            statuses(&reply).iter().all(|s| *s >= 400),
+            "{}: {reply}",
+            String::from_utf8_lossy(raw)
+        );
     }
     // The one real file is still served.
     let reply = exchange(
@@ -282,7 +339,11 @@ async fn protocol_switches_are_refused() {
     }
     // HTTP/2 with prior knowledge on the plain port: either refused, or served with the limits.
     let reply = exchange(server.address, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
-    println!("h2c prior knowledge: {} bytes back, starts {:?}", reply.len(), &reply.as_bytes()[..reply.len().min(9)]);
+    println!(
+        "h2c prior knowledge: {} bytes back, starts {:?}",
+        reply.len(),
+        &reply.as_bytes()[..reply.len().min(9)]
+    );
 }
 
 #[tokio::test]
@@ -295,18 +356,26 @@ async fn production_answers_carry_their_protections() {
     .await;
     let head = reply.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
     assert!(head.contains("set-cookie: cf_csrf="), "{head}");
-    assert!(head.contains("; secure"), "production cookies must be Secure: {head}");
+    assert!(
+        head.contains("; secure"),
+        "production cookies must be Secure: {head}"
+    );
     assert!(head.contains("httponly"), "{head}");
     assert!(head.contains("cache-control: private, no-store"), "{head}");
     assert!(head.contains("content-security-policy:"), "{head}");
     assert!(head.contains("x-frame-options: deny"), "{head}");
-    assert!(!head.contains("\r\nserver:") && !head.contains("x-powered-by"), "{head}");
+    assert!(
+        !head.contains("\r\nserver:") && !head.contains("x-powered-by"),
+        "{head}"
+    );
 }
 
 #[tokio::test]
 async fn header_floods_are_cut_off_and_the_server_survives() {
     let mut server = start().await;
-    let many = (0..5000).map(|i| format!("X-{i}: a\r\n")).collect::<String>();
+    let many = (0..5000)
+        .map(|i| format!("X-{i}: a\r\n"))
+        .collect::<String>();
     let cookie_bomb = format!("Cookie: {}\r\n", "a=b; ".repeat(20_000));
     let long_line = format!("GET /{} HTTP/1.1\r\nHost: x\r\n\r\n", "a".repeat(100_000));
     for raw in [
@@ -327,7 +396,9 @@ async fn header_floods_are_cut_off_and_the_server_survives() {
     for i in 0..200 {
         let address = server.address;
         tasks.push(tokio::spawn(async move {
-            let raw = format!("POST /_cf/action/{i:x} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n{{\"a\"");
+            let raw = format!(
+                "POST /_cf/action/{i:x} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n{{\"a\""
+            );
             exchange(address, raw.as_bytes()).await
         }));
     }
@@ -379,13 +450,22 @@ async fn an_idle_http2_connection_does_not_keep_its_slot_forever() {
     let mut frames = Vec::new();
     let mut at = 0;
     while at + 9 <= got.len() {
-        let length = usize::from(got[at]) << 16 | usize::from(got[at + 1]) << 8 | usize::from(got[at + 2]);
-        frames.push((got[at + 3], got[at + 4], got.get(at + 9..at + 9 + length).map(<[u8]>::to_vec)));
+        let length =
+            usize::from(got[at]) << 16 | usize::from(got[at + 1]) << 8 | usize::from(got[at + 2]);
+        frames.push((
+            got[at + 3],
+            got[at + 4],
+            got.get(at + 9..at + 9 + length).map(<[u8]>::to_vec),
+        ));
         at += 9 + length;
     }
     println!("frames (type, flags, payload): {frames:?}");
     let answered = frames.iter().any(|(kind, _, _)| *kind == 1);
-    println!("h2c: {} bytes back, answered: {answered}, closed after {:?}: {closed}", got.len(), started.elapsed());
+    println!(
+        "h2c: {} bytes back, answered: {answered}, closed after {:?}: {closed}",
+        got.len(),
+        started.elapsed()
+    );
     assert!(
         closed,
         "an idle h2c connection was still open after {:?}",

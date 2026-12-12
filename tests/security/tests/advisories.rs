@@ -109,7 +109,10 @@ async fn no_internal_header_skips_middleware() {
     // CVE-2025-29927: `x-middleware-subrequest` made Next.js skip middleware. Coldforge has no
     // such header, and none of Next's internal ones (or look-alikes) may do anything.
     for (name, value) in [
-        ("x-middleware-subrequest", "middleware:middleware:middleware:middleware:middleware"),
+        (
+            "x-middleware-subrequest",
+            "middleware:middleware:middleware:middleware:middleware",
+        ),
         ("x-middleware-subrequest", "src/middleware"),
         ("x-middleware-prefetch", "1"),
         ("x-middleware-invoke", "1"),
@@ -249,8 +252,15 @@ async fn redirect_back_never_leaves_the_site() {
         .await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{page:?}");
         let location = reply.header(header::LOCATION).unwrap();
-        assert!(!leaves_the_site(location), "{page:?} redirected to {location:?}");
-        assert!(reply.header("set-cookie").is_none_or(|c| !c.contains("pwned")));
+        assert!(
+            !leaves_the_site(location),
+            "{page:?} redirected to {location:?}"
+        );
+        assert!(
+            reply
+                .header("set-cookie")
+                .is_none_or(|c| !c.contains("pwned"))
+        );
     }
 }
 
@@ -292,9 +302,17 @@ async fn an_action_needs_this_sites_token_whatever_the_origin_says() {
     let (token, cookie) = token().await;
     let forged = [
         // A null origin (sandboxed iframe, data: URL) with no token.
-        (vec![("_cf_page", "/form"), ("text", "x")], cookie.clone(), vec![("origin", "null")]),
+        (
+            vec![("_cf_page", "/form"), ("text", "x")],
+            cookie.clone(),
+            vec![("origin", "null")],
+        ),
         // A same-origin `Origin` claim with no token.
-        (vec![("_cf_page", "/form"), ("text", "x")], cookie.clone(), vec![("origin", "http://localhost")]),
+        (
+            vec![("_cf_page", "/form"), ("text", "x")],
+            cookie.clone(),
+            vec![("origin", "http://localhost")],
+        ),
         // The right token, but the browser says the post came from another site.
         (
             vec![("_cf_csrf", token.as_str()), ("text", "x")],
@@ -308,11 +326,19 @@ async fn an_action_needs_this_sites_token_whatever_the_origin_says() {
             vec![("origin", "null")],
         ),
         // The token with no cookie.
-        (vec![("_cf_csrf", token.as_str()), ("text", "x")], String::new(), vec![]),
+        (
+            vec![("_cf_csrf", token.as_str()), ("text", "x")],
+            String::new(),
+            vec![],
+        ),
     ];
     for (fields, cookie, headers) in forged {
         let reply = post(note::PATH, &cookie, &fields, &headers).await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{fields:?} {headers:?}");
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{fields:?} {headers:?}"
+        );
     }
 }
 
@@ -327,8 +353,15 @@ async fn a_sibling_subdomain_cannot_post_with_a_token_it_planted() {
     let reply = post(
         note::PATH,
         &attacker_cookie,
-        &[("_cf_csrf", &attacker_token), ("_cf_page", "/form"), ("text", "x")],
-        &[("sec-fetch-site", "same-site"), ("origin", "https://evil.example.com")],
+        &[
+            ("_cf_csrf", &attacker_token),
+            ("_cf_page", "/form"),
+            ("text", "x"),
+        ],
+        &[
+            ("sec-fetch-site", "same-site"),
+            ("origin", "https://evil.example.com"),
+        ],
     )
     .await;
     assert_eq!(
@@ -367,8 +400,13 @@ async fn no_request_header_makes_the_server_connect_anywhere() {
     .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     let location = reply.header(header::LOCATION).unwrap();
-    assert_eq!(location, "/form", "the redirect took a host from the request");
-    let mut upgrade = Request::get("/").header("upgrade", "websocket").header("connection", "upgrade");
+    assert_eq!(
+        location, "/form",
+        "the redirect took a host from the request"
+    );
+    let mut upgrade = Request::get("/")
+        .header("upgrade", "websocket")
+        .header("connection", "upgrade");
     for (name, value) in &hosty {
         upgrade = upgrade.header(*name, *value);
     }
@@ -421,7 +459,11 @@ async fn echoed_input_stays_text_in_every_context() {
         let reply = get(&format!("/echo?{query}")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(markup(&reply.body), baseline, "{payload:?}: {}", reply.body);
-        assert!(has_live_markup(&reply.body).is_none(), "{payload:?}: {}", reply.body);
+        assert!(
+            has_live_markup(&reply.body).is_none(),
+            "{payload:?}: {}",
+            reply.body
+        );
     }
 }
 
@@ -431,7 +473,9 @@ async fn text_put_inside_a_script_element_runs_as_code() {
     // `<script>` the text is code. The CSP stops it unless the app gives the script a nonce.
     let reply = get("/echo?q=alert(document.domain)").await;
     assert!(
-        !reply.body.contains("<script>alert(document.domain)</script>"),
+        !reply
+            .body
+            .contains("<script>alert(document.domain)</script>"),
         "`<script>{{q}}</script>` compiles and puts the visitor's text in a script: {}",
         reply.body
     );
@@ -441,7 +485,13 @@ async fn text_put_inside_a_script_element_runs_as_code() {
 async fn a_javascript_url_never_reaches_an_href() {
     // React 19 blocks `javascript:` URLs in `href`. The CSP (no 'unsafe-inline') stops them
     // running in modern browsers, so this is the second line, not the first.
-    for url in ["javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "data:text/html,<script>alert(1)</script>"] {
+    for url in [
+        "javascript:alert(1)",
+        "JaVaScRiPt:alert(1)",
+        " javascript:alert(1)",
+        "java\tscript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+    ] {
         let query = serde_urlencoded::to_string([("q", url)]).unwrap();
         let reply = get(&format!("/echo?{query}")).await;
         let (_, rest) = reply.body.split_once("<a href=\"").unwrap();
@@ -469,15 +519,26 @@ async fn not_found_and_error_pages_do_not_reflect_the_request() {
     ] {
         let reply = get(path).await;
         assert!(reply.status.is_client_error(), "{path}: {}", reply.status);
-        assert!(has_live_markup(&reply.body).is_none(), "{path}: {}", reply.body);
-        assert!(!reply.body.contains("alert"), "{path} echoed: {}", reply.body);
+        assert!(
+            has_live_markup(&reply.body).is_none(),
+            "{path}: {}",
+            reply.body
+        );
+        assert!(
+            !reply.body.contains("alert"),
+            "{path} echoed: {}",
+            reply.body
+        );
     }
 }
 
 #[tokio::test]
 async fn the_csp_nonce_is_fresh_and_the_request_cannot_choose_it() {
     let nonce = |reply: &Reply| {
-        let csp = reply.header(header::CONTENT_SECURITY_POLICY).unwrap().to_owned();
+        let csp = reply
+            .header(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_owned();
         let (_, rest) = csp.split_once("'nonce-").unwrap();
         rest.split_once('\'').unwrap().0.to_owned()
     };
@@ -485,15 +546,24 @@ async fn the_csp_nonce_is_fresh_and_the_request_cannot_choose_it() {
         Request::get("/echo?q=x")
             .header("x-nonce", "attacker")
             .header("x-csp-nonce", "attacker")
-            .header(header::CONTENT_SECURITY_POLICY, "script-src * 'unsafe-inline'")
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                "script-src * 'unsafe-inline'",
+            )
             .header(header::COOKIE, "nonce=attacker")
             .body(Body::empty())
             .unwrap()
     };
     let (first, second) = (send(request()).await, send(request()).await);
     let csp = first.header(header::CONTENT_SECURITY_POLICY).unwrap();
-    let script_src = csp.split(';').find(|d| d.trim().starts_with("script-src ")).unwrap();
-    assert!(!script_src.contains("unsafe-inline") && !script_src.contains('*'), "{csp}");
+    let script_src = csp
+        .split(';')
+        .find(|d| d.trim().starts_with("script-src "))
+        .unwrap();
+    assert!(
+        !script_src.contains("unsafe-inline") && !script_src.contains('*'),
+        "{csp}"
+    );
     assert!(!csp.contains("attacker"));
     assert_ne!(nonce(&first), nonce(&second));
     assert!(nonce(&first).len() >= 22, "a nonce of 128 bits");
@@ -505,8 +575,13 @@ async fn svg_files_cannot_run_script_on_the_sites_origin() {
     // Next now sends `Content-Security-Policy: script-src 'none'; sandbox` with them.
     let reply = get("/pic.svg").await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.header(header::X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
-    let csp = reply.header(header::CONTENT_SECURITY_POLICY).unwrap_or_default();
+    assert_eq!(
+        reply.header(header::X_CONTENT_TYPE_OPTIONS),
+        Some("nosniff")
+    );
+    let csp = reply
+        .header(header::CONTENT_SECURITY_POLICY)
+        .unwrap_or_default();
     assert!(
         csp.contains("sandbox") || csp.contains("script-src 'none'"),
         "an SVG from public/ is served with CSP {csp:?} and type {:?}",
@@ -562,10 +637,19 @@ async fn request_headers_do_not_change_a_cacheable_page() {
         ("host", "evil.example"),
         ("purpose", "prefetch"),
     ] {
-        let reply = send(Request::get("/").header(name, value).body(Body::empty()).unwrap()).await;
+        let reply = send(
+            Request::get("/")
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
         assert_eq!(reply.status, plain.status, "{name}");
         assert_eq!(strip(&reply.body), strip(&plain.body), "{name}: {value}");
-        assert_eq!(reply.header(header::CONTENT_TYPE), plain.header(header::CONTENT_TYPE));
+        assert_eq!(
+            reply.header(header::CONTENT_TYPE),
+            plain.header(header::CONTENT_TYPE)
+        );
         assert!(!reply.body.contains("evil.example"));
     }
 }
@@ -581,7 +665,10 @@ async fn compressed_answers_vary_on_accept_encoding() {
         )
         .await;
         if reply.header(header::CONTENT_ENCODING).is_some() || path == "/hello.txt" {
-            let vary = reply.header(header::VARY).unwrap_or_default().to_ascii_lowercase();
+            let vary = reply
+                .header(header::VARY)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             assert!(vary.contains("accept-encoding"), "{path}: Vary {vary:?}");
         }
     }
@@ -592,7 +679,10 @@ async fn no_response_header_repeats_a_request_cookie() {
     // CVE-2026-119346: an internal response header carried the request's HttpOnly cookies.
     let reply = send(
         Request::get("/form")
-            .header(header::COOKIE, "sid=SECRET-SESSION-VALUE; cf_session=SECRET-SESSION-VALUE")
+            .header(
+                header::COOKIE,
+                "sid=SECRET-SESSION-VALUE; cf_session=SECRET-SESSION-VALUE",
+            )
             .header(header::AUTHORIZATION, "Bearer SECRET-SESSION-VALUE")
             .body(Body::empty())
             .unwrap(),
@@ -600,12 +690,21 @@ async fn no_response_header_repeats_a_request_cookie() {
     .await;
     for (name, value) in &reply.headers {
         assert!(
-            !value.to_str().unwrap_or_default().contains("SECRET-SESSION-VALUE"),
+            !value
+                .to_str()
+                .unwrap_or_default()
+                .contains("SECRET-SESSION-VALUE"),
             "{name} repeats a request secret"
         );
     }
     assert!(!reply.body.contains("SECRET-SESSION-VALUE"));
-    for internal in ["x-middleware-rewrite", "x-middleware-next", "x-powered-by", "server", "x-cf-internal"] {
+    for internal in [
+        "x-middleware-rewrite",
+        "x-middleware-next",
+        "x-powered-by",
+        "server",
+        "x-cf-internal",
+    ] {
         assert!(reply.headers.get(internal).is_none(), "{internal}");
     }
 }
@@ -646,7 +745,15 @@ async fn source_secrets_and_dotfiles_are_never_served() {
     ] {
         let reply = get(path).await;
         assert!(reply.status.is_client_error(), "{path}: {}", reply.status);
-        for leak in ["DB_PASSWORD", "HIDDEN_DOTFILE_CONTENT", "[package]", "fn main", "coldforge::", "#[page]", "#[action]"] {
+        for leak in [
+            "DB_PASSWORD",
+            "HIDDEN_DOTFILE_CONTENT",
+            "[package]",
+            "fn main",
+            "coldforge::",
+            "#[page]",
+            "#[action]",
+        ] {
             assert!(!reply.body.contains(leak), "{path} leaked {leak}");
         }
     }
@@ -654,7 +761,13 @@ async fn source_secrets_and_dotfiles_are_never_served() {
 
 #[tokio::test]
 async fn an_action_endpoint_shows_nothing_but_its_answer() {
-    for method in [Method::GET, Method::HEAD, Method::OPTIONS, Method::PUT, Method::DELETE] {
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::OPTIONS,
+        Method::PUT,
+        Method::DELETE,
+    ] {
         let reply = send(
             Request::builder()
                 .method(method.clone())
@@ -687,7 +800,13 @@ async fn an_internal_error_hides_its_cause() {
 async fn oversized_action_bodies_are_cut_off() {
     let (token, cookie) = token().await;
     let huge = "a".repeat(3 * 1024 * 1024);
-    let reply = post(note::PATH, &cookie, &[("_cf_csrf", &token), ("text", &huge)], &[]).await;
+    let reply = post(
+        note::PATH,
+        &cookie,
+        &[("_cf_csrf", &token), ("text", &huge)],
+        &[],
+    )
+    .await;
     assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
 
     let boundary = "XyZ";
@@ -697,7 +816,10 @@ async fn oversized_action_bodies_are_cut_off() {
     );
     let reply = send(
         Request::post(note::PATH)
-            .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
             .header(header::COOKIE, &cookie)
             .body(Body::from(upload))
             .unwrap(),
@@ -720,7 +842,8 @@ async fn hostile_form_bodies_answer_quickly_and_never_crash() {
         vec![0xff; 4096],
         b"_cf_csrf=a&_cf_csrf=b&_cf_page=/&_cf_page=//evil&text=x".to_vec(),
         format!("_cf_csrf={token}&text=x&text=y").into_bytes(),
-        format!("_cf_csrf={token}&__proto__[admin]=1&constructor[prototype][x]=1&text=x").into_bytes(),
+        format!("_cf_csrf={token}&__proto__[admin]=1&constructor[prototype][x]=1&text=x")
+            .into_bytes(),
     ];
     for body in bodies {
         let started = std::time::Instant::now();
@@ -738,7 +861,11 @@ async fn hostile_form_bodies_answer_quickly_and_never_crash() {
             String::from_utf8_lossy(&body[..body.len().min(60)]),
             reply.status
         );
-        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -767,7 +894,11 @@ async fn hostile_island_calls_are_refused_without_crashing() {
                 .unwrap(),
         )
         .await;
-        assert!(reply.status.is_client_error(), "{content_type}: {}", reply.status);
+        assert!(
+            reply.status.is_client_error(),
+            "{content_type}: {}",
+            reply.status
+        );
     }
 }
 
@@ -780,12 +911,27 @@ async fn hostile_cookies_and_queries_do_not_break_pages() {
         ("cf_csrf=".to_owned() + &"f".repeat(10_000), "/form"),
         (";;;;=;=;==".to_owned(), "/me"),
     ] {
-        let reply = send(Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap()).await;
+        let reply = send(
+            Request::get(path)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
         assert_eq!(reply.status, StatusCode::OK, "{path}");
     }
-    for path in ["/echo?q=%ff%fe", "/echo?q=%", "/echo?q=a&q=b&q=c", "/echo?%00=%00"] {
+    for path in [
+        "/echo?q=%ff%fe",
+        "/echo?q=%",
+        "/echo?q=a&q=b&q=c",
+        "/echo?%00=%00",
+    ] {
         let reply = get(path).await;
-        assert!(reply.status == StatusCode::OK || reply.status.is_client_error(), "{path}: {}", reply.status);
+        assert!(
+            reply.status == StatusCode::OK || reply.status.is_client_error(),
+            "{path}: {}",
+            reply.status
+        );
     }
 }
 
