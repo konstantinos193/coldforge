@@ -145,7 +145,11 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - `tests/pipeline/tests/attacks.rs` replays 310 probe paths from those logs (`attack-corpus.txt`, paths only) with GET, HEAD and POST, plus injection payloads, junk methods and forged actions: nothing served, nothing above `405`, nothing leaked, every answer with the headers.
 - [ ] Rate limits configurable per app in `coldforge.toml` (and for `route.rs` handlers).
 - [ ] HTTP/2 idle timeout: a client that sends one request over HTTP/2 and then stays connected keeps its slot until keep-alive pings fail.
-- [ ] Tailwind through its standalone CLI, and content hashes for files in `public/`.
+- [x] Tailwind through its standalone CLI (#22).
+  - A `.css` file in `styles/` that imports Tailwind (`@import "tailwindcss"`, or `@tailwind` directives) is compiled by the `tailwindcss` binary at build time, run from the project root with `--input`, `--output` and, in release builds, `--minify`. Its output takes the file's place in the bundle and is hashed like the rest.
+  - The binary is found through `COLDFORGE_TAILWIND`, then `[styles] tailwind` in `coldforge.toml`, then `PATH`. Coldforge never downloads it (supply chain, offline builds); a missing binary fails the build with where to get it. Projects without a Tailwind stylesheet do not need it.
+  - `src/` and `coldforge.toml` are build inputs when Tailwind is used, and `coldforge dev` watches `coldforge.toml` too.
+- [ ] Content hashes for files in `public/`.
 - [x] Config and deploy basics: `coldforge.toml` plus environment, production concurrency and handler deadlines, `/_cf/health` liveness, a bounded shutdown wait, and a distroless `Dockerfile` from `coldforge new`.
 - [x] A database pattern: `coldforge new --db sqlite` writes a project with sqlx (`=0.9.1`, runtime-checked queries so no `DATABASE_URL` is needed to build), a `migrations/` folder embedded with `sqlx::migrate!` and run at startup, the pool in `AppState`, a page that reads a table and an `#[action]` that writes it with bound parameters, `data/` ignored by git and Docker, and a `/data` volume in the Dockerfile.
 - [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.

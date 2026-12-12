@@ -42,6 +42,17 @@ impl FromStr for Mode {
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     server: FileServer,
+    /// Read at build time (`tailwind`, the Tailwind CLI), not by the server.
+    #[serde(rename = "styles")]
+    _styles: FileStyles,
+}
+
+/// `[styles]`: build settings, checked here only so a typo is still an error.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileStyles {
+    #[serde(rename = "tailwind")]
+    _tailwind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +250,26 @@ max_upload_bytes = 1048576",
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn the_build_settings_under_styles_do_not_stop_the_server() {
+        let file = toml::from_str::<ConfigFile>(
+            "[server]
+port = 9000
+
+[styles]
+tailwind = \"bin/tailwindcss\"",
+        )
+        .unwrap();
+        assert_eq!(file.server.port, 9000);
+        assert!(
+            toml::from_str::<ConfigFile>(
+                "[styles]
+tailwnd = \"x\""
+            )
+            .is_err()
+        );
     }
 
     #[test]

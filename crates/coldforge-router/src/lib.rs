@@ -85,6 +85,15 @@ pub fn build() {
         std::process::exit(1);
     };
     let root = PathBuf::from(manifest_dir);
+    if conventions::uses_tailwind(&root.join("styles")) {
+        // Tailwind scans the whole project for classes, and the CLI is found through these.
+        println!("cargo:rerun-if-changed=src");
+        println!("cargo:rerun-if-env-changed=COLDFORGE_TAILWIND");
+        println!("cargo:rerun-if-env-changed=PATH");
+        if root.join("coldforge.toml").is_file() {
+            println!("cargo:rerun-if-changed=coldforge.toml");
+        }
+    }
     let app_dir = root.join("app");
     let out_dir = PathBuf::from(out_dir);
     let out_file = out_dir.join("coldforge_routes.rs");
@@ -118,7 +127,11 @@ fn generate_with(
     let root = app_dir.parent().unwrap_or(app_dir);
     let mut assets = conventions::assets(&root.join("public"))?;
     let out_dir = out_file.parent().unwrap_or(Path::new("."));
-    let stylesheet = match conventions::stylesheet(&root.join("styles"), out_dir)? {
+    let stylesheet = match conventions::stylesheet(
+        &root.join("styles"),
+        out_dir,
+        &conventions::Tools::from_env(),
+    )? {
         Some((asset, url)) => {
             assets.push(asset);
             Some(url)

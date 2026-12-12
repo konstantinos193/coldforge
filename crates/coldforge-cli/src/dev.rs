@@ -424,6 +424,8 @@ fn watch(
         ("islands", RecursiveMode::Recursive),
         ("Cargo.toml", RecursiveMode::NonRecursive),
         ("build.rs", RecursiveMode::NonRecursive),
+        // `[styles] tailwind` names the Tailwind CLI.
+        ("coldforge.toml", RecursiveMode::NonRecursive),
     ];
     for (name, mode) in targets {
         let path = project.join(name);

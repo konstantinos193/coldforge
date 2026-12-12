@@ -137,6 +137,12 @@ Actions are found by scanning `app/` (`page.rs`, `layout.rs`, `route.rs` and `ac
 
 Put CSS in `styles/` next to `app/`. At build time every `.css` file there is joined in path order (`00-reset.css` before `10-layout.css`) into one file served at `/_cf/styles.<hash>.css`, and `<Head />` links it on every page. The URL changes with the CSS, so it is cached for a year (`immutable`). Add page-specific stylesheets with `Metadata::new().stylesheet("/rooms.css")`; they add up from the layouts to the page, each linked once.
 
+#### Tailwind
+
+A stylesheet in `styles/` that imports Tailwind (`@import "tailwindcss";` for v4, or `@tailwind` directives for v3) is compiled at build time by Tailwind's [standalone CLI](https://github.com/tailwindlabs/tailwindcss/releases), with no Node. Its output takes the file's place in the bundle and is hashed with the rest, minified in release builds. The CLI runs from the project root, so Tailwind v4 finds class names in `app/` and the rest of the project on its own; add `@source "../app";` to the entry file to be explicit. Changing a file under `app/`, `src/` or `styles/` rebuilds it, and so does `coldforge dev`.
+
+Coldforge never downloads the CLI. It looks for it in this order: the `COLDFORGE_TAILWIND` environment variable, `[styles] tailwind = "path/to/tailwindcss"` in `coldforge.toml` (relative to the project), then `tailwindcss` on `PATH`. A Tailwind stylesheet with no CLI found fails the build with a message saying so. Projects without one never need the binary, and the production binary stays a single file with the CSS inside it.
+
 ### File uploads
 
 Give the form `files={true}` and read it in the action with `Multipart`:
