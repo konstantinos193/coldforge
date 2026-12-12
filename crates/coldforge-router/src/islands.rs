@@ -141,14 +141,18 @@ pub(crate) fn build(root: &Path, out_dir: &Path) -> Result<Option<Bundle>, Route
         return Ok(None);
     }
     let release = std::env::var("PROFILE").is_ok_and(|profile| profile == "release");
-    let wasm = wasm::compile(&manifest, &wasm::target_dir(out_dir), release)?;
-    let (glue, bytes) = wasm::bindgen(&wasm, release)?;
+    let target_dir = wasm::target_dir(out_dir);
+    let wasm = wasm::compile(&manifest, &target_dir, release)?;
+    let (glue, mut bytes) = wasm::bindgen(&wasm, release)?;
+    if release {
+        bytes = wasm::optimize(bytes, &target_dir);
+    }
     package(&glue, &bytes, out_dir).map(Some)
 }
 
 #[cfg(feature = "islands")]
 mod wasm {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
@@ -344,8 +348,63 @@ mod wasm {
         Ok((glue, bytes))
     }
 
+    /// Shrink the wasm with binaryen's `wasm-opt -Oz` when it is installed (or named by
+    /// `COLDFORGE_WASM_OPT`; `off` skips it). Without it the islands ship as wasm-bindgen wrote
+    /// them, a few percent larger: nothing has to be installed to build an app.
+    pub(super) fn optimize(wasm: Vec<u8>, dir: &Path) -> Vec<u8> {
+        println!("cargo:rerun-if-env-changed=COLDFORGE_WASM_OPT");
+        let program =
+            std::env::var_os("COLDFORGE_WASM_OPT").unwrap_or_else(|| OsString::from("wasm-opt"));
+        if program == "off" {
+            return wasm;
+        }
+        optimize_with(&program, wasm, dir)
+    }
+
+    fn optimize_with(program: &OsStr, wasm: Vec<u8>, dir: &Path) -> Vec<u8> {
+        let input = dir.join("islands.bindgen.wasm");
+        let output = dir.join("islands.opt.wasm");
+        let _ = std::fs::remove_file(&output);
+        if std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&input, &wasm))
+            .is_err()
+        {
+            return wasm;
+        }
+        // The wasm's `target_features` section tells wasm-opt which features it may use.
+        let result = Command::new(program)
+            .arg("-Oz")
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .stdin(Stdio::null())
+            .output();
+        let failed = |problem: &str| {
+            println!("cargo:warning=wasm-opt failed ({problem}); the islands are built without it");
+        };
+        match result {
+            // Not installed: the usual case, and no reason to warn.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => wasm,
+            Err(error) => {
+                failed(&error.to_string());
+                wasm
+            }
+            Ok(run) if !run.status.success() => {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failed(stderr.lines().next().unwrap_or("no message"));
+                wasm
+            }
+            Ok(_) => match std::fs::read(&output) {
+                Ok(optimized) if !optimized.is_empty() && optimized.len() < wasm.len() => optimized,
+                _ => wasm,
+            },
+        }
+    }
+
     #[cfg(test)]
     mod tests {
+        #![allow(clippy::unwrap_used)] // Tests: panics are failures.
+
         use super::*;
 
         #[test]
@@ -367,6 +426,49 @@ mod wasm {
             assert!(leaks_into_nested_build("CARGO_ENCODED_RUSTFLAGS"));
             assert!(!leaks_into_nested_build("CARGO_HOME"));
             assert!(!leaks_into_nested_build("RUSTC"));
+        }
+
+        #[test]
+        fn without_wasm_opt_the_wasm_is_kept() {
+            let dir = tempfile::tempdir().unwrap();
+            let wasm = b"\0asm-unoptimized".to_vec();
+            let program = OsStr::new("coldforge-no-such-wasm-opt");
+            assert_eq!(optimize_with(program, wasm.clone(), dir.path()), wasm);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn wasm_opt_output_replaces_the_wasm_unless_it_fails() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = tempfile::tempdir().unwrap();
+            let script = |name: &str, body: &str| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                path
+            };
+            let wasm = b"\0asm-unoptimized".to_vec();
+            let work = dir.path().join("work");
+
+            // Called as `wasm-opt -Oz <input> -o <output>`.
+            let shrink = script(
+                "shrink",
+                r#"[ "$1" = -Oz ] && [ -f "$2" ] && printf small > "$4""#,
+            );
+            assert_eq!(
+                optimize_with(shrink.as_os_str(), wasm.clone(), &work),
+                b"small"
+            );
+
+            let fail = script("fail", "echo 'unknown feature' >&2; exit 1");
+            assert_eq!(optimize_with(fail.as_os_str(), wasm.clone(), &work), wasm);
+
+            let grow = script(
+                "grow",
+                r#"printf 'a much larger output than before' > "$4""#,
+            );
+            assert_eq!(optimize_with(grow.as_os_str(), wasm.clone(), &work), wasm);
         }
     }
 }

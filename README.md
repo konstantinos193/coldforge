@@ -269,8 +269,8 @@ pub fn Counter(start: i32) -> View {
 A page uses it as a tag: `<Counter start={3} />`. The setup:
 
 - `islands/` is a crate of its own (`coldforge = { ..., default-features = false, features = ["island"] }`), and the app depends on it. Server code cannot leak into the browser, because the islands crate cannot reach the app.
-- The app's build script, `coldforge::build()` with the `build-islands` feature, compiles that crate to WebAssembly (`rustup target add wasm32-unknown-unknown`) and runs wasm-bindgen on it. The wasm and a small script are embedded in the binary under content hashes. No other tool is needed, and Node never is.
-- Only pages that render an island load the script, through `<Head />` (or at the end of the page without it). `examples/hello` ships all its islands (the counters and the booking form) as one 59 KB gzipped download, script included, in a release build; the counter alone was 38 KB.
+- The app's build script, `coldforge::build()` with the `build-islands` feature, compiles that crate to WebAssembly (`rustup target add wasm32-unknown-unknown`) and runs wasm-bindgen on it. The wasm and a small script are embedded in the binary under content hashes. No other tool is needed, and Node never is. In release builds, binaryen's `wasm-opt` shrinks the wasm by a few percent more if it is installed.
+- Only pages that render an island load the script, through `<Head />` (or at the end of the page without it). `examples/hello` ships all its islands (the counters and the booking form) as one 45 KB gzipped download, script included, in a release build, or 39 KB with `wasm-opt`.
 
 In an island's `view!`:
 
@@ -332,7 +332,7 @@ async fn request_booking(State(state): State<AppState>, session: Session, Form(f
 
 Hydration finds the dynamic parts by the `<!--[-->` and `<!--]-->` comments the server writes around them inside islands (pages outside islands get none). If the HTML no longer matches, for example because the browser rewrote invalid nesting like a `<div>` in a `<p>`, the island logs an error to the console and stays static.
 
-Set `COLDFORGE_SKIP_ISLANDS=1` to build without compiling the islands: pages still render them, they just do not hydrate.
+Set `COLDFORGE_SKIP_ISLANDS=1` to build without compiling the islands: pages still render them, they just do not hydrate. `COLDFORGE_WASM_OPT` names the `wasm-opt` to run (a path, for one not on `PATH`), and `COLDFORGE_WASM_OPT=off` skips it.
 
 ### Inspecting routes and catch-all links
 

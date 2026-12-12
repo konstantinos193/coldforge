@@ -172,7 +172,7 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Every source the wasm was built from (per its dep-info file) is reported to cargo, so editing an island or the runtime rebuilds it, and nothing else does.
   - Only pages that render an island load the script, in `<Head />`, or at the end of the page without one. `COLDFORGE_SKIP_ISLANDS=1` skips the wasm build.
 - [x] Budget: the hello counter is 37.5 KB gzipped in a release build (33.7 KB wasm, 3.8 KB script), without `wasm-opt`. A release-only test fails over 60 KB.
-  - With actions from islands and the booking island, hello's shared bundle is 58.8 KB (53.0 KB wasm, 5.9 KB script): little headroom left, so "Smaller wasm" below comes before more islands.
+  - With actions from islands and the booking island, hello's shared bundle reached 58.8 KB (53.0 KB wasm, 5.9 KB script), which "Smaller wasm" below brought down to 45.5 KB, or 38.8 KB with `wasm-opt`.
 - [x] Tests: the runtime's reactivity and server rendering; markers only inside islands; the hello page's HTML, script and wasm; and a Playwright check in CI that the counter hydrates in Chromium, keeps the server's nodes, and reacts.
 - [x] Load on visible, on idle or on interaction: `#[island(load = "visible" | "idle" | "interaction")]`, `"now"` by default. Usage is in README's "Islands"; `examples/hello` shows it at `/counter/lazy`.
   - The server writes `data-load` on the `<cf-island>`. The islands script fetches the wasm once, when the first island is due, so a page whose islands all wait downloads none of it until then.
@@ -188,7 +188,11 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
 - [ ] `<ActionForm>` upgraded to `fetch` when an island on the page loads, without a stub (PLAN 5.5).
 - [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
 - [ ] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
-- [ ] Smaller wasm: run `wasm-opt` when installed, and look at what `serde_json` and the panic machinery cost.
+- [x] Smaller wasm: hello's bundle went from 58.8 KB to 45.5 KB gzipped (39.6 KB wasm, 5.9 KB script), and to 38.8 KB (32.9 KB wasm) with `wasm-opt`. Measured with `twiggy` on a copy of the wasm that keeps its names.
+  - `serde_json` was a quarter of the wasm: its reader, error messages, `Value` (built only to turn a form into fields) and float printer. The browser now reads props and action replies with `json.rs`, a small serde `Deserializer` whose errors are fixed strings and whose floats go through `parseFloat`; `form.rs` writes an action's input straight to fields. `serde_json` is a dependency on the server only. The reader is tested against `serde_json` on valid and invalid input, decoding both into `serde_json::Value`.
+  - Smaller cuts: reply maps are lists rather than `BTreeMap`s, strings are sliced with `get` (indexing brings a panic message that formats with `char`'s `Debug`), and the error reporting in each island's `mount` is shared rather than copied.
+  - In release builds, `wasm-opt -Oz` runs when it is installed (`COLDFORGE_WASM_OPT` names it, `off` skips it). It is optional because it saves only 3%, so nothing needs installing; when it fails, the build warns and keeps wasm-bindgen's output.
+- [ ] Smaller wasm, next: `core` is still 9.5 KB raw, mostly formatting for panic messages, which only a nightly `build-std` with immediate abort removes. dlmalloc is 7 KB, and a smaller allocator is worth measuring.
 - [ ] Left over: `#[wasm_bindgen(module = ...)]` and inline JavaScript in islands are refused (the script is one file).
 
 ### M4: Dev loop

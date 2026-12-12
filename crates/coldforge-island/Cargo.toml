@@ -15,12 +15,16 @@ categories = ["web-programming", "wasm"]
 [dependencies]
 coldforge-view.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 # Event handlers are type-checked on the server too, so the browser types exist on every target.
 # Off wasm, wasm-bindgen compiles to stubs that are never called.
 wasm-bindgen.workspace = true
 js-sys.workspace = true
 web-sys.workspace = true
+
+# Props are written as JSON on the server. The browser reads them with `json.rs`, a reader a
+# fraction of `serde_json`'s size, so the wasm does not carry it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+serde_json.workspace = true
 
 # Action calls await `fetch`, and handlers start them with `spawn_local`. Only the browser needs it.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
