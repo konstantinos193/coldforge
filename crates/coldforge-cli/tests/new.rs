@@ -74,6 +74,89 @@ fn new_project_compiles_as_generated() {
 }
 
 #[test]
+fn new_with_sqlite_compiles_as_generated() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("notes-app");
+    let coldforge = coldforge_crate();
+    let output = new(
+        &project,
+        &[
+            "--coldforge-path",
+            coldforge.to_str().unwrap(),
+            "--db",
+            "sqlite",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for file in [
+        "src/db.rs",
+        "migrations/0001_create_notes.sql",
+        "app/page.rs",
+        "Dockerfile",
+    ] {
+        assert!(project.join(file).is_file(), "{file} is missing");
+    }
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    let manifest = read("Cargo.toml");
+    assert!(
+        manifest.contains(r#"sqlx = { version = "=0.9.1""#),
+        "{manifest}"
+    );
+    assert!(manifest.contains("default-features = false"), "{manifest}");
+    assert!(!manifest.contains("__"), "{manifest}");
+    assert!(read(".gitignore").contains("/data"));
+    assert!(read(".dockerignore").contains("/data"));
+    assert!(read("Dockerfile").contains("VOLUME /data"));
+    // Values reach the database as bound parameters, never through format!.
+    let page = read("app/page.rs");
+    assert!(page.contains(".bind(body)"), "{page}");
+    assert!(!page.contains("format!"), "{page}");
+
+    // Its own target folder: the default features differ from the plain project's.
+    let target =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/coldforge-new-sqlite-test");
+    let check = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["check", "--quiet"])
+        .current_dir(&project)
+        .env("CARGO_TARGET_DIR", target)
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "the generated project does not compile:
+{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn new_without_db_has_no_database_files() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("plain");
+    assert!(new(&project, &[]).status.success());
+    assert!(!project.join("migrations").exists());
+    assert!(!project.join("src/db.rs").exists());
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    assert!(!manifest.contains("sqlx"), "{manifest}");
+}
+
+#[test]
+fn new_refuses_an_unknown_database() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("site");
+    let output = new(&project, &["--db", "oracle"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a database"));
+    assert!(!project.exists());
+    assert!(!new(&project, &["--db"]).status.success());
+}
+
+#[test]
 fn new_depends_on_crates_io_at_its_own_version_by_default() {
     let parent = tempfile::tempdir().unwrap();
     let project = parent.path().join("site");

@@ -14,11 +14,13 @@ const USAGE: &str = "\
 Usage: coldforge <command> [arguments]
 
 Commands:
-  new <path> [--git | --coldforge-path <dir>]
+  new <path> [--git | --coldforge-path <dir>] [--db sqlite]
                                        Create a project. It depends on Coldforge from crates.io,
                                        at this command's version; with --git, on the GitHub
                                        repository; with --coldforge-path, on a local checkout's
-                                       crates/coldforge folder.
+                                       crates/coldforge folder. With --db sqlite, the project
+                                       also has sqlx, a migrations/ folder and the connection
+                                       pool in application state.
   dev [dir]                            Run the app, rebuild when a file changes, and reload the
                                        browser.
   build [dir]                          Build the release binary, with every asset inside.
@@ -118,9 +120,11 @@ fn release(project: &Path) -> Result<PathBuf, String> {
 }
 
 fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "Usage: coldforge new <path> [--git | --coldforge-path <dir>]";
+    const USAGE: &str =
+        "Usage: coldforge new <path> [--git | --coldforge-path <dir>] [--db sqlite]";
     let mut path = None;
     let mut source = new::Source::Registry;
+    let mut database = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--git" {
@@ -128,6 +132,9 @@ fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
         } else if arg == "--coldforge-path" {
             let dir = args.next().ok_or(USAGE)?;
             source = new::Source::Path(PathBuf::from(dir));
+        } else if arg == "--db" {
+            let name = args.next().ok_or(USAGE)?;
+            database = Some(new::Database::parse(&name.to_string_lossy())?);
         } else if path.is_none() && !arg.to_string_lossy().starts_with('-') {
             path = Some(PathBuf::from(arg));
         } else {
@@ -135,7 +142,7 @@ fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
         }
     }
     let path = path.ok_or(USAGE)?;
-    new::create(&path, &source)?;
+    new::create(&path, &source, database)?;
     println!(
         "Created {}. Next:\n\n  cd {}\n  coldforge dev\n\nThen open http://127.0.0.1:3000",
         path.display(),

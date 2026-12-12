@@ -22,7 +22,10 @@ const INSTALL: &str = "cargo install coldforge-cli";
 const NEW: &str = "coldforge new my-app
 
 # Against a local checkout of Coldforge instead of GitHub:
-coldforge new my-app --coldforge-path ../coldforge/crates/coldforge";
+coldforge new my-app --coldforge-path ../coldforge/crates/coldforge
+
+# With SQLite through sqlx:
+coldforge new my-app --db sqlite";
 
 const DEV: &str = "coldforge dev
 coldforge dev: watching app/, src/ and public/ in /home/me/my-app
@@ -67,6 +70,14 @@ fn page() -> View {
                 "and runs as generated. It depends on Coldforge from crates.io at the command's own "
                 "version, on the GitHub repository with " <code>"--git"</code> ", or on a local "
                 "checkout with " <code>"--coldforge-path"</code> ". It refuses a folder that is not empty."
+            </p>
+            <p>
+                <code>"--db sqlite"</code> " adds sqlx with SQLite: a " <code>"migrations/"</code>
+                " folder with one table, applied at startup and embedded in the binary, the "
+                "connection pool in application state, a page that reads the table and an action "
+                "that writes to it. The database is the file " <code>"data/app.db"</code>
+                ", or the one named by " <code>"DATABASE_URL"</code> ". Queries are checked when "
+                "they run, so the project builds without a database."
             </p>
             <Code lang={Lang::Shell} file="Terminal" code={NEW} />
 
