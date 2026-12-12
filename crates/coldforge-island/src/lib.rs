@@ -27,8 +27,16 @@
 //! - Props are serialized into the page as JSON, so they must be `Serialize + Deserialize`.
 //! - [`ServerAction`] calls a server `#[action]` from an event handler, with [`spawn`].
 
+#[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
-pub use {js_sys, serde, serde_json, wasm_bindgen, web_sys};
+pub use serde_json;
+#[doc(hidden)]
+pub use {js_sys, serde, wasm_bindgen, web_sys};
+
+mod form;
+// The browser reads props and replies with it; the server only in tests, against `serde_json`.
+#[cfg(any(target_arch = "wasm32", test))]
+mod json;
 
 mod reactive;
 #[doc(hidden)]

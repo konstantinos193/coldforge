@@ -15,7 +15,6 @@
 //! same way; only the answer changes: [`Done`] where a form would have been redirected, and
 //! [`CallError::Invalid`] with the [`FieldErrors`] where the page would have been shown again.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -118,7 +117,7 @@ pub struct Done {
     #[serde(default)]
     location: Option<String>,
     #[serde(default)]
-    flash: BTreeMap<String, String>,
+    flash: Pairs,
 }
 
 impl Done {
@@ -132,7 +131,48 @@ impl Done {
     /// shows it, so the next page does not.
     #[must_use]
     pub fn flash(&self, key: &str) -> Option<&str> {
-        self.flash.get(key).map(String::as_str)
+        self.flash.get(key)
+    }
+}
+
+/// A JSON object of strings, as a list: replies hold a few entries, and a `BTreeMap` would
+/// bring its code into the wasm.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Pairs(Vec<(String, String)>);
+
+impl Pairs {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Pairs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = Pairs;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object of strings")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Pairs, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    pairs.push(entry);
+                }
+                Ok(Pairs(pairs))
+            }
+        }
+
+        deserializer.deserialize_map(Entries)
     }
 }
 
@@ -142,14 +182,14 @@ pub struct FieldErrors {
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
-    fields: BTreeMap<String, String>,
+    fields: Pairs,
 }
 
 impl FieldErrors {
     /// The first error on the field `name`.
     #[must_use]
     pub fn error(&self, name: &str) -> Option<&str> {
-        self.fields.get(name).map(String::as_str)
+        self.fields.get(name)
     }
 
     /// The first error about the form as a whole.
@@ -211,31 +251,7 @@ impl std::error::Error for CallError {}
 /// `input` as form fields, the way `serde_urlencoded` on the server reads them back: a struct
 /// of text, numbers and booleans. `None` leaves the field out.
 fn fields<I: Serialize>(input: &I) -> Result<Vec<(String, String)>, CallError> {
-    use serde_json::Value;
-
-    let value =
-        serde_json::to_value(input).map_err(|error| CallError::Encode(error.to_string()))?;
-    let Value::Object(map) = value else {
-        return Err(CallError::Encode(
-            "an action's input is a struct with named fields".to_owned(),
-        ));
-    };
-    let mut fields = Vec::with_capacity(map.len());
-    for (name, value) in map {
-        let value = match value {
-            Value::Null => continue,
-            Value::Bool(value) => value.to_string(),
-            Value::Number(value) => value.to_string(),
-            Value::String(value) => value,
-            Value::Array(_) | Value::Object(_) => {
-                return Err(CallError::Encode(format!(
-                    "`{name}` is a list or a struct, and a form field holds one value"
-                )));
-            }
-        };
-        fields.push((name, value));
-    }
-    Ok(fields)
+    crate::form::fields(input).map_err(|error| CallError::Encode(error.0))
 }
 
 /// Run `future` in the browser, like an action call started from an event handler:
@@ -301,8 +317,8 @@ mod browser {
         let status = response.status();
         let body = text(&response).await?;
         match status {
-            200..=299 => Ok(serde_json::from_str(&body).unwrap_or_default()),
-            422 => Err(serde_json::from_str::<FieldErrors>(&body)
+            200..=299 => Ok(crate::json::from_str(&body).unwrap_or_default()),
+            422 => Err(crate::json::from_str::<FieldErrors>(&body)
                 .map_or(CallError::Status(422), CallError::Invalid)),
             403 => Err(CallError::Refused),
             status => Err(CallError::Status(status)),
@@ -456,13 +472,14 @@ mod tests {
     #[test]
     fn replies_read_what_the_server_sends() {
         let done: Done =
-            serde_json::from_str(r#"{"location":"/rooms/1","flash":{"notice":"Thanks"}}"#).unwrap();
+            crate::json::from_str(r#"{"location":"/rooms/1","flash":{"notice":"Thanks"}}"#)
+                .unwrap();
         assert_eq!(done.location(), Some("/rooms/1"));
         assert_eq!(done.flash("notice"), Some("Thanks"));
         assert_eq!(done.flash("alert"), None);
 
         let errors: FieldErrors =
-            serde_json::from_str(r#"{"message":null,"fields":{"name":"Tell us your name"}}"#)
+            crate::json::from_str(r#"{"message":null,"fields":{"name":"Tell us your name"}}"#)
                 .unwrap();
         assert_eq!(errors.error("name"), Some("Tell us your name"));
         assert_eq!(errors.message(), None);

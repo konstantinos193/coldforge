@@ -525,18 +525,26 @@ pub fn island<P>(props: P, body: impl FnOnce(P) -> View) -> View {
 /// script calls this, through the export `#[island]` generates, for each island on the page.
 pub fn mount<P: DeserializeOwned>(element: Element, name: &str, island: fn(P) -> View) {
     let json = element.get_attribute("data-props").unwrap_or_default();
-    let props = match serde_json::from_str(&json) {
+    let props = match crate::json::from_str(&json) {
         Ok(props) => props,
-        Err(error) => {
-            report(&format!("island {name}: cannot read its props: {error}"));
-            return;
-        }
+        Err(error) => return unreadable(name, &error),
     };
     if let Err(Mismatch(problem)) = island(props).hydrate(Some(element.into())) {
-        report(&format!(
-            "island {name} does not match the HTML the server sent ({problem}); it stays static"
-        ));
+        mismatch(name, problem);
     }
+}
+
+// Reporting is shared by every island's `mount`, rather than copied into each.
+#[inline(never)]
+fn unreadable(name: &str, error: &crate::json::Error) {
+    report(&format!("island {name}: cannot read its props: {error}"));
+}
+
+#[inline(never)]
+fn mismatch(name: &str, problem: &str) {
+    report(&format!(
+        "island {name} does not match the HTML the server sent ({problem}); it stays static"
+    ));
 }
 
 fn report(message: &str) {
