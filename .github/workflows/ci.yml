@@ -153,6 +153,7 @@ jobs:
           node lazy.mjs http://127.0.0.1:3000
           node booking.mjs http://127.0.0.1:3000
           node enhanced-form.mjs http://127.0.0.1:3000
+          node list.mjs http://127.0.0.1:3000
       - name: A project from coldforge new --islands hydrates
         run: |
           # rust-cache restores target/, which can hold the app from an earlier run, and

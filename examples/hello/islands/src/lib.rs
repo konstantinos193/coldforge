@@ -145,3 +145,70 @@ pub fn BookingFields(
         <p class="requests">{requests} " requests so far."</p>
     }
 }
+
+/// One row of the [`Checklist`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    /// Stays with the task when the list changes: rows are matched by it.
+    pub id: u32,
+    /// What to do.
+    pub text: String,
+}
+
+/// A list the browser changes (`/counter/list`): rows are added, removed and moved up, and the
+/// whole list hides and shows again.
+///
+/// Rows are matched by id, so a row that moves keeps its nodes, and whether its box is ticked.
+#[island]
+pub fn Checklist(tasks: Vec<Task>) -> View {
+    let next = signal(tasks.iter().map(|task| task.id).max().unwrap_or(0) + 1);
+    let tasks = signal(tasks);
+    let shown = signal(true);
+    let left = memo(move || tasks.with(Vec::len));
+    let add = move |event: Event| {
+        let text = form_value(&event, "task").unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        let id = next.get();
+        next.set(id + 1);
+        tasks.update(|list| list.push(Task { id, text }));
+    };
+    view! {
+        <div class="checklist">
+            <p>
+                <span class="left">{left}</span>" to do. "
+                <button type="button" class="toggle" on:click={move |_| shown.update(|on| *on = !*on)}>
+                    {move || if shown.get() { "Hide" } else { "Show" }}
+                </button>
+            </p>
+            {move || shown.get().then(|| view! {
+                <ul>
+                    {each(move || tasks.get(), |task| task.id, move |task| {
+                        let id = task.id;
+                        view! {
+                            <li data-id={id}>
+                                <input type="checkbox" aria-label="Done" />
+                                " " {task.text} " "
+                                <button type="button" class="up" on:click={move |_| tasks.update(|list| move_up(list, id))}>"Up"</button>
+                                <button type="button" class="remove" on:click={move |_| tasks.update(|list| list.retain(|task| task.id != id))}>"Remove"</button>
+                            </li>
+                        }
+                    })}
+                </ul>
+            })}
+            <form>
+                <input name="task" aria-label="New task" />
+                <button type="button" class="add" on:click={add}>"Add"</button>
+            </form>
+        </div>
+    }
+}
+
+fn move_up(list: &mut [Task], id: u32) {
+    if let Some(at) = list.iter().position(|task| task.id == id)
+        && at > 0
+    {
+        list.swap(at - 1, at);
+    }
+}

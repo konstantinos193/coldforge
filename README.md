@@ -287,6 +287,9 @@ In an island's `view!`:
 - `{count}`, `{doubled}` and `{move || ...}` are text that follows the signals they read. Attribute values written the same way follow them too: `disabled={move || busy.get()}`.
 - `on:click={move |event| ...}` attaches a listener. The handler gets a `web_sys::Event`, and it is type-checked in the server build too.
 - Anything else, like `{name}` or `{items.len()}`, renders once on the server and stays as it is.
+- A `{move || ...}` that returns a view changes the markup itself: `{move || open.get().then(|| view! { <p>"Details"</p> })}` shows and hides it. The closure may return text, numbers, a view, or an `Option` or `Vec` of those (other values: call `.to_string()`). When it runs again, what it showed is removed, with the signals, effects and listeners it created, and the new view is created in its place.
+- `{each(move || tasks.get(), |task| task.id, |task| view! { <li>{task.text}</li> })}` keeps a list in step with a signal. Rows are matched by key: a row that stays keeps its nodes and state (a ticked box, typed text, focus), moved into place if the order changed; new keys get new rows, and rows whose key is gone are removed with their signals. Only `items` is watched; signals read while a row is built do not rebuild the list.
+- `on_cleanup(f)` runs `f` when the effect that registered it runs again, or when the part or row that owns it goes: for timers and listeners of your own.
 - Props travel to the browser as JSON, so they must be `Serialize + Deserialize`. Islands take no children and no generics, and their names must be unique in the crate.
 
 By default an island starts as soon as the page loads. `#[island(load = "...")]` makes it wait:
@@ -296,6 +299,10 @@ By default an island starts as soon as the page loads. `#[island(load = "...")]`
 - `"interaction"`: on the first hover, focus or touch. A click that arrives before the island is ready is held and replayed once it is, so it is never lost.
 
 The wasm is fetched only when the first island on the page is due, so a page whose islands all wait downloads none of it until then. `examples/hello` shows both at `/counter/lazy`, and `"idle"` at `/counter/idle`.
+
+`examples/hello` shows a list that hides, shows and reorders at `/counter/list`.
+
+Views created in the browser carry their static markup, written by `view!` at compile time with each dynamic part left as an empty pair of markers. Creating one parses that markup once (through a `<template>`) and then binds it exactly as hydration binds the server's HTML, so the wasm holds no HTML rendering code.
 
 #### Using JavaScript from an island
 

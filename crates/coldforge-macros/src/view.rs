@@ -445,9 +445,11 @@ fn hydrate_view(nodes: &[Node]) -> TokenStream {
     let items = hydrator.items(nodes);
     let steps = steps(&items, false);
     let evals = hydrator.evals;
+    let mut markup = String::new();
+    static_markup(nodes, false, &mut markup);
     quote! {{
         #(#evals)*
-        ::coldforge::__private::island::View::new(move |__cf_c: ::coldforge::__private::island::dom::Cursor| {
+        ::coldforge::__private::island::View::new(#markup, move |__cf_c: ::coldforge::__private::island::dom::Cursor| {
             use ::coldforge::__private::island::dom as __cf_dom;
             #steps
             ::core::result::Result::Ok(__cf_c)
@@ -558,9 +560,15 @@ impl Hydrator {
             let attribute = match attribute {
                 NodeAttribute::Attribute(attribute) => attribute,
                 NodeAttribute::Block(block) => {
-                    // Spread attributes render once, on the server.
+                    // Spread attributes are in the server's HTML; a created element gets them
+                    // copied on.
                     if let Some(expr) = spread_expr(block) {
-                        self.evals.push(quote! { let _ = #expr; });
+                        let variable = self.variable();
+                        let span = block.span();
+                        self.evals.push(quote_spanned! {span=>
+                            let #variable = ::coldforge::__private::island::dom::spread(&#expr);
+                        });
+                        attributes.push(variable);
                     }
                     continue;
                 }
@@ -611,6 +619,70 @@ impl Hydrator {
             children,
             dynamic,
         })
+    }
+}
+
+/// The markup a view creates in the browser: what the server writes for it, with every
+/// dynamic part (a `{block}` or a component) an empty pair of markers, and every attribute
+/// written with braces left out. The parts fill their markers, and the attributes are set,
+/// when the view is created.
+fn static_markup(nodes: &[Node], raw_text: bool, out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Element(element) => {
+                if component_path(element.name()).is_some() {
+                    out.push_str("<!--[--><!--]-->");
+                    continue;
+                }
+                let name = match element.name() {
+                    NodeName::Block(_) => continue,
+                    name => name.to_string(),
+                };
+                out.push('<');
+                out.push_str(&name);
+                for attribute in element.attributes() {
+                    let NodeAttribute::Attribute(attribute) = attribute else {
+                        continue;
+                    };
+                    let key = attribute.key.to_string();
+                    if key.starts_with(EVENT_PREFIX) {
+                        continue;
+                    }
+                    match &attribute.possible_value {
+                        KeyedAttributeValue::None => {
+                            out.push(' ');
+                            out.push_str(&key);
+                        }
+                        KeyedAttributeValue::Value(_) => {
+                            if let Some(text) = attribute.value().and_then(static_value) {
+                                out.push_str(&format!(" {key}=\"{}\"", escape(&text)));
+                            }
+                        }
+                        KeyedAttributeValue::Binding(_) => {}
+                    }
+                }
+                out.push('>');
+                if VOID_ELEMENTS.contains(&name.as_str()) {
+                    continue;
+                }
+                let raw = RAW_TEXT_ELEMENTS.contains(&name.as_str());
+                static_markup(&element.children, raw, out);
+                out.push_str("</");
+                out.push_str(&name);
+                out.push('>');
+            }
+            Node::Fragment(fragment) => static_markup(&fragment.children, raw_text, out),
+            Node::Text(text) => {
+                let value = text.value_string();
+                if raw_text {
+                    out.push_str(&value);
+                } else {
+                    out.push_str(&escape(&value));
+                }
+            }
+            Node::Block(_) => out.push_str("<!--[--><!--]-->"),
+            Node::Doctype(_) | Node::Comment(_) | Node::RawText(_) | Node::Custom(_) => {}
+        }
     }
 }
 
@@ -805,4 +877,42 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn markup(tokens: TokenStream) -> String {
+        let config = ParserConfig::new().always_self_closed_elements(HashSet::from(VOID_ELEMENTS));
+        let nodes = Parser::new(config)
+            .parse_simple(tokens)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut out = String::new();
+        static_markup(&nodes, false, &mut out);
+        out
+    }
+
+    #[test]
+    fn created_markup_keeps_static_parts_and_leaves_dynamic_ones_empty() {
+        assert_eq!(
+            markup(quote! {
+                <li class="row" data-id={id} hidden on:click={handler} {..extra}>
+                    "Tom & " {name} <br/>
+                    <Badge label="new" />
+                    <>"a" "b"</>
+                    <!-- "for the author" -->
+                </li>
+            }),
+            "<li class=\"row\" hidden>Tom &amp; <!--[--><!--]--><br><!--[--><!--]-->ab</li>"
+        );
+    }
+
+    #[test]
+    fn created_markup_does_not_escape_script_and_style() {
+        assert_eq!(
+            markup(quote! { <style>"a > b {}"</style><p>"a > b"</p> }),
+            "<style>a > b {}</style><p>a &gt; b</p>"
+        );
+    }
 }
