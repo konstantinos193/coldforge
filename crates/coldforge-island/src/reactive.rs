@@ -590,7 +590,11 @@ mod tests {
         effect(move || {
             let _ = flag.get();
             // Created during the effect's run but owned by `list`, so a rerun keeps it.
-            let ((), _item) = list.within(|| scope(|| drop(signal(1))));
+            let ((), _item) = list.within(|| {
+                scope(|| {
+                    let _ = signal(1);
+                })
+            });
         });
         let after_first = live_nodes();
         flag.set(1);
