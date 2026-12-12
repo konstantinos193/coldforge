@@ -95,7 +95,7 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 ## Left over from M2
 
 - [x] `<ActionForm>` accepts optional `class`, `id` and an `attributes` collection. Its method, action and encoding remain reserved, so styling cannot change the POST/CSRF protocol.
-- [ ] `<ActionForm action="/x">` with a string literal fails with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `action={url}` gets the clear message.
+- [x] `<ActionForm action="/x">` with a string literal failed with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `view!` now passes a string given to `ActionForm`'s `action` as written, so it gets the same message as `action={url}`, on the literal (`tests/ui/fail/action_form_url.rs`).
 - [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; extend the `trybuild` coverage when improving these diagnostics.
 - [ ] An `#[action]` outside `app/` compiles and renders a URL but is never mounted, so posting to it is a 404.
 - [x] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again. Fixed by Coldforge's own `Form` (see "Ready for a first app").
