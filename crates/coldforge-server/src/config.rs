@@ -15,6 +15,7 @@ pub struct ServerConfig {
     pub(crate) shutdown_timeout: Duration,
     pub(crate) request_timeout: Duration,
     pub(crate) max_concurrent_requests: usize,
+    pub(crate) max_upload_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -52,6 +53,7 @@ struct FileServer {
     shutdown_timeout_seconds: u32,
     request_timeout_seconds: u32,
     max_concurrent_requests: NonZeroU16,
+    max_upload_bytes: u64,
 }
 
 impl Default for FileServer {
@@ -63,6 +65,7 @@ impl Default for FileServer {
             shutdown_timeout_seconds: 30,
             request_timeout_seconds: 60,
             max_concurrent_requests: NonZeroU16::new(64).unwrap_or(NonZeroU16::MIN),
+            max_upload_bytes: crate::multipart::UPLOAD_LIMIT as u64,
         }
     }
 }
@@ -120,6 +123,13 @@ impl ServerConfig {
             .map_err(|_| invalid("HOST (server.host) must be an IPv4 or IPv6 address"))?;
         let port = override_value(&env, "PORT", file.port)?;
         let mode = override_value(&env, "COLDFORGE_ENV", file.mode)?;
+        let max_upload_bytes =
+            override_value(&env, "COLDFORGE_MAX_UPLOAD_BYTES", file.max_upload_bytes)?;
+        if max_upload_bytes == 0 {
+            return Err(invalid("COLDFORGE_MAX_UPLOAD_BYTES must be positive"));
+        }
+        let max_upload_bytes = usize::try_from(max_upload_bytes)
+            .map_err(|_| invalid("COLDFORGE_MAX_UPLOAD_BYTES is too large for this machine"))?;
         Ok(Self {
             address: SocketAddr::new(ip, port),
             mode,
@@ -141,6 +151,7 @@ impl ServerConfig {
                 )?
                 .get(),
             ),
+            max_upload_bytes,
         })
     }
 }
@@ -197,6 +208,37 @@ mod tests {
         assert_eq!(config.address().to_string(), "[::1]:8080");
         assert!(config.is_production());
         assert_eq!(config.shutdown_timeout, Duration::from_secs(30));
+        assert_eq!(config.max_upload_bytes, crate::multipart::UPLOAD_LIMIT);
+    }
+
+    #[test]
+    fn the_upload_limit_comes_from_the_file_or_the_environment() {
+        let file = toml::from_str::<ConfigFile>(
+            "[server]
+max_upload_bytes = 1048576",
+        )
+        .unwrap();
+        let config = ServerConfig::resolve(file.server, |_| Ok(None)).unwrap();
+        assert_eq!(config.max_upload_bytes, 1_048_576);
+        let file = toml::from_str::<ConfigFile>(
+            "[server]
+max_upload_bytes = 1048576",
+        )
+        .unwrap();
+        let config = ServerConfig::resolve(file.server, |name| {
+            Ok((name == "COLDFORGE_MAX_UPLOAD_BYTES").then(|| "52428800".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(config.max_upload_bytes, 50 * 1024 * 1024);
+        for value in ["0", "-1", "ten"] {
+            assert!(
+                ServerConfig::resolve(FileServer::default(), |name| {
+                    Ok((name == "COLDFORGE_MAX_UPLOAD_BYTES").then(|| value.to_owned()))
+                })
+                .is_err(),
+                "{value}"
+            );
+        }
     }
 
     #[test]

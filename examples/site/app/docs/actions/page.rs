@@ -135,7 +135,8 @@ fn page() -> View {
             <p>
                 "The CSRF token travels in the upload like in any form, and Coldforge's own "
                 "fields are skipped, so the action sees only the form's inputs. An upload may be "
-                "at most 10 MiB and is held in memory; a larger one is refused with 413. When the "
+                "at most 10 MiB by default (max_upload_bytes in coldforge.toml changes it) and is "
+                "held in memory; a larger one is refused with 413. When the "
                 "action answers " <code>"Invalid"</code> ", the text fields come back filled in; "
                 "file inputs are empty again, as in any browser."
             </p>

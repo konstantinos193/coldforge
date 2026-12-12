@@ -118,9 +118,10 @@ mode = "development"
 shutdown_timeout_seconds = 30
 request_timeout_seconds = 60
 max_concurrent_requests = 64
+max_upload_bytes = 10485760
 ```
 
-`HOST`, `PORT`, `COLDFORGE_ENV`, `COLDFORGE_SHUTDOWN_TIMEOUT`, `COLDFORGE_REQUEST_TIMEOUT`, and `COLDFORGE_MAX_CONCURRENT_REQUESTS` override the corresponding settings. Restart `coldforge dev` after changing the listen address. In production, set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through the process environment. Use the same randomly generated secret of at least 32 bytes across instances and restarts. Production mode requires a secret at startup, sets `Secure` on framework cookies, and disables the dev indicator.
+`HOST`, `PORT`, `COLDFORGE_ENV`, `COLDFORGE_SHUTDOWN_TIMEOUT`, `COLDFORGE_REQUEST_TIMEOUT`, `COLDFORGE_MAX_CONCURRENT_REQUESTS`, and `COLDFORGE_MAX_UPLOAD_BYTES` override the corresponding settings. Restart `coldforge dev` after changing the listen address. In production, set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through the process environment. Use the same randomly generated secret of at least 32 bytes across instances and restarts. Production mode requires a secret at startup, sets `Secure` on framework cookies, and disables the dev indicator.
 
 Use `GET /_cf/health` or `HEAD /_cf/health` as a liveness probe. The generated router responds with `200` independently of application middleware and concurrency. It reserves `/_cf` for framework endpoints and assets. Add an application readiness endpoint for dependencies such as a database.
 
@@ -158,7 +159,7 @@ async fn upload(mut form: Multipart) -> Result<Redirect> {
 }
 ```
 
-The CSRF token travels in the multipart body like any form's, and `Multipart` skips Coldforge's own `_cf_` fields. An upload is at most 10 MiB (`coldforge::multipart::UPLOAD_LIMIT`), held in memory; a larger one is refused with `413`. Text fields are kept as old input when the action answers `Invalid`.
+The CSRF token travels in the multipart body like any form's, and `Multipart` skips Coldforge's own `_cf_` fields. An upload is at most 10 MiB by default (`coldforge::multipart::UPLOAD_LIMIT`), held in memory; a larger one is refused with `413`. Change the limit with `max_upload_bytes` under `[server]` in `coldforge.toml`, or `COLDFORGE_MAX_UPLOAD_BYTES`; it covers the whole upload, all fields together. Text fields are kept as old input when the action answers `Invalid`.
 
 ### Sessions
 

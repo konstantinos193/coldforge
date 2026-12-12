@@ -23,6 +23,7 @@ const VARIABLES: &[(&str, &str, &str)] = &[
     ("COLDFORGE_SHUTDOWN_TIMEOUT", "30", "Maximum seconds to wait for in-flight requests during shutdown."),
     ("COLDFORGE_REQUEST_TIMEOUT", "60", "Seconds a production request can spend waiting for the app to return a response."),
     ("COLDFORGE_MAX_CONCURRENT_REQUESTS", "64", "Maximum concurrent application handlers per production process."),
+    ("COLDFORGE_MAX_UPLOAD_BYTES", "10485760", "Largest upload an action takes, in bytes, all fields together. Larger ones answer 413."),
     ("COLDFORGE_SECRET", "random in development", "Signs CSRF tokens and encrypts sessions. At least 32 bytes."),
 ];
 
@@ -32,7 +33,8 @@ port = 3000
 mode = "development"
 shutdown_timeout_seconds = 30
 request_timeout_seconds = 60
-max_concurrent_requests = 64"#;
+max_concurrent_requests = 64
+max_upload_bytes = 10485760"#;
 
 const SECRET: &str = "# Generate one, then keep it in your secret store
 openssl rand -hex 32";

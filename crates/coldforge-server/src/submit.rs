@@ -308,7 +308,7 @@ where
         // skips them for the action.
         let bytes = match read_body(
             body,
-            crate::multipart::UPLOAD_LIMIT,
+            crate::multipart::upload_limit(&parts.extensions),
             UPLOAD_TIMEOUT,
             "The upload is too large.",
         )
@@ -532,6 +532,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bytes, "ok");
+    }
+
+    #[derive(Clone, Copy)]
+    struct Upload;
+
+    impl Action for Upload {
+        const NAME: &'static str = "upload";
+        const PATH: &'static str = "/_cf/action/upload";
+    }
+
+    #[tokio::test]
+    async fn uploads_past_the_configured_limit_answer_413_before_the_action() {
+        let body = "--XyZ
+Content-Disposition: form-data; name=\"photo\";                     filename=\"a.bin\"
+
+0123456789abcdef0123456789abcdef
+--XyZ--
+";
+        let mut request = Request::post(Upload::PATH)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XyZ")
+            .body(Body::from(body))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(crate::multipart::UploadLimit(16));
+        let response = run_action::<Upload, (), _>(
+            request,
+            &(),
+            |_| async { StatusCode::OK.into_response() },
+            Router::new,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[test]
