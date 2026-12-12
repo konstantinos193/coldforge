@@ -513,7 +513,8 @@ async fn stream_events(mut stream: TcpStream, hub: &Hub, address: &Address) -> s
 /// other sites open in the browser must not read them.
 ///
 /// Allowed: `http://` with the app's port, and a host that is loopback, the configured `HOST`,
-/// or, when `HOST` listens on every interface, any IP address (a phone on the same network).
+/// or, when `HOST` listens on every interface, an IP address on a private network (a phone on
+/// the same network: see [`is_local_network`]). Public addresses and other host names never are.
 fn allowed_origin(head: &str, address: &Address) -> Option<String> {
     let origin = head.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
@@ -530,8 +531,22 @@ fn allowed_origin(head: &str, address: &Address) -> Option<String> {
     let ip = bare.parse::<std::net::IpAddr>().ok();
     let bind_ip = address.0.ip();
     let ok = host.eq_ignore_ascii_case("localhost")
-        || ip.is_some_and(|ip| ip.is_loopback() || ip == bind_ip || bind_ip.is_unspecified());
+        || ip.is_some_and(|ip| {
+            ip.is_loopback() || ip == bind_ip || (bind_ip.is_unspecified() && is_local_network(ip))
+        });
     ok.then_some(origin)
+}
+
+/// Whether `ip` is on a private network: RFC 1918 or link-local IPv4, or unique-local or
+/// link-local IPv6. Loopback is checked separately.
+fn is_local_network(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
+    }
 }
 
 #[cfg(test)]
@@ -613,11 +628,25 @@ mod tests {
         // address on port 3000 must not read compile errors from the developer's machine.
         let head = |origin: &str| format!("GET /_cf/dev HTTP/1.1\r\nOrigin: {origin}\r\n\r\n");
         let everywhere = Address(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 3000)));
-        assert!(allowed_origin(&head("http://192.168.1.3:3000"), &everywhere).is_some());
+        for origin in [
+            "http://192.168.1.3:3000",
+            "http://10.0.0.8:3000",
+            "http://172.16.5.5:3000",
+            "http://169.254.1.1:3000",
+            "http://[fd00::1]:3000",
+            "http://[fe80::1]:3000",
+        ] {
+            assert!(
+                allowed_origin(&head(origin), &everywhere).is_some(),
+                "{origin}"
+            );
+        }
         for origin in [
             "http://203.0.113.9:3000",
             "http://8.8.8.8:3000",
             "http://[2001:db8::1]:3000",
+            "http://172.32.0.1:3000",
+            "http://100.64.0.1:3000",
         ] {
             assert!(
                 allowed_origin(&head(origin), &everywhere).is_none(),
