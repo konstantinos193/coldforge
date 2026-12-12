@@ -467,19 +467,9 @@ async fn echoed_input_stays_text_in_every_context() {
     }
 }
 
-#[tokio::test]
-async fn text_put_inside_a_script_element_runs_as_code() {
-    // CVE-2026-44580's lesson: escaping keeps input from closing the element, but inside
-    // `<script>` the text is code. The CSP stops it unless the app gives the script a nonce.
-    let reply = get("/echo?q=alert(document.domain)").await;
-    assert!(
-        !reply
-            .body
-            .contains("<script>alert(document.domain)</script>"),
-        "`<script>{{q}}</script>` compiles and puts the visitor's text in a script: {}",
-        reply.body
-    );
-}
+// CVE-2026-44580's lesson: escaping keeps input from closing `<script>`, but inside it the text
+// is code. `view!` now refuses dynamic content inside `<script>` and `<style>` at compile time,
+// so there is no runtime case to test: see `crates/coldforge/tests/ui/fail/script_dynamic.rs`.
 
 #[tokio::test]
 async fn a_javascript_url_never_reaches_an_href() {

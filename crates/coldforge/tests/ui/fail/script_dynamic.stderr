@@ -1,0 +1,17 @@
+error: dynamic content cannot go inside `<script>` or `<style>`: the text would run as code, and HTML escaping does not stop that. Put the value in a `data-` attribute and read it with `dataset`, or pass it to an island as a prop
+ --> tests/ui/fail/script_dynamic.rs:5:29
+  |
+5 |     let _ = view! { <script>{q.clone()}</script> };
+  |                             ^^^^^^^^^^^
+
+error: dynamic content cannot go inside `<script>` or `<style>`: the text would run as code, and HTML escaping does not stop that. Put the value in a `data-` attribute and read it with `dataset`, or pass it to an island as a prop
+ --> tests/ui/fail/script_dynamic.rs:6:28
+  |
+6 |     let _ = view! { <style>{q}</style> };
+  |                            ^^^
+
+error: only string literals can go inside `<script>` and `<style>`
+ --> tests/ui/fail/script_dynamic.rs:7:29
+  |
+7 |     let _ = view! { <script><b>"x"</b></script> };
+  |                             ^
