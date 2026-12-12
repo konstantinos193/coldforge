@@ -15,6 +15,9 @@ async fn book(Form(booking): Form<Booking>) -> Result<Redirect> {
     Ok(Redirect::back())
 }
 
+// Not an app: pretend the router mounted these.
+impl coldforge::__private::Mounted for book {}
+
 fn main() {
     assert_eq!(BOOK.path(), <book as Action>::PATH);
 }

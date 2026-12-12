@@ -9,6 +9,9 @@
 //! - `book::__cf_handle` runs the extractors and the function for one request. The router that
 //!   `coldforge-router` generates mounts it as `POST PATH`.
 //!
+//! The router implements `Mounted` for every action it finds in `app/`, and `#[action]` asserts it,
+//! so an action anywhere else is a compile error naming the function.
+//!
 //! Arguments are extractors, as in an Axum handler: any number that work on request parts
 //! (`State`, `Path`, headers), then optionally one that reads the body (`Form<T>`) last.
 //!
@@ -97,6 +100,12 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         None => TokenStream::new(),
     };
 
+    // Only the router generated from `app/` implements `Mounted`, so an action anywhere else
+    // fails here, on the function's name, instead of answering 404.
+    let mounted_check = quote_spanned! {name.span()=>
+        const _: () = ::coldforge::__private::assert_mounted::<#name>();
+    };
+
     Ok(quote! {
         #(#docs)*
         #fallback_doc
@@ -128,6 +137,7 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             }
         }
 
+        #mounted_check
         #client_check
     })
 }

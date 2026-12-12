@@ -32,4 +32,9 @@ async fn rename(State(name): State<String>) -> &'static str {
     if name.is_empty() { "empty" } else { "ok" }
 }
 
+// Not an app: pretend the router mounted these.
+impl coldforge::__private::Mounted for reserve {}
+impl coldforge::__private::Mounted for book {}
+impl coldforge::__private::Mounted for rename {}
+
 fn main() {}

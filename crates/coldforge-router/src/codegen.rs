@@ -107,6 +107,11 @@ pub(crate) fn generate(
             )
         }
     });
+    // What `#[action]` asserts: this action is one the router mounts.
+    let mounted = app.actions.iter().map(|action| {
+        let action = action_path(action);
+        quote! { impl ::coldforge::__private::Mounted for #action {} }
+    });
     let actions_module = actions_module(app);
     let boundary_renderer = boundary_renderer(app);
     let not_found_routes = not_found_routes(app);
@@ -140,6 +145,8 @@ pub(crate) fn generate(
         #components
 
         #route_enum
+
+        #(#mounted)*
 
         #actions_module
 
