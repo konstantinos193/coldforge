@@ -71,7 +71,7 @@ fn page() -> View {
 
             <h2 id="requirements">"Requirements"</h2>
             <ul>
-                <li>"Rust 1.91 or newer."</li>
+                <li>"Rust 1.100 or newer."</li>
                 <li>"Linux, macOS or Windows. CI runs on all three."</li>
             </ul>
 
