@@ -22,6 +22,7 @@ Last updated: 07/12/2026
 
 - Cargo workspace with the nine crates from the plan, edition 2024.
 - CI on Linux, Windows and macOS: format, Clippy with warnings as errors, tests, docs, MSRV.
+  - Faster since 14/12/2026: pull requests test on Linux only (every push to main still tests Linux, Windows and macOS), a change to Markdown alone skips the Rust jobs, and CI builds without incremental state and with line tables only as debug info.
 - Project rules: CONTRIBUTING, GOVERNANCE, SECURITY, Code of Conduct, issue and pull request templates, CODEOWNERS, Dependabot.
 - License: MIT OR Apache-2.0.
 - MSRV: Rust 1.85, the first with edition 2024. Raised to 1.86 in M3: wasm-bindgen's post-processor needs it. Raised to 1.91 on 07/12/2026 to take every dependency at its latest stable release: notify 9 needs 1.91, and trybuild 1.0.126 and sha2 0.11.3 need 1.88. Let-chains are now allowed, and Clippy asks for them. Raised to 1.100, the latest stable, on 12/12/2026, with every dependency, GitHub Action and test tool moved to its latest release at the same time.
