@@ -14,7 +14,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: pre-alpha, version 0.0.5** ([what is new](https://coldforge.app/blog/coldforge-0-0-5)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Streaming (`loading.rs`), markup hot reload, npm islands and caching are still to come. Expect breaking changes before 0.1.
+> **Status: pre-alpha, version 0.0.6** ([what is new](https://coldforge.app/blog/coldforge-0-0-6)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, streaming with `<Await>`, caching and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. `loading.rs`, markup hot reload and npm islands are still to come. Expect breaking changes before 0.1.
 
 ## Quick start
 
