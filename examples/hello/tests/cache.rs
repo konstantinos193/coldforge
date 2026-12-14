@@ -1,5 +1,5 @@
 //! M7: `/rooms` is kept in memory and a booking request revalidates it; the room page's
-//! availability is cached data, shown in place once kept.
+//! availability is cached data, shown in place once kept; `/about` is static.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Integration tests: panics are failures.
 
@@ -118,4 +118,15 @@ async fn the_rooms_list_is_kept_until_a_booking_revalidates_it() {
     );
     let room = get(&state, "/rooms/2").await;
     assert!(room.html.contains("26 of 30 nights free."), "{}", room.html);
+}
+
+#[tokio::test]
+async fn the_about_page_is_static() {
+    let state = AppState::demo();
+    let first = get(&state, "/about").await;
+    assert_eq!(first.status, StatusCode::OK);
+    // `serve` renders it at start; a router on its own renders it on the first visit.
+    assert!(matches!(cache(&first), "miss" | "hit"), "{}", cache(&first));
+    assert!(first.html.contains("<h1>About</h1>"));
+    assert_eq!(cache(&get(&state, "/about").await), "hit");
 }

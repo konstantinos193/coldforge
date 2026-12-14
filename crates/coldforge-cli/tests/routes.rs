@@ -3,7 +3,7 @@
 use std::process::Command;
 
 #[test]
-fn routes_prints_pages_handlers_boundaries_and_stable_action_urls() {
+fn routes_prints_pages_handlers_boundaries_loading_files_and_stable_action_urls() {
     let project = tempfile::tempdir().unwrap();
     let app = project.path().join("app");
     std::fs::create_dir(&app).unwrap();
@@ -19,6 +19,7 @@ fn routes_prints_pages_handlers_boundaries_and_stable_action_urls() {
     std::fs::write(app.join("rooms/[id]/page.rs"), "#[page] fn page() {}").unwrap();
     std::fs::write(app.join("rooms/error.rs"), "#[page] fn page() {}").unwrap();
     std::fs::write(app.join("rooms/[id]/not_found.rs"), "#[page] fn page() {}").unwrap();
+    std::fs::write(app.join("rooms/loading.rs"), "#[page] fn loading() {}").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_coldforge"))
         .arg("routes")
         .arg(project.path())
@@ -46,6 +47,10 @@ fn routes_prints_pages_handlers_boundaries_and_stable_action_urls() {
     );
     assert!(
         table.contains("not_found  /rooms/{id}/*  app/rooms/[id]/not_found.rs"),
+        "{table}"
+    );
+    assert!(
+        table.contains("loading  /rooms/*  app/rooms/loading.rs"),
         "{table}"
     );
     let output = Command::new(env!("CARGO_BIN_EXE_coldforge"))

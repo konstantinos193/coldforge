@@ -11,9 +11,9 @@ Last updated: 14/12/2026
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
 | M3 | Islands | In progress: step 1 done |
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
-| M5 | Streaming and errors | In progress: step 1 done, `<Await>` streaming done |
+| M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
 | M6 | npm bridge | Planned |
-| M7 | Caching and static | In progress: page and data cache, tags done |
+| M7 | Caching and static | In progress: page and data cache, tags, static pages done |
 | M8 | Ship v0.1 | Planned |
 
 ## Done
@@ -278,7 +278,13 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - A block whose future is already done when the page is sent (its data was cached, say) is written in place, with no placeholder and no fallback.
   - Without a CSP nonce the server waits for every block and sends the page whole. The fetch form swap in the islands script puts blocks in place itself; the islands script, deferred, runs after the last block, and loads at the end when only a block has an island.
   - `examples/hello`: `/rooms/{id}` streams its availability (400 ms). Tests: `crates/coldforge-view/src/deferred.rs`, `crates/coldforge-server/src/stream.rs`, `examples/hello/tests/streaming.rs`, and `tests/browser/streaming.mjs` in a real browser.
-- [ ] `loading.rs` (step 2, second half): a folder's loading view in the slot while its page is still rendering.
+- [x] `loading.rs` (step 2, second half): a folder's loading view in the slot while its page is still rendering.
+  - The page and the layouts below the `loading.rs` folder render alongside the layouts above it, every `metadata()` and the loading view. A page done by then is sent whole, as any page; otherwise the layouts go out with the loading view where the page goes, and the page follows as an `<Await>` block in the same response.
+  - The head is complete in the first chunk: every `metadata()`, the page's too, is waited for.
+  - A failure before the first byte (a layout above, any `metadata()`, or the page itself when it fails fast) keeps its status and error page. After it, the nearest `error.rs` or `not_found.rs` is shown in place with `<meta name="robots" content="noindex">`, a page without one gets a short message without the cause, and a redirect is followed in the browser (a meta refresh and a nonce'd `location.replace`).
+  - The page cache waits for the page, so a cached or static page under a `loading.rs` is kept whole.
+  - `coldforge routes` lists `loading.rs` files with the URLs they cover.
+  - `examples/hello`: `/report` (500 ms) shows "Adding up the month..." first. Tests: `tests/pipeline/tests/loading.rs` (first chunk, ready pages, early and late failures, redirects, layouts below the folder, static pages), `examples/hello/tests/streaming.rs`, `crates/coldforge-cli/tests/routes.rs`.
 - [ ] Out-of-order streaming needs JavaScript; readers without it see the fallbacks. An in-order mode (blocks written in place as the page streams) could serve them.
 - [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL).
 - [x] `coldforge routes` lists the `not_found.rs` and `error.rs` boundaries, each with the URLs it covers (`not_found  /rooms/*  app/rooms/not_found.rs`).
@@ -295,14 +301,20 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - One in-memory store per process for pages and data, at most 10,000 entries and 64 MiB of pages, since every query string is its own page (expired entries go first when full, then the oldest). No new dependency.
   - `cached(key, tags, ttl, || async { ... })` keeps a value for its TTL; concurrent misses on one key wait for a single load. `try_cached` keeps only `Ok` values. A key kept with another type counts as a miss.
   - A cached page renders once, then is served from memory with `x-coldforge-cache: hit`. After `revalidate` the stale copy is still served (`stale`) while one render runs in the background, as a visitor without cookies. Keys are the path and query; `HEAD` is answered from the `GET`'s copy; requests with `Authorization` bypass the cache.
-  - Never kept: anything but a `200`, a response that sets a cookie or is `private`/`no-store`/`no-cache` (so streamed pages are not), bodies over 2 MiB, and a page that showed a visitor's own session.
+  - Never kept: anything but a `200`, a response that sets a cookie or is `private`/`no-store`/`no-cache`, bodies over 2 MiB, and a page that showed a visitor's own session.
+  - A page with `<Await>` blocks is rendered whole for the cache, blocks in place: the visitor on a miss waits for them, every later one gets the copy at once.
   - Concurrent misses on a page wait for one render. Visitors with a session render on their own, so personal pages never queue behind each other.
   - A page that read the session for a visitor without one (a layout looking for a flash message, say) is kept for visitors without a session only, and sent with `Vary: Cookie`; visitors with one get a live render.
   - Forms survive caching: the copy keeps a mark where the hidden fields go, and each visitor gets their own CSRF token and page field, the cookie on a first visit, and `private, no-store`. The CSP nonce is swapped per response too, so no copy repeats a nonce.
   - `examples/hello`: `/rooms` is cached with the `rooms` tag; the room page's availability is `cached` data, so after the first visit it is written in place instead of streamed. Tests: `crates/coldforge-server/src/cache.rs` (data, pages, nonces, forms, sessions, stale renders), `crates/coldforge-macros/src/segment.rs` (settings), `examples/hello/tests/cache.rs`.
 - [x] `revalidate_tag` from actions drops every page and value with the tag; a load already running when it is called is not kept. hello's booking action revalidates `rooms`.
 - [ ] Revalidate across instances (each process has its own cache today), and a Redis store for apps that run several.
-- [ ] Prerendered pages with `#[page(static)]`.
+- [x] Prerendered pages with `#[page(static)]`, or `#[page(static(tags = ["docs"]))]`.
+  - Kept in the page cache until a tag drops it, never stale. Every visitor gets the copy, with their own nonce and form fields, as for `cache(...)`.
+  - Pages without parameters are rendered by `serve()` once the port is bound, before the first request; a page that fails is logged and renders on its first visit. Pages with parameters are rendered on each URL's first visit, then kept.
+  - The same limits as `cache(...)`: a page that is not a `200`, is private, or shows a visitor's session is not kept; when the cache is full, static pages may go too and render again on their next visit.
+  - `examples/hello`: `/about`. Tests: `crates/coldforge-server/src/cache.rs`, `crates/coldforge-macros/src/segment.rs`, `tests/pipeline/tests/loading.rs`, `examples/hello/tests/cache.rs`.
+- [ ] Prerender at build time (a folder of HTML for a CDN), and a `params()` list so pages with parameters can be rendered at start too.
 
 ### M8: Ship v0.1
 

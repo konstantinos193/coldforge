@@ -40,12 +40,26 @@ pub(crate) struct Islands {
 
 /// Answer with `view`, whose `<Await>` blocks follow as they resolve.
 pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Response {
+    let dev = cfg!(debug_assertions) && !form.is_production();
+    // The page cache keeps the page whole, with a mark where each visitor's form fields go.
+    if form.capturing() {
+        let fields = crate::cache::FIELDS_MARK.to_owned();
+        let nonce = form.nonce().map(str::to_owned);
+        let mut response = Body::from_stream(futures_util::stream::once(whole(
+            view, fields, islands, dev, nonce,
+        )))
+        .into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        return response;
+    }
     let fields = if view.has_form_fields() || view.has_awaits() {
         form.hidden_fields()
     } else {
         String::new()
     };
-    let dev = cfg!(debug_assertions) && !form.is_production();
     let body = match form.nonce() {
         Some(nonce) => Body::from_stream(blocks(
             view,
@@ -58,7 +72,7 @@ pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Respo
             },
         )),
         None => Body::from_stream(futures_util::stream::once(whole(
-            view, fields, islands, dev,
+            view, fields, islands, dev, None,
         ))),
     };
     let mut response = body.into_response();
@@ -84,6 +98,7 @@ async fn whole(
     fields: String,
     islands: Islands,
     dev: bool,
+    nonce: Option<String>,
 ) -> Result<String, Infallible> {
     let view = view.resolve().await;
     let needs_script = view.has_islands() && !islands.in_head;
@@ -94,7 +109,7 @@ async fn whole(
     }
     html.push_str(&tail);
     if dev {
-        crate::dev::inject(&mut html, None);
+        crate::dev::inject(&mut html, nonce.as_deref());
     }
     Ok(html)
 }

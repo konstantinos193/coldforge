@@ -29,6 +29,7 @@ mod form;
 mod headers;
 mod http;
 mod invalid;
+mod loading;
 mod metadata;
 pub mod multipart;
 pub use metadata::{IntoMetadata, extract_metadata};
@@ -48,12 +49,15 @@ pub mod tls;
 
 pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
-pub use cache::{PageCache, PageCacheLayer, cached, revalidate_tag, try_cached};
+pub use cache::{
+    PageCache, PageCacheLayer, cached, prerender_on_start, revalidate_tag, try_cached,
+};
 pub use client_ip::ClientIp;
 pub use config::ServerConfig;
 pub use form::{ActionForm, ActionFormProps};
 pub use headers::CspNonce;
 pub use invalid::{FormState, Invalid};
+pub use loading::{Rendering, Shell, finish_loading_page};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
 pub use serve::serve;

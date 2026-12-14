@@ -13,9 +13,9 @@ const MILESTONES: [(&str, &str, Status, &str); 9] = [
     ("M2", "Actions", Status::Done, "#[action], ActionForm, CSRF, validation errors, typed redirects."),
     ("M3", "Islands", Status::Planned, "Signals and hydration for the parts of a page that need to run in the browser."),
     ("M4", "Dev loop", Status::InProgress, "coldforge new, dev, build and start with live reload are in. Markup hot reload is next."),
-    ("M5", "Streaming and errors", Status::InProgress, "error.rs and not_found.rs are in. Out-of-order streaming, loading.rs and <Await> are next."),
+    ("M5", "Streaming and errors", Status::InProgress, "error.rs, not_found.rs, out-of-order streaming with <Await> and loading.rs are in. An in-order mode for readers without JavaScript is next."),
     ("M6", "npm bridge", Status::Planned, "npm components as islands, bundled at build time."),
-    ("M7", "Caching and static", Status::Planned, "Page and data caching with tags, revalidation, prerendered pages."),
+    ("M7", "Caching and static", Status::InProgress, "Page and data caching with tags and revalidation, and static pages rendered at start, are in. Revalidation across instances is next."),
     ("M8", "Ship v0.1", Status::Planned, "One binary with every asset embedded, published crates, this docs site."),
 ];
 

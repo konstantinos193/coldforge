@@ -1,6 +1,7 @@
 use coldforge::prelude::*;
 
-#[page]
+/// Static: rendered once when the server starts, then served from memory.
+#[page(static)]
 fn page() -> View {
     view! {
         <h1>"About"</h1>

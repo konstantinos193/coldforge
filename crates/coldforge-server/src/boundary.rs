@@ -67,7 +67,7 @@ impl PageError {
             .unwrap_or("Error")
     }
 
-    fn of(response: &Response) -> Self {
+    pub(crate) fn of(response: &Response) -> Self {
         response
             .extensions()
             .get::<PageError>()
@@ -163,16 +163,8 @@ where
     {
         return failed;
     }
-    let fallback = fallbacks.get(position).copied().unwrap_or_default();
-    let target = if status == StatusCode::NOT_FOUND {
-        fallback.not_found.or(fallback.error)
-    } else {
-        fallback.error
-    };
-    let Some(boundary) = target else {
-        return failed;
-    };
-    let Some(&layouts) = boundary_layouts.get(boundary) else {
+    let Some((boundary, layouts)) = boundary_for(status, position, fallbacks, boundary_layouts)
+    else {
         return failed;
     };
     if layouts > views.len() {
@@ -193,6 +185,23 @@ where
             failed
         }
     }
+}
+
+/// The boundary a failure with `status` at segment `position` shows, and how many layouts it
+/// renders inside: the nearest `not_found.rs` for a `404` (else `error.rs`), `error.rs` otherwise.
+pub(crate) fn boundary_for(
+    status: StatusCode,
+    position: usize,
+    fallbacks: &[Fallbacks],
+    boundary_layouts: &[usize],
+) -> Option<(usize, usize)> {
+    let fallback = fallbacks.get(position).copied().unwrap_or_default();
+    let boundary = if status == StatusCode::NOT_FOUND {
+        fallback.not_found.or(fallback.error)
+    } else {
+        fallback.error
+    }?;
+    Some((boundary, *boundary_layouts.get(boundary)?))
 }
 
 /// `response`, sent with `failed`'s status and the headers it set (like `WWW-Authenticate`).

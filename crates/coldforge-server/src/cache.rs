@@ -4,6 +4,8 @@
 //!   key and tags. Concurrent misses on one key wait for a single computation.
 //! - `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` keeps a page's HTML. After
 //!   `revalidate` the stale copy is still served while one fresh render runs in the background.
+//! - `#[page(static)]` keeps a page until a tag drops it. A static page without parameters is
+//!   rendered when the server starts, so even its first visitor gets the copy.
 //! - [`revalidate_tag`] drops everything with a tag, pages and data alike: call it from the action
 //!   that changed the data.
 //!
@@ -55,8 +57,8 @@ pub const CACHE_HEADER: &str = "x-coldforge-cache";
 struct Entry {
     value: Arc<dyn Any + Send + Sync>,
     stored: Instant,
-    /// Fresh until `stored + fresh_for`.
-    fresh_for: Duration,
+    /// Fresh until `stored + fresh_for`; without it, until it is dropped.
+    fresh_for: Option<Duration>,
     /// Data is dropped at its expiry; pages stay, stale, until replaced or revalidated.
     expires: Option<Instant>,
     tags: Box<[Box<str>]>,
@@ -110,7 +112,11 @@ impl Entry {
     }
 
     fn is_fresh(&self, now: Instant) -> bool {
-        now < self.stored + self.fresh_for
+        self.fresh_for.is_none_or(|fresh_for| {
+            self.stored
+                .checked_add(fresh_for)
+                .is_none_or(|end| now < end)
+        })
     }
 }
 
@@ -260,7 +266,7 @@ where
                         Entry {
                             value: Arc::new(value.clone()),
                             stored: now,
-                            fresh_for: ttl,
+                            fresh_for: Some(ttl),
                             expires: Some(now + ttl),
                             tags: self::tags(tags),
                             bytes: 0,
@@ -302,12 +308,13 @@ pub fn revalidate_tag(tag: &str) {
 // ---------------------------------------------------------------------------------------------
 // Pages
 
-/// A page's cache settings, from `#[page(cache(...))]`.
+/// A page's cache settings, from `#[page(cache(...))]` or `#[page(static)]`.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct PageCache {
     /// How long a stored page is fresh. After that it is served stale while it renders again.
-    pub revalidate: Duration,
+    /// `None` for a static page: fresh until a tag drops it.
+    pub revalidate: Option<Duration>,
     /// What [`revalidate_tag`] drops it with.
     pub tags: &'static [&'static str],
 }
@@ -570,17 +577,23 @@ where
         .map(|n| n.as_str().to_owned());
     let response = call(inner, Request::from_parts(parts, Body::empty())).await;
 
-    // A streamed page (or any body of unknown length) is never kept, and has no marks.
-    let Some(size) = http_body::Body::size_hint(response.body()).exact() else {
+    // A page rendered for the cache comes whole, its `<Await>` blocks in place, though its
+    // length may not be known up front. A body streamed to the visitor (private) is passed on
+    // as it comes: it is not kept, and has no marks.
+    if http_body::Body::size_hint(response.body())
+        .exact()
+        .is_none()
+        && !storable(&response)
+    {
         return Rendered::Other(response);
-    };
+    }
     let (anonymous_only, personal) = match &session {
         Some(session) if session.was_used() => {
             (true, !session.is_anonymous() || session.was_changed())
         }
         _ => (false, false),
     };
-    let keep = !personal && storable(&response) && size <= MAX_PAGE_BYTES as u64;
+    let keep = !personal && storable(&response);
     let (mut head, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
         return Rendered::Other(StatusCode::INTERNAL_SERVER_ERROR.into_response());
@@ -598,11 +611,54 @@ where
         body,
         anonymous_only,
     };
-    if keep {
+    if keep && page.body.len() <= MAX_PAGE_BYTES {
         Rendered::Page(page)
     } else {
         Rendered::Once(page)
     }
+}
+
+/// The static pages without parameters, by URL: `serve` renders them before it takes requests.
+static PRERENDER: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Note which of the app's pages `serve` renders when it starts: the static ones among `pages`,
+/// each a URL without parameters with its settings. The generated `router()` calls it.
+#[doc(hidden)]
+pub fn prerender_on_start(pages: &[(&'static str, Option<PageCache>)]) {
+    *lock(&PRERENDER) = pages
+        .iter()
+        .filter(|(_, settings)| settings.is_some_and(|settings| settings.revalidate.is_none()))
+        .map(|(path, _)| *path)
+        .collect();
+}
+
+/// Render every page [`prerender_on_start`] noted through `router`, which keeps them: its first
+/// visitors get the copy. A page that fails is only logged, and renders on its first visit.
+pub(crate) async fn prerender(router: &axum::Router) {
+    use tower::ServiceExt;
+    let paths = lock(&PRERENDER).clone();
+    let renders = paths.into_iter().map(|path| {
+        let router = router.clone();
+        async move {
+            let request = Request::get(path).body(Body::empty());
+            let Ok(request) = request else {
+                tracing::warn!(path, "static page has a URL that is not valid");
+                return;
+            };
+            let Ok(response) = router.oneshot(request).await;
+            let status = response.status();
+            if stored_page(&STORE, &format!("page:{path}")).is_some() {
+                tracing::info!(path, "static page rendered");
+            } else {
+                tracing::warn!(
+                    path,
+                    status = status.as_u16(),
+                    "static page not kept: it renders on its first visit"
+                );
+            }
+        }
+    });
+    futures_util::future::join_all(renders).await;
 }
 
 /// Whether the cache may keep `response`: a `200` that sets no cookie and is not private.
@@ -775,13 +831,35 @@ mod tests {
         "ok"
     }
 
+    /// A page with a form inside an `<Await>` block still waiting on its first poll.
+    async fn awaiting(request: Request) -> Response {
+        let n = RENDERS.fetch_add(1, Ordering::SeqCst);
+        let (parts, _) = request.into_parts();
+        let block = async move {
+            tokio::task::yield_now().await;
+            view(&format!("<p>block {n}</p>"), true)
+        };
+        let page = coldforge_view::Await(
+            coldforge_view::AwaitProps::__cf_builder()
+                .future(block)
+                .children(view("<p>waiting</p>", false))
+                .__cf_build(),
+        );
+        crate::respond(Vec::new(), page, &FormContext::from_parts(&parts))
+    }
+
     async fn cookie_page() -> Response {
         ([(header::SET_COOKIE, "theme=dark")], "<p>dark</p>").into_response()
     }
 
+    const STATIC: PageCacheLayer = PageCacheLayer(Some(PageCache {
+        revalidate: None,
+        tags: &["static-tag"],
+    }));
+
     fn app(tags: &'static [&'static str]) -> Router {
         let cache = PageCacheLayer(Some(PageCache {
-            revalidate: MINUTE,
+            revalidate: Some(MINUTE),
             tags,
         }));
         crate::http_layers(
@@ -793,6 +871,9 @@ mod tests {
                 .route("/greet", get(greet).layer(cache))
                 .route("/cookie", get(cookie_page).layer(cache))
                 .route("/uncached", get(counted).layer(PageCacheLayer(None)))
+                .route("/awaiting", get(awaiting).layer(cache))
+                .route("/static", get(counted).layer(STATIC))
+                .route("/prerendered", get(counted).layer(STATIC))
                 .route("/sign-in", get(sign_in)),
         )
     }
@@ -905,6 +986,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_static_page_stays_fresh_until_its_tag_is_revalidated() {
+        tokio::time::pause();
+        let app = app(&[]);
+        assert_eq!(how(&get_page(&app, "/static").await), "miss");
+        tokio::time::advance(Duration::from_secs(400 * 86_400)).await;
+        assert_eq!(how(&get_page(&app, "/static").await), "hit");
+        revalidate_tag("static-tag");
+        assert_eq!(how(&get_page(&app, "/static").await), "miss");
+        assert_eq!(how(&get_page(&app, "/static").await), "hit");
+    }
+
+    #[tokio::test]
+    async fn static_pages_without_parameters_are_rendered_before_their_first_visit() {
+        let app = app(&[]);
+        prerender_on_start(&[
+            ("/prerendered", STATIC.0),
+            ("/uncached", None),
+            ("/counted", app_settings()),
+        ]);
+        assert_eq!(*lock(&PRERENDER), ["/prerendered"]);
+        prerender(&app).await;
+        let first = get_page(&app, "/prerendered").await;
+        assert_eq!(how(&first), "hit");
+        // Rendered at start, answered with this visitor's nonce.
+        assert!(first.body.contains(&csp_nonce(&first)), "{}", first.body);
+        assert!(!first.body.contains(NONCE_MARK));
+    }
+
+    fn app_settings() -> Option<PageCache> {
+        Some(PageCache {
+            revalidate: Some(MINUTE),
+            tags: &[],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_page_with_await_blocks_is_kept_whole() {
+        let app = app(&[]);
+        let first = get_page(&app, "/awaiting").await;
+        assert_eq!(how(&first), "miss");
+        assert!(first.body.contains("<p>block "), "{}", first.body);
+        assert!(!first.body.contains("cf-a"), "not streamed: {}", first.body);
+        assert!(!first.body.contains("<p>waiting</p>"), "{}", first.body);
+        assert!(!first.body.contains(FIELDS_MARK));
+        assert!(first.body.contains(r#"name="_cf_csrf""#), "{}", first.body);
+        assert!(!first.headers.contains_key("x-accel-buffering"));
+
+        let second = get_page(&app, "/awaiting").await;
+        assert_eq!(how(&second), "hit");
+        // Rendered once; each visitor has their own token.
+        let block = |reply: &Reply| reply.body.split("</p>").next().unwrap().to_owned();
+        assert_eq!(block(&first), block(&second));
+        assert_ne!(first.body, second.body);
+    }
+
+    #[tokio::test]
     async fn a_kept_form_gets_each_visitors_token_and_stays_private() {
         let app = app(&[]);
         let first = get_page(&app, "/counted-form").await;
@@ -977,7 +1114,7 @@ mod tests {
         let page = |n: usize| Entry {
             value: Arc::new(n),
             stored: Instant::now() + Duration::from_secs(n as u64),
-            fresh_for: MINUTE,
+            fresh_for: Some(MINUTE),
             expires: None,
             tags: tags(&[]),
             bytes: MAX_PAGE_BYTES_TOTAL / 4,
