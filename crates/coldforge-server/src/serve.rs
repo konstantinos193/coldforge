@@ -63,6 +63,8 @@ pub async fn serve(router: Router) -> io::Result<()> {
     };
 
     let listener = TcpListener::bind(config.address()).await?;
+    // Static pages are rendered once the port is ours, before the first request is taken.
+    crate::cache::prerender(&router).await;
     let address = listener.local_addr()?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     tracing::info!(%address, scheme, "coldforge listening");

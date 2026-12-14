@@ -35,58 +35,69 @@ pub fn expand(kind: Kind, args: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// `cache(revalidate = "60s", tags = ["rooms"])`, from `#[page(...)]`: seconds and tags.
+/// `cache(revalidate = "60s", tags = ["rooms"])` or `static(tags = ["rooms"])`, from
+/// `#[page(...)]`: seconds (none for a static page) and tags.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Cache {
-    revalidate: u64,
+    revalidate: Option<u64>,
     tags: Vec<String>,
 }
+
+const PAGE_ARGUMENTS: &str =
+    "#[page] takes `cache(revalidate = \"60s\", tags = [\"...\"])` or `static`";
 
 fn cache(args: TokenStream) -> syn::Result<Option<Cache>> {
     let mut cache = None;
     let parser = syn::meta::parser(|meta| {
-        if !meta.path.is_ident("cache") {
-            return Err(
-                meta.error("#[page] takes only `cache(revalidate = \"60s\", tags = [\"...\"])`")
-            );
+        let is_static = meta.path.is_ident("static");
+        if !is_static && !meta.path.is_ident("cache") {
+            return Err(meta.error(PAGE_ARGUMENTS));
         }
         if cache.is_some() {
-            return Err(meta.error("`cache` is given twice"));
+            return Err(meta.error("give `cache(...)` or `static` once, not both"));
         }
-        if !meta.input.peek(syn::token::Paren) {
+        if !is_static && !meta.input.peek(syn::token::Paren) {
             return Err(meta.error("`cache` needs settings: cache(revalidate = \"60s\")"));
         }
         let mut revalidate = None;
         let mut tags = Vec::new();
-        meta.parse_nested_meta(|inner| {
-            if inner.path.is_ident("revalidate") {
-                let value: syn::Lit = inner.value()?.parse()?;
-                revalidate = Some(seconds(&value)?);
-                Ok(())
-            } else if inner.path.is_ident("tags") {
-                let list: syn::ExprArray = inner.value()?.parse()?;
-                for element in list.elems {
-                    match element {
-                        syn::Expr::Lit(syn::ExprLit {
-                            lit: syn::Lit::Str(tag),
-                            ..
-                        }) if !tag.value().is_empty() => tags.push(tag.value()),
-                        other => {
-                            return Err(syn::Error::new(
-                                other.span(),
-                                "a tag is a non-empty string: tags = [\"rooms\"]",
-                            ));
+        if meta.input.peek(syn::token::Paren) {
+            meta.parse_nested_meta(|inner| {
+                if !is_static && inner.path.is_ident("revalidate") {
+                    let value: syn::Lit = inner.value()?.parse()?;
+                    revalidate = Some(seconds(&value)?);
+                    Ok(())
+                } else if inner.path.is_ident("tags") {
+                    let list: syn::ExprArray = inner.value()?.parse()?;
+                    for element in list.elems {
+                        match element {
+                            syn::Expr::Lit(syn::ExprLit {
+                                lit: syn::Lit::Str(tag),
+                                ..
+                            }) if !tag.value().is_empty() => tags.push(tag.value()),
+                            other => {
+                                return Err(syn::Error::new(
+                                    other.span(),
+                                    "a tag is a non-empty string: tags = [\"rooms\"]",
+                                ));
+                            }
                         }
                     }
+                    Ok(())
+                } else if is_static {
+                    Err(inner.error(
+                        "`static(...)` takes only `tags`: a static page is kept until a tag drops it",
+                    ))
+                } else {
+                    Err(inner.error("`cache(...)` takes `revalidate` and `tags`"))
                 }
-                Ok(())
-            } else {
-                Err(inner.error("`cache(...)` takes `revalidate` and `tags`"))
-            }
-        })?;
-        let Some(revalidate) = revalidate else {
-            return Err(meta.error("`cache(...)` needs `revalidate = \"60s\"`"));
-        };
+            })?;
+        }
+        if !is_static && revalidate.is_none() {
+            return Err(meta.error(
+                "`cache(...)` needs `revalidate = \"60s\"`; for a page kept until a tag drops it, use `static`",
+            ));
+        }
         cache = Some(Cache { revalidate, tags });
         Ok(())
     });
@@ -217,12 +228,20 @@ fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<T
 
     let cache_const = (kind == Kind::Page).then(|| {
         let settings = match &cache {
-            Some(Cache { revalidate, tags }) => quote! {
-                ::core::option::Option::Some(::coldforge::__private::PageCache {
-                    revalidate: ::core::time::Duration::from_secs(#revalidate),
-                    tags: &[#(#tags),*],
-                })
-            },
+            Some(Cache { revalidate, tags }) => {
+                let revalidate = match revalidate {
+                    Some(seconds) => quote! {
+                        ::core::option::Option::Some(::core::time::Duration::from_secs(#seconds))
+                    },
+                    None => quote! { ::core::option::Option::None },
+                };
+                quote! {
+                    ::core::option::Option::Some(::coldforge::__private::PageCache {
+                        revalidate: #revalidate,
+                        tags: &[#(#tags),*],
+                    })
+                }
+            }
             None => quote! { ::core::option::Option::None },
         };
         quote! {
@@ -282,9 +301,9 @@ mod tests {
     #[test]
     fn cache_settings_parse_durations_and_tags() {
         assert_eq!(parsed(""), Ok(None));
-        let cache = |revalidate, tags: &[&str]| {
+        let cache = |revalidate: u64, tags: &[&str]| {
             Ok(Some(Cache {
-                revalidate,
+                revalidate: Some(revalidate),
                 tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             }))
         };
@@ -296,6 +315,18 @@ mod tests {
         assert_eq!(parsed(r#"cache(revalidate = "2h")"#), cache(7_200, &[]));
         assert_eq!(parsed(r#"cache(revalidate = "1d")"#), cache(86_400, &[]));
         assert_eq!(parsed("cache(revalidate = 90)"), cache(90, &[]));
+    }
+
+    #[test]
+    fn static_pages_take_only_tags() {
+        let kept = |tags: &[&str]| {
+            Ok(Some(Cache {
+                revalidate: None,
+                tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            }))
+        };
+        assert_eq!(parsed("static"), kept(&[]));
+        assert_eq!(parsed(r#"static(tags = ["docs"])"#), kept(&["docs"]));
     }
 
     #[test]
@@ -316,7 +347,11 @@ mod tests {
                 r#"cache(revalidate = "1m", ttl = 3)"#,
                 "takes `revalidate` and `tags`",
             ),
-            (r#"static"#, "takes only `cache"),
+            (r#"cache(tags = ["a"])"#, "use `static`"),
+            (r#"static(revalidate = "1m")"#, "takes only `tags`"),
+            (r#"static, cache(revalidate = "1m")"#, "not both"),
+            (r#"stale"#, "or `static`"),
+            ("cache", "needs settings"),
         ] {
             let error = parsed(args).unwrap_err();
             assert!(error.contains(message), "{args}: {error}");

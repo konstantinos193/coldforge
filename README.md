@@ -14,7 +14,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: pre-alpha, version 0.0.6** ([what is new](https://coldforge.app/blog/coldforge-0-0-6)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, streaming with `<Await>`, caching and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. `loading.rs`, markup hot reload and npm islands are still to come. Expect breaking changes before 0.1.
+> **Status: pre-alpha, version 0.0.6** ([what is new](https://coldforge.app/blog/coldforge-0-0-6)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, streaming with `<Await>` and `loading.rs`, caching, static pages and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Markup hot reload and npm islands are still to come. Expect breaking changes before 0.1.
 
 ## Quick start
 
@@ -103,6 +103,8 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 - `metadata()` sets titles, descriptions, canonical URLs and Open Graph tags, merged from the outer layout down to the page.
 - `not_found.rs` and `error.rs` render inside the layouts above them, with the right status.
 - `<Await future={...}>` streams slow parts: the page is sent at once with a fallback in their place, and each block follows in the same response as it resolves, in whatever order they finish.
+- `loading.rs` in a folder is shown where its page goes while the page is still rendering, inside the layouts above it, and the page follows in the same response.
+- `#[page(static)]` renders a page when the server starts and serves it from memory until `revalidate_tag` drops it.
 - `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` keeps a page in memory and serves it stale while it renders again; `cached(...)` does the same for data, and `revalidate_tag("rooms")` in an action drops both. Forms on cached pages still get each visitor's own CSRF token.
 - `app/middleware.rs` can reject, redirect or rewrite any request, in plain Axum.
 - Components have typed props; a missing or unknown prop is a compile error. Files in `_components/` are imported with no `mod` lines.
@@ -183,9 +185,9 @@ Coldforge is a thin layer over Axum, aimed at server-rendered apps with forms an
 | M2 | Actions | Done |
 | M3 | Islands | Working; follow-ups open |
 | M4 | Dev loop | In progress: markup hot reload open |
-| M5 | Streaming and errors | In progress: `loading.rs` and `<Await>` open |
+| M5 | Streaming and errors | `<Await>` and `loading.rs` done; in-order mode open |
 | M6 | npm bridge | Planned |
-| M7 | Caching and static | Planned |
+| M7 | Caching and static | Page and data cache, tags, static pages done |
 | M8 | Ship v0.1 | In progress: crates published, website live |
 
 Details, open items and rejected ideas are in [ROADMAP.md](ROADMAP.md); the design is in [PLAN.md](PLAN.md).

@@ -75,6 +75,14 @@ pub(crate) fn generate(
                 }
             })
     });
+    // Pages without parameters, which `serve` renders at start when they are static.
+    let fixed_pages = app.pages.iter().flat_map(|page| {
+        let module = module_name(page.module);
+        App::axum_paths(&page.segments)
+            .into_iter()
+            .filter(|path| !path.contains('{'))
+            .map(move |path| quote! { (#path, #module::__CF_CACHE) })
+    });
     let handler_routes = app
         .handlers
         .iter()
@@ -228,6 +236,7 @@ pub(crate) fn generate(
         /// The Axum router for every page, `route.rs` handler and action in `app/`.
         #[allow(clippy::clone_on_copy, clippy::let_unit_value, clippy::unit_arg)]
         pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
+            ::coldforge::__private::prerender_on_start(&[#(#fixed_pages),*]);
             let routes = __cf_page_router()
                 #(#handler_routes)*
                 #(#action_routes)*

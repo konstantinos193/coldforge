@@ -138,3 +138,22 @@ async fn layouts_below_the_loading_folder_render_with_the_page() {
         "{rest}"
     );
 }
+
+#[tokio::test]
+async fn a_static_page_under_a_loading_view_is_kept_whole() {
+    let first = get("/slow/kept").await;
+    assert_eq!(first.headers()["x-coldforge-cache"], "miss");
+    assert!(first.headers().get(header::CACHE_CONTROL).is_none());
+    let (body, rest) = split(first).await;
+    assert_eq!(rest, "", "sent in one piece");
+    assert!(
+        body.contains(r#"<section class="slow"><p class="kept">Kept whole</p></section>"#),
+        "{body}"
+    );
+    assert!(!body.contains("Loading the report"), "{body}");
+
+    let started = Instant::now();
+    let second = get("/slow/kept").await;
+    assert_eq!(second.headers()["x-coldforge-cache"], "hit");
+    assert!(started.elapsed() < Duration::from_millis(300));
+}

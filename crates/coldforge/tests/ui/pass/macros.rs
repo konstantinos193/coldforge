@@ -31,6 +31,24 @@ mod streamed {
     }
 }
 
+mod kept {
+    use super::*;
+
+    #[page(static(tags = ["docs"]))]
+    pub fn about() -> View {
+        view! { <p>"About"</p> }
+    }
+}
+
+mod terms {
+    use super::*;
+
+    #[page(static)]
+    pub fn terms() -> View {
+        view! { <p>"Terms"</p> }
+    }
+}
+
 mod shell {
     use super::*;
 

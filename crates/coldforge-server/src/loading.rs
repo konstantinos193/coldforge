@@ -26,13 +26,16 @@ use crate::{FormContext, Invalid, finish_page, respond_with_metadata};
 /// above, so a page that is ready as soon as they are is sent whole; otherwise the response
 /// polls it while it streams, and a visitor who leaves stops it.
 #[doc(hidden)]
-pub struct Rendering(Pin<Box<dyn Future<Output = Vec<Result<View, Response>>> + Send>>);
+pub struct Rendering(Pin<Box<dyn Future<Output = Segments> + Send>>);
+
+/// Each segment's view, or the response it failed with, outermost first.
+type Segments = Vec<Result<View, Response>>;
 
 impl Rendering {
     /// `segments` renders the inner layouts, outermost first, then the page.
     pub fn new<F>(segments: F) -> Self
     where
-        F: Future<Output = Vec<Result<View, Response>>> + Send + 'static,
+        F: Future<Output = Segments> + Send + 'static,
     {
         Self(Box::pin(segments))
     }
@@ -88,9 +91,10 @@ where
     let failed_early =
         outer.iter().any(Result::is_err) || metadata.iter().any(|(_, result)| result.is_err());
     let loading = match (loading, done) {
-        (Ok(view), None) if !failed_early => view,
+        (Ok(view), None) if !failed_early && !form.capturing() => view,
         // Ready, or failed before anything was sent: answer as any page. A loading view that
-        // fails is no reason to fail the page either.
+        // fails is no reason to fail the page either. The page cache waits for the page too,
+        // to keep it whole.
         (_, done) => {
             let mut segments = outer;
             segments.extend(match done {
