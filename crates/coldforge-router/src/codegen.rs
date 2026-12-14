@@ -61,10 +61,18 @@ pub(crate) fn generate(
 
     let page_routes = app.pages.iter().enumerate().flat_map(|(i, page)| {
         let handler = format_ident!("__cf_page{i}");
+        let module = module_name(page.module);
         App::axum_paths(&page.segments)
             .into_iter()
             .map(move |path| {
-                quote! { .route(#path, ::coldforge::__private::axum::routing::get(#handler)) }
+                // `#[page(cache(...))]` settings; without them the layer passes requests on.
+                quote! {
+                    .route(
+                        #path,
+                        ::coldforge::__private::axum::routing::get(#handler)
+                            .layer(::coldforge::__private::PageCacheLayer(#module::__CF_CACHE)),
+                    )
+                }
             })
     });
     let handler_routes = app

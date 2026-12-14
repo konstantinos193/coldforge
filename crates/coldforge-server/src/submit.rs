@@ -82,6 +82,8 @@ pub struct FormContext {
     stylesheets: &'static [&'static str],
     nonce: Option<crate::CspNonce>,
     islands: Option<&'static str>,
+    deadline: Option<tokio::time::Instant>,
+    capturing: bool,
 }
 
 impl FormContext {
@@ -110,7 +112,24 @@ impl FormContext {
                 .extensions
                 .get::<IslandsScript>()
                 .map(|script| script.0),
+            deadline: parts
+                .extensions
+                .get::<crate::http::Deadline>()
+                .map(|deadline| deadline.0),
+            capturing: parts.extensions.get::<crate::cache::Capture>().is_some(),
         }
+    }
+
+    /// The page cache is rendering this page to keep: forms get a mark, not this request's
+    /// fields.
+    pub(crate) fn capturing(&self) -> bool {
+        self.capturing
+    }
+
+    /// When the request must be answered by, in production: `<Await>` blocks still running then
+    /// keep their fallbacks.
+    pub(crate) fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
     }
 
     /// This response's `Content-Security-Policy` nonce, for scripts Coldforge adds to the page.

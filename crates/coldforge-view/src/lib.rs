@@ -25,8 +25,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod attributes;
+mod deferred;
 mod metadata;
 pub use attributes::{Attributes, SpreadAttributes};
+use deferred::Deferred;
+pub use deferred::{Await, AwaitProps, AwaitPropsBuilder, Awaitable, Pending, ViewFuture};
 pub use metadata::{Head, HeadProps, Metadata};
 
 #[doc(hidden)]
@@ -95,6 +98,8 @@ enum Segment {
     /// Renders nothing: records that the view contains an island, so the page loads the
     /// islands script.
     Islands,
+    /// An `<Await>` block.
+    Await(Deferred),
 }
 
 impl View {
@@ -156,9 +161,7 @@ impl View {
                         out.view(child);
                     }
                 }
-                Segment::FormFields => out.form_fields(),
-                Segment::Head => out.head(),
-                Segment::Islands => out.islands(),
+                other => out.segment(other),
             }
         }
         out.finish()
@@ -171,34 +174,33 @@ impl View {
         let mut out = HtmlWriter::new();
         for segment in self.segments {
             match segment {
-                Segment::Html(html) => out.raw(&html),
-                Segment::Slot => out.slot(),
-                Segment::FormFields => out.form_fields(),
                 Segment::Head => {
                     if let Some(head) = head.take() {
                         out.view(head);
                     }
                 }
-                Segment::Islands => out.islands(),
+                other => out.segment(other),
             }
         }
         out.finish()
     }
 
-    /// The HTML as a string. Unfilled slots and form fields render nothing.
+    /// The HTML as a string. Unfilled slots and form fields render nothing, and `<Await>` blocks
+    /// their fallback.
     #[must_use]
     pub fn into_html(self) -> String {
         self.into_html_with_form_fields("")
     }
 
     /// The HTML as a string, with `fields` (trusted markup) written wherever a form asked for
-    /// its fields. Unfilled slots render nothing.
+    /// its fields. Unfilled slots render nothing, and `<Await>` blocks their fallback.
     #[must_use]
     pub fn into_html_with_form_fields(self, fields: &str) -> String {
         match <[Segment; 1]>::try_from(self.segments) {
             Ok([Segment::Html(html)]) => html,
             Ok([Segment::Slot | Segment::Head | Segment::Islands]) => String::new(),
             Ok([Segment::FormFields]) => fields.to_owned(),
+            Ok([Segment::Await(deferred)]) => deferred.fallback.into_html_with_form_fields(fields),
             Err(segments) => {
                 let mut html = String::new();
                 for segment in segments {
@@ -206,6 +208,9 @@ impl View {
                         Segment::Html(part) => html.push_str(&part),
                         Segment::FormFields => html.push_str(fields),
                         Segment::Slot | Segment::Head | Segment::Islands => {}
+                        Segment::Await(deferred) => {
+                            html.push_str(&deferred.fallback.into_html_with_form_fields(fields));
+                        }
                     }
                 }
                 html
@@ -224,6 +229,9 @@ impl fmt::Debug for View {
                 Segment::FormFields => list.entry(&format_args!("<form fields>")),
                 Segment::Head => list.entry(&format_args!("<head>")),
                 Segment::Islands => list.entry(&format_args!("<islands>")),
+                Segment::Await(deferred) => {
+                    list.entry(&format_args!("<await fallback={:?}>", deferred.fallback))
+                }
             };
         }
         list.finish()
@@ -334,15 +342,23 @@ impl HtmlWriter {
         }
     }
 
-    /// Append another view, keeping its slots and form fields.
+    /// Append another view, keeping its slots, form fields and `<Await>` blocks.
     pub fn view(&mut self, view: View) {
         for segment in view.segments {
-            match segment {
-                Segment::Html(html) => self.current.push_str(&html),
-                Segment::Slot => self.slot(),
-                Segment::FormFields => self.form_fields(),
-                Segment::Head => self.head(),
-                Segment::Islands => self.islands(),
+            self.segment(segment);
+        }
+    }
+
+    pub(crate) fn segment(&mut self, segment: Segment) {
+        match segment {
+            Segment::Html(html) => self.current.push_str(&html),
+            Segment::Slot => self.slot(),
+            Segment::FormFields => self.form_fields(),
+            Segment::Head => self.head(),
+            Segment::Islands => self.islands(),
+            Segment::Await(deferred) => {
+                self.flush();
+                self.done.push(Segment::Await(deferred));
             }
         }
     }

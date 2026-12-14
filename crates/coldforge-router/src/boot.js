@@ -154,6 +154,24 @@ const __cf_head = async (doc) => {
 // double click posts once. Other forms still post; the answer to the last form submitted is
 // the page, and an earlier answer that arrives after it is dropped.
 let __cf_latest = 0;
+// Put an `<Await>` block where its placeholder and fallback are (the server's swap script,
+// for pages fetched here).
+const __cf_swap_in = (doc, block) => {
+  const id = block.id.slice(4);
+  const start = doc.getElementById("cf-a" + id);
+  if (start) {
+    const end = "/cf-a" + id;
+    let node = start.nextSibling;
+    while (node && !(node.nodeType === 8 && node.data === end)) {
+      const next = node.nextSibling;
+      node.remove();
+      node = next;
+    }
+    node?.remove();
+    start.replaceWith(block.content);
+  }
+  block.remove();
+};
 const __cf_native = (form, submitter) => {
   if (submitter && submitter.name) {
     const input = document.createElement("input");
@@ -199,6 +217,8 @@ document.addEventListener("submit", async (event) => {
     history.replaceState({ cf: 1 }, "");
     history.pushState({ cf: 1 }, "", res.url);
   }
+  // A page with `<Await>` blocks arrived whole, but its swap scripts do not run here.
+  for (const block of doc.querySelectorAll('template[id^="cf-r"]')) __cf_swap_in(doc, block);
   document.body.replaceWith(document.adoptNode(doc.body));
   tidy();
   if (res.redirected) scrollTo(0, 0);

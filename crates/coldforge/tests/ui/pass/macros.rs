@@ -14,6 +14,23 @@ mod index {
     }
 }
 
+mod streamed {
+    use super::*;
+
+    async fn slow(name: String) -> View {
+        view! { <p>{name}</p> }
+    }
+
+    #[page(cache(revalidate = "5m", tags = ["rooms", "home"]))]
+    pub async fn index() -> View {
+        let name = String::from("Loft");
+        view! {
+            <Await future={slow(name)}><p>"Loading"</p></Await>
+            <Await future={async move { 42 }} />
+        }
+    }
+}
+
 mod shell {
     use super::*;
 
