@@ -11,12 +11,13 @@ publish = false
 coldforge = { path = "../../crates/coldforge" }
 hello-islands = { path = "islands" }
 serde.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 [build-dependencies]
 coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build-islands"] }
 
 [dev-dependencies]
+futures-util = { version = "=0.3.34", default-features = false }
 serde_json.workspace = true
 serde_urlencoded.workspace = true
 tower = { version = "0.5", features = ["util"] }

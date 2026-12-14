@@ -1,0 +1,1 @@
+function __cf_swap(i){var t=document.getElementById("cf-a"+i),r=document.getElementById("cf-r"+i);if(!r)return;if(t){var p=t.parentNode,n=t.nextSibling,e="/cf-a"+i;while(n&&!(n.nodeType===8&&n.data===e)){var x=n.nextSibling;p.removeChild(n);n=x}if(n)p.removeChild(n);p.replaceChild(r.content,t)}r.remove()}

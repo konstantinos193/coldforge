@@ -102,6 +102,8 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 - Layouts nest, and every layout and the page of a route load in parallel.
 - `metadata()` sets titles, descriptions, canonical URLs and Open Graph tags, merged from the outer layout down to the page.
 - `not_found.rs` and `error.rs` render inside the layouts above them, with the right status.
+- `<Await future={...}>` streams slow parts: the page is sent at once with a fallback in their place, and each block follows in the same response as it resolves, in whatever order they finish.
+- `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` keeps a page in memory and serves it stale while it renders again; `cached(...)` does the same for data, and `revalidate_tag("rooms")` in an action drops both. Forms on cached pages still get each visitor's own CSRF token.
 - `app/middleware.rs` can reject, redirect or rewrite any request, in plain Axum.
 - Components have typed props; a missing or unknown prop is a compile error. Files in `_components/` are imported with no `mod` lines.
 - `coldforge routes` prints the route table, with the URLs each `error.rs` and `not_found.rs` covers.

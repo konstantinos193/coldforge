@@ -82,6 +82,24 @@ __cf_scan();
 // have shown (the redirect target, or the form again with its errors), and it replaces the
 // body. A submit an island already handled (`defaultPrevented`) is left alone. Anything this
 // cannot show (a network error, not HTML, 403, 413) is submitted natively instead.
+// Put an `<Await>` block where its placeholder and fallback are (the server's swap script,
+// for pages fetched here).
+const __cf_swap_in = (doc, block) => {
+  const id = block.id.slice(4);
+  const start = doc.getElementById("cf-a" + id);
+  if (start) {
+    const end = "/cf-a" + id;
+    let node = start.nextSibling;
+    while (node && !(node.nodeType === 8 && node.data === end)) {
+      const next = node.nextSibling;
+      node.remove();
+      node = next;
+    }
+    node?.remove();
+    start.replaceWith(block.content);
+  }
+  block.remove();
+};
 let __cf_busy = false;
 const __cf_native = (form, submitter) => {
   if (submitter && submitter.name) {
@@ -123,6 +141,8 @@ document.addEventListener("submit", async (event) => {
     history.pushState({ cf: 1 }, "", res.url);
   }
   document.title = doc.title;
+  // A page with `<Await>` blocks arrived whole, but its swap scripts do not run here.
+  for (const block of doc.querySelectorAll('template[id^="cf-r"]')) __cf_swap_in(doc, block);
   document.body.replaceWith(document.adoptNode(doc.body));
   __cf_busy = false;
   if (res.redirected) scrollTo(0, 0);

@@ -19,14 +19,14 @@ use tower_http::trace::TraceLayer;
 pub(crate) const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("private, no-store");
 
 pub(crate) struct ProductionLimits {
-    in_flight: Semaphore,
+    in_flight: Arc<Semaphore>,
     request_timeout: Duration,
 }
 
 impl ProductionLimits {
     pub(crate) fn new(max_concurrent: usize, request_timeout: Duration) -> Self {
         Self {
-            in_flight: Semaphore::new(max_concurrent),
+            in_flight: Arc::new(Semaphore::new(max_concurrent)),
             request_timeout,
         }
     }
@@ -166,11 +166,16 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
         .layer(from_fn(crate::headers::layer))
 }
 
-async fn limit_application(request: Request, next: Next) -> Response {
+/// When a production request must be answered by. A response that streams (a page with
+/// `<Await>` blocks) stops waiting for its blocks then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Deadline(pub(crate) tokio::time::Instant);
+
+async fn limit_application(mut request: Request, next: Next) -> Response {
     let Some(limits) = request.extensions().get::<Arc<ProductionLimits>>().cloned() else {
         return next.run(request).await;
     };
-    let Ok(_permit) = limits.in_flight.try_acquire() else {
+    let Ok(permit) = Arc::clone(&limits.in_flight).try_acquire_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CACHE_CONTROL, "no-store")],
@@ -178,7 +183,22 @@ async fn limit_application(request: Request, next: Next) -> Response {
         )
             .into_response();
     };
-    match tokio::time::timeout(limits.request_timeout, next.run(request)).await {
+    let deadline = tokio::time::Instant::now() + limits.request_timeout;
+    request.extensions_mut().insert(Deadline(deadline));
+    match tokio::time::timeout_at(deadline, next.run(request)).await {
+        // A body still being produced (a streamed page) counts against the limit until it ends.
+        Ok(response)
+            if http_body::Body::size_hint(response.body())
+                .exact()
+                .is_none() =>
+        {
+            response.map(|body| {
+                Body::new(Held {
+                    body,
+                    _permit: permit,
+                })
+            })
+        }
         Ok(response) => response,
         Err(_) => (
             StatusCode::GATEWAY_TIMEOUT,
@@ -186,6 +206,32 @@ async fn limit_application(request: Request, next: Next) -> Response {
             "Gateway Timeout",
         )
             .into_response(),
+    }
+}
+
+/// A response body that keeps its request's concurrency permit until it ends.
+struct Held {
+    body: Body,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl http_body::Body for Held {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        http_body::Body::is_end_stream(&self.body)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::Body::size_hint(&self.body)
     }
 }
 
@@ -413,6 +459,48 @@ mod tests {
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
         assert_eq!(limits.in_flight.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_keeps_its_slot_until_it_ends_and_sees_the_deadline() {
+        let limits = Arc::new(ProductionLimits::new(1, Duration::from_secs(30)));
+        let (send, receive) = tokio::sync::oneshot::channel::<()>();
+        let receive = Arc::new(std::sync::Mutex::new(Some(receive)));
+        let router = http_layers(Router::new().fallback(move |request: Request| {
+            assert!(
+                request.extensions().get::<Deadline>().is_some(),
+                "the handler sees the request deadline"
+            );
+            let receive = receive.lock().unwrap().take().unwrap();
+            async move {
+                let chunks = futures_util::stream::once(async move {
+                    let _ = receive.await;
+                    Ok::<_, std::convert::Infallible>("done")
+                });
+                Body::from_stream(chunks)
+            }
+        }))
+        .layer(axum::Extension(Arc::clone(&limits)));
+        let response = router
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            limits.in_flight.available_permits(),
+            0,
+            "held while streaming"
+        );
+        let _ = send.send(());
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"done");
+        assert_eq!(
+            limits.in_flight.available_permits(),
+            1,
+            "released at the end"
+        );
     }
 
     #[tokio::test]

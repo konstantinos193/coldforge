@@ -2,7 +2,7 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 07/12/2026
+Last updated: 14/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
@@ -11,9 +11,9 @@ Last updated: 07/12/2026
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
 | M3 | Islands | In progress: step 1 done |
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
-| M5 | Streaming and errors | In progress: step 1 done |
+| M5 | Streaming and errors | In progress: step 1 done, `<Await>` streaming done |
 | M6 | npm bridge | Planned |
-| M7 | Caching and static | Planned |
+| M7 | Caching and static | In progress: page and data cache, tags done |
 | M8 | Ship v0.1 | Planned |
 
 ## Done
@@ -255,7 +255,16 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - Layouts and the page now all run to completion (`join!` rather than `try_join!`), so a failure no longer cancels its siblings: the boundary needs the layouts' views.
   - A `GET` or `HEAD` to a URL no route takes shows the `not_found.rs` of the deepest folder matching its start, with status `404`. The request goes through a router mounting that file on its folder's URL, so layouts' `Path` extractors work as on a page there.
   - Redirects and form errors pass through. No boundary, or a boundary that fails too, sends the original response.
-- [ ] `loading.rs` and out-of-order streaming: the shell first, then `<Await>` blocks as they resolve (step 2).
+- [x] `<Await>` and out-of-order streaming (step 2, first half). `<Await future={...}>fallback</Await>` renders the future's output where the tag is; the page does not wait for it.
+  - Layouts, the page and `metadata()` still finish before the first byte, so status, headers, redirects, error boundaries and `<Head />` work as before. Only `<Await>` blocks are deferred; a block handles its own errors (it can no longer change the status), and a panicking block renders nothing.
+  - The first chunk is the page up to `</body>`, each block as `<template id="cf-aN"></template>fallback<!--/cf-aN-->`, and a swap function. Blocks follow as they resolve, in any order, as `<template id="cf-rN">` plus `__cf_swap(N)`, both scripts carrying the CSP nonce. A block inside a block streams too. `</body></html>` comes last.
+  - A streamed page is `private, no-store` (a block may hold a form and its CSRF token; the CSRF cookie is set on a first visit), uncompressed so gzip does not hold blocks back, and sent with `X-Accel-Buffering: no` for nginx.
+  - In production the request deadline covers the body too: blocks still running then keep their fallbacks. A streaming body holds its concurrency slot until it ends.
+  - A block whose future is already done when the page is sent (its data was cached, say) is written in place, with no placeholder and no fallback.
+  - Without a CSP nonce the server waits for every block and sends the page whole. The fetch form swap in the islands script puts blocks in place itself; the islands script, deferred, runs after the last block, and loads at the end when only a block has an island.
+  - `examples/hello`: `/rooms/{id}` streams its availability (400 ms). Tests: `crates/coldforge-view/src/deferred.rs`, `crates/coldforge-server/src/stream.rs`, `examples/hello/tests/streaming.rs`, and `tests/browser/streaming.mjs` in a real browser.
+- [ ] `loading.rs` (step 2, second half): a folder's loading view in the slot while its page is still rendering.
+- [ ] Out-of-order streaming needs JavaScript; readers without it see the fallbacks. An in-order mode (blocks written in place as the page streams) could serve them.
 - [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL).
 - [x] `coldforge routes` lists the `not_found.rs` and `error.rs` boundaries, each with the URLs it covers (`not_found  /rooms/*  app/rooms/not_found.rs`).
 
@@ -267,8 +276,17 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 ### M7: Caching and static
 
-- [ ] `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` and `cached(...)` for data.
-- [ ] `revalidate_tag` from actions.
+- [x] `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` and `cached(...)` for data (`coldforge::cache`, in the prelude).
+  - One in-memory store per process for pages and data, at most 10,000 entries and 64 MiB of pages, since every query string is its own page (expired entries go first when full, then the oldest). No new dependency.
+  - `cached(key, tags, ttl, || async { ... })` keeps a value for its TTL; concurrent misses on one key wait for a single load. `try_cached` keeps only `Ok` values. A key kept with another type counts as a miss.
+  - A cached page renders once, then is served from memory with `x-coldforge-cache: hit`. After `revalidate` the stale copy is still served (`stale`) while one render runs in the background, as a visitor without cookies. Keys are the path and query; `HEAD` is answered from the `GET`'s copy; requests with `Authorization` bypass the cache.
+  - Never kept: anything but a `200`, a response that sets a cookie or is `private`/`no-store`/`no-cache` (so streamed pages are not), bodies over 2 MiB, and a page that showed a visitor's own session.
+  - Concurrent misses on a page wait for one render. Visitors with a session render on their own, so personal pages never queue behind each other.
+  - A page that read the session for a visitor without one (a layout looking for a flash message, say) is kept for visitors without a session only, and sent with `Vary: Cookie`; visitors with one get a live render.
+  - Forms survive caching: the copy keeps a mark where the hidden fields go, and each visitor gets their own CSRF token and page field, the cookie on a first visit, and `private, no-store`. The CSP nonce is swapped per response too, so no copy repeats a nonce.
+  - `examples/hello`: `/rooms` is cached with the `rooms` tag; the room page's availability is `cached` data, so after the first visit it is written in place instead of streamed. Tests: `crates/coldforge-server/src/cache.rs` (data, pages, nonces, forms, sessions, stale renders), `crates/coldforge-macros/src/segment.rs` (settings), `examples/hello/tests/cache.rs`.
+- [x] `revalidate_tag` from actions drops every page and value with the tag; a load already running when it is called is not kept. hello's booking action revalidates `rooms`.
+- [ ] Revalidate across instances (each process has its own cache today), and a Redis store for apps that run several.
 - [ ] Prerendered pages with `#[page(static)]`.
 
 ### M8: Ship v0.1
@@ -280,6 +298,8 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 - [ ] Final name check: GitHub org, domains, trademark.
 
 ## Decided against
+
+- **moka for the cache store (PLAN 5.8).** It brings a large dependency tree for what a mutex-guarded map with tags, TTLs and a single-flight lock per key does in a few hundred lines; revisit if contention shows up in profiles.
 
 - **Leptos's `reactive_graph` for signals.** Built for multi-threaded server rendering, which islands do not need, at a cost in wasm size, and its API follows Leptos's releases. Our own core is a few hundred lines (M3).
 - **A separate CLI build step for islands (as cargo-leptos and Trunk do).** The app's build script builds them, so `cargo build` and `cargo test` alone produce a working binary.

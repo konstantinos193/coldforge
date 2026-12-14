@@ -19,6 +19,7 @@ use coldforge_view::{HtmlWriter, Render, View};
 
 mod body;
 mod boundary;
+pub mod cache;
 mod client_ip;
 mod config;
 mod conn;
@@ -40,12 +41,14 @@ mod rate_limit;
 mod redirect;
 mod serve;
 mod session;
+mod stream;
 mod submit;
 #[cfg(feature = "tls")]
 pub mod tls;
 
 pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
+pub use cache::{PageCache, PageCacheLayer, cached, revalidate_tag, try_cached};
 pub use client_ip::ClientIp;
 pub use config::ServerConfig;
 pub use form::{ActionForm, ActionFormProps};
@@ -308,8 +311,21 @@ pub fn respond_with_metadata(
         None => (metadata, None),
     };
     let view = view.fill_head(metadata);
+    if view.has_awaits() {
+        let islands = stream::Islands {
+            script: form.islands_script(),
+            in_head: islands.is_some() && script_without_head.is_none(),
+            in_page: islands.is_some(),
+        };
+        return stream::respond(view, form, islands);
+    }
     let has_form = view.has_form_fields();
-    let mut html = if has_form {
+    // The page cache keeps a page with a mark where its form fields go, and fills them in for
+    // each visitor.
+    let capturing = form.capturing();
+    let mut html = if has_form && capturing {
+        view.into_html_with_form_fields(cache::FIELDS_MARK)
+    } else if has_form {
         view.into_html_with_form_fields(&form.hidden_fields())
     } else {
         view.into_html()
@@ -325,7 +341,7 @@ pub fn respond_with_metadata(
         dev::inject(&mut html, form.nonce());
     }
     let mut response = Html(html).into_response();
-    if has_form {
+    if has_form && !capturing {
         let headers = response.headers_mut();
         headers.insert(header::CACHE_CONTROL, http::PRIVATE_NO_STORE);
         if let Some(cookie) = form.set_cookie() {

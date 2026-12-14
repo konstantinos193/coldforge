@@ -28,9 +28,9 @@ pub use {
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
         FormState, IntoSegment, Invalid, Multipart, PageError, Redirect, Result, ServerConfig,
-        Session, multipart, serve,
+        Session, cache, multipart, serve,
     },
-    coldforge_view::{Head, HeadProps, Metadata},
+    coldforge_view::{Await, AwaitProps, Awaitable, Head, HeadProps, Metadata},
 };
 
 #[cfg(any(feature = "runtime", feature = "island"))]
@@ -71,9 +71,10 @@ pub mod prelude {
     #[cfg(feature = "runtime")]
     pub use {
         crate::{
-            Action, ActionForm, ActionFormProps, Children, ClientIp, CspNonce, Error, Form,
-            FormState, Head, HeadProps, Invalid, Metadata, Multipart, PageError, Redirect, Result,
-            Session, action, layout, page,
+            Action, ActionForm, ActionFormProps, Await, AwaitProps, Children, ClientIp, CspNonce,
+            Error, Form, FormState, Head, HeadProps, Invalid, Metadata, Multipart, PageError,
+            Redirect, Result, Session, action, cache::cached, cache::revalidate_tag,
+            cache::try_cached, layout, page,
         },
         axum::extract::{Path, Query, State},
         axum::http::StatusCode,
@@ -116,9 +117,10 @@ pub mod __private {
         coldforge_server::path,
         coldforge_server::{
             Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
-            IslandsScript, Mounted, PageError, StaticAsset, Stylesheets, UrlPattern,
-            assert_mounted, extract_metadata, fallback_response, finish_page, http_layers, respond,
-            respond_with_metadata, run_action, same_name, static_response, tower, trace_routes,
+            IslandsScript, Mounted, PageCache, PageCacheLayer, PageError, StaticAsset, Stylesheets,
+            UrlPattern, assert_mounted, extract_metadata, fallback_response, finish_page,
+            http_layers, respond, respond_with_metadata, run_action, same_name, static_response,
+            tower, trace_routes,
         },
         tokio,
     };
