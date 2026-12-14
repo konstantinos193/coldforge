@@ -79,3 +79,34 @@ async fn pages_without_blocks_still_arrive_whole() {
             .contains("__cf_swap")
     );
 }
+
+#[tokio::test]
+async fn the_report_shows_its_loading_view_first() {
+    let app = hello::router().with_state(AppState::demo());
+    let started = Instant::now();
+    let response = app
+        .oneshot(Request::get("/report").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let shell = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "the loading view waited"
+    );
+    assert!(shell.contains("<title>Monthly report</title>"), "{shell}");
+    assert!(
+        shell.contains(r#"<main><template id="cf-a0"></template><p class="loading">Adding up the month...</p><!--/cf-a0--></main>"#),
+        "{shell}"
+    );
+    let mut rest = String::new();
+    while let Some(chunk) = body.next().await {
+        rest.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+    }
+    assert!(
+        rest.starts_with(r#"<template id="cf-r0"><h1>This month</h1><table class="report">"#),
+        "{rest}"
+    );
+    assert!(rest.contains("<tr><td>Loft</td><td>0</td></tr>"), "{rest}");
+}

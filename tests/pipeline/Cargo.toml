@@ -14,12 +14,13 @@ probe = []
 [dependencies]
 coldforge = { path = "../../crates/coldforge" }
 serde.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [build-dependencies]
 coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
 
 [dev-dependencies]
+futures-util = { version = "=0.3.34", default-features = false }
 tokio = { workspace = true, features = ["sync", "time"] }
 serde_urlencoded.workspace = true
 tower = { version = "0.5", features = ["util"] }

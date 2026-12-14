@@ -282,6 +282,7 @@ name = "coldforge-pipeline-tests"
 version = "0.0.6"
 dependencies = [
  "coldforge",
+ "futures-util",
  "serde",
  "serde_urlencoded",
  "tokio",

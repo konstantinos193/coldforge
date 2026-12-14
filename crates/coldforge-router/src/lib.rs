@@ -34,7 +34,7 @@ mod scan;
 pub use conventions::ComponentFile;
 
 pub use scan::{
-    ActionRoute, App, Boundary, BoundaryKind, Fallbacks, HandlerRoute, PageRoute, Segment,
+    ActionRoute, App, Boundary, BoundaryKind, Fallbacks, HandlerRoute, Loading, PageRoute, Segment,
 };
 
 /// A problem with the `app/` folder, naming the files involved.

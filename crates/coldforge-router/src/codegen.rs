@@ -440,7 +440,128 @@ fn page_handler(index: usize, page: &PageRoute, app: &App) -> TokenStream {
         .copied()
         .chain(std::iter::once(page.module))
         .collect();
-    segment_handler(&handler, &chain, &page.fallbacks, app)
+    match page.loading {
+        Some(loading) => loading_handler(&handler, &chain, &page.fallbacks, loading, app),
+        None => segment_handler(&handler, &chain, &page.fallbacks, app),
+    }
+}
+
+/// A page under a `loading.rs`: the layouts down to its folder, every `metadata()` and the
+/// loading view run here, while the rest of the page renders on its own task; then
+/// [`finish_loading_page`](coldforge_server::finish_loading_page) sends the page, or the loading
+/// view first and the page after.
+fn loading_handler(
+    handler: &proc_macro2::Ident,
+    chain: &[usize],
+    fallbacks: &[Fallbacks],
+    loading: crate::scan::Loading,
+    app: &App,
+) -> TokenStream {
+    let state = quote! { &__cf_state };
+    let mut metadata_calls = Vec::new();
+    let mut metadata_positions = Vec::new();
+    for (position, &module) in chain.iter().enumerate() {
+        if let Some(call) = metadata_call(module, app, &state) {
+            metadata_calls.push(call);
+            metadata_positions.push(position);
+        }
+    }
+    let metadata_values: Vec<_> = (0..metadata_calls.len())
+        .map(|i| format_ident!("__cf_meta{i}"))
+        .collect();
+    let metadata_parts = chain
+        .iter()
+        .any(|&module| metadata_needs_parts(module, app))
+        .then(|| quote! { let __cf_metadata_parts = __cf_parts.clone(); });
+    let has_boundary = fallbacks
+        .iter()
+        .any(|f| f.not_found.is_some() || f.error.is_some());
+    let boundary_parts =
+        has_boundary.then(|| quote! { let __cf_boundary_parts = __cf_parts.clone(); });
+    // The page may be finished on its own task, after this handler has returned: the boundary
+    // renderer owns what it needs.
+    let render = if has_boundary {
+        quote! {{
+            let __cf_state = ::core::clone::Clone::clone(&__cf_state);
+            move |__cf_b, __cf_error| async move {
+                __cf_boundary(__cf_b, __cf_boundary_parts, &__cf_state, __cf_error).await
+            }
+        }}
+    } else {
+        quote! {
+            |_, _| ::core::future::ready(::core::result::Result::Err(
+                ::coldforge::__private::axum::response::IntoResponse::into_response(
+                    ::coldforge::__private::axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                ),
+            ))
+        }
+    };
+    let fallbacks = fallbacks.iter().map(fallbacks_tokens);
+    let split = loading.layouts.min(chain.len().saturating_sub(1));
+    let (outer, inner) = chain.split_at(split);
+    let outer_modules: Vec<_> = outer.iter().map(|&m| module_name(m)).collect();
+    let inner_modules: Vec<_> = inner.iter().map(|&m| module_name(m)).collect();
+    let outer_parts: Vec<_> = (0..outer.len())
+        .map(|i| format_ident!("__cf_outer_parts{i}"))
+        .collect();
+    let inner_parts: Vec<_> = (0..inner.len())
+        .map(|i| format_ident!("__cf_inner_parts{i}"))
+        .collect();
+    let outer_views: Vec<_> = (0..outer.len())
+        .map(|i| format_ident!("__cf_outer{i}"))
+        .collect();
+    let inner_views: Vec<_> = (0..inner.len())
+        .map(|i| format_ident!("__cf_inner{i}"))
+        .collect();
+    let loading_module = module_name(loading.module);
+
+    quote! {
+        async fn #handler(
+            ::coldforge::__private::axum::extract::State(__cf_state):
+                ::coldforge::__private::axum::extract::State<__CfAppState>,
+            __cf_request: ::coldforge::__private::axum::extract::Request,
+        ) -> ::coldforge::__private::axum::response::Response {
+            const __CF_FALLBACKS: &[::coldforge::__private::Fallbacks] = &[#(#fallbacks),*];
+            let (__cf_parts, _) = __cf_request.into_parts();
+            #metadata_parts
+            #boundary_parts
+            let __cf_form = ::coldforge::__private::FormContext::from_parts(&__cf_parts);
+            let __cf_rest = ::coldforge::__private::Rendering::new({
+                let __cf_state = ::core::clone::Clone::clone(&__cf_state);
+                #(let mut #inner_parts = __cf_parts.clone();)*
+                async move {
+                    let (#(#inner_views,)*) = ::coldforge::__private::tokio::join!(
+                        #(#inner_modules::__cf_segment(&mut #inner_parts, &__cf_state),)*
+                    );
+                    ::std::vec![#(#inner_views),*]
+                }
+            });
+            let mut __cf_loading_parts = __cf_parts.clone();
+            #(let mut #outer_parts = __cf_parts.clone();)*
+            let __cf_shell = async {
+                let (#(#outer_views,)* __cf_loading, #(#metadata_values,)*) =
+                    ::coldforge::__private::tokio::join!(
+                        #(#outer_modules::__cf_segment(&mut #outer_parts, &__cf_state),)*
+                        #loading_module::__cf_segment(&mut __cf_loading_parts, &__cf_state),
+                        #(#metadata_calls,)*
+                    );
+                (
+                    ::std::vec![#(#outer_views),*],
+                    __cf_loading,
+                    ::std::vec![#((#metadata_positions, #metadata_values)),*],
+                )
+            };
+            ::coldforge::__private::finish_loading_page(
+                __cf_shell,
+                __cf_rest,
+                __CF_FALLBACKS,
+                __CF_BOUNDARY_LAYOUTS,
+                &__cf_form,
+                #render,
+            )
+            .await
+        }
+    }
 }
 
 /// `Option<usize>` as tokens.

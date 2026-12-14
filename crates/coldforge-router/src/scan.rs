@@ -72,6 +72,27 @@ pub struct PageRoute {
     pub param_types: Vec<String>,
     /// Where each layout, then the page, falls back to when it fails.
     pub fallbacks: Vec<Fallbacks>,
+    /// The nearest `loading.rs`, in its folder or above.
+    pub loading: Option<Loading>,
+}
+
+/// A `loading.rs`: shown where the page goes while the page is still rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loading {
+    /// Its module, an index into [`App::modules`].
+    pub module: usize,
+    /// How many of the page's layouts it renders inside: those of its folder and above. The
+    /// rest render with the page.
+    pub layouts: usize,
+}
+
+/// What a folder takes from the folders above it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Above {
+    /// The nearest boundaries.
+    fallbacks: Fallbacks,
+    /// The nearest `loading.rs`.
+    loading: Option<Loading>,
 }
 
 /// Which file a [`Boundary`] is.
@@ -164,14 +185,16 @@ pub struct App {
     pub components: Vec<crate::conventions::ComponentFile>,
     /// Every `not_found.rs` and `error.rs`, parents before children.
     pub boundaries: Vec<Boundary>,
+    /// Every `loading.rs`: its folder's URL segments and its module, parents before children.
+    pub loadings: Vec<(Vec<Segment>, usize)>,
 }
 
 impl App {
-    /// The stable route table: pages, handlers, action endpoints and the `not_found.rs` and
-    /// `error.rs` boundaries, each with its source file.
+    /// The stable route table: pages, handlers, action endpoints, the `not_found.rs` and
+    /// `error.rs` boundaries and the `loading.rs` files, each with its source file.
     ///
-    /// A boundary's row names its kind in the method column and covers its folder's URL and
-    /// everything below it, written as `/rooms/*`.
+    /// A boundary's or loading file's row names its kind in the method column and covers its
+    /// folder's URL and everything below it, written as `/rooms/*`.
     #[must_use]
     pub fn route_table(&self) -> String {
         let mut rows = Vec::new();
@@ -216,19 +239,26 @@ impl App {
                 self.modules[action.module].display.as_str(),
             ));
         }
+        let below = |segments: &[Segment]| {
+            let folder = Self::axum_paths(segments).pop().unwrap_or_default();
+            format!("{}/*", folder.trim_end_matches('/'))
+        };
         for boundary in &self.boundaries {
             let kind = match boundary.kind {
                 BoundaryKind::NotFound => "not_found",
                 BoundaryKind::Error => "error",
             };
-            let folder = Self::axum_paths(&boundary.segments)
-                .pop()
-                .unwrap_or_default();
-            let path = format!("{}/*", folder.trim_end_matches('/'));
             rows.push((
-                path,
+                below(&boundary.segments),
                 kind.to_owned(),
                 self.modules[boundary.module].display.as_str(),
+            ));
+        }
+        for (segments, module) in &self.loadings {
+            rows.push((
+                below(segments),
+                "loading".to_owned(),
+                self.modules[*module].display.as_str(),
             ));
         }
         rows.sort();
@@ -281,7 +311,7 @@ pub(crate) fn scan(app_dir: &Path) -> Result<App, RouterError> {
     let mut scanner = Scanner {
         app: App::default(),
     };
-    scanner.walk(app_dir, "app", &[], &[], &[], Fallbacks::default())?;
+    scanner.walk(app_dir, "app", &[], &[], &[], Above::default())?;
     check_conflicts(&scanner.app)?;
     Ok(scanner.app)
 }
@@ -352,8 +382,12 @@ impl Scanner {
         segments: &[Segment],
         layouts: &[usize],
         layout_fallbacks: &[Fallbacks],
-        inherited: Fallbacks,
+        above: Above,
     ) -> Result<(), RouterError> {
+        let Above {
+            fallbacks: inherited,
+            loading,
+        } = above;
         let mut layouts = layouts.to_vec();
         let mut layout_fallbacks = layout_fallbacks.to_vec();
         self.app
@@ -415,6 +449,19 @@ impl Scanner {
             }
         }
 
+        let mut loading = loading;
+        let loading_file = dir.join("loading.rs");
+        if loading_file.is_file() {
+            let shown = format!("{display}/loading.rs");
+            require_attribute(&loading_file, &shown, "page")?;
+            let module = self.add_module(loading_file, shown);
+            self.app.loadings.push((segments.to_vec(), module));
+            loading = Some(Loading {
+                module,
+                layouts: layouts.len(),
+            });
+        }
+
         let page = dir.join("page.rs");
         let route = dir.join("route.rs");
         if page.is_file() && route.is_file() {
@@ -440,6 +487,7 @@ impl Scanner {
                 variant,
                 param_types,
                 fallbacks,
+                loading,
             });
         }
         if route.is_file() {
@@ -492,7 +540,10 @@ impl Scanner {
                 &child_segments,
                 &layouts,
                 &layout_fallbacks,
-                current,
+                Above {
+                    fallbacks: current,
+                    loading,
+                },
             )?;
         }
         Ok(())
