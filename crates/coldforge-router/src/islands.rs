@@ -151,31 +151,108 @@ fn embed_modules(
     Ok((glue, files))
 }
 
-/// The first relative specifier (`./x`, `../x`) a module imports or re-exports, if any. A rough
-/// scan for `from "."`, `import "."` and `import(".")`, which can also match inside a string
-/// or comment; refusing then is the safe side.
+/// A token of JavaScript, as much as [`relative_import`] needs: comments and whitespace are
+/// dropped, and the contents of strings are never read as code.
+#[cfg(any(feature = "islands", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Token<'a> {
+    /// A name or keyword, or a number.
+    Word(&'a str),
+    /// A string or template literal, without its quotes.
+    Text(&'a str),
+    /// Any other character.
+    Punct(char),
+}
+
+/// Split `source` into [`Token`]s. Line and block comments are skipped; a `/` starts a regular
+/// expression where a value is expected, so quotes inside one are not read as strings.
+#[cfg(any(feature = "islands", test))]
+fn tokens(source: &str) -> Vec<Token<'_>> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let is_word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i..].starts_with(b"//") {
+            i = source[i..].find('\n').map_or(bytes.len(), |at| i + at);
+        } else if bytes[i..].starts_with(b"/*") {
+            i = source[i + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |at| i + 2 + at + 2);
+        } else if matches!(c, b'"' | b'\'' | b'`') {
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != c {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let end = end.min(bytes.len());
+            out.push(Token::Text(source.get(i + 1..end).unwrap_or_default()));
+            i = end + 1;
+        } else if c == b'/' {
+            // After a value (a name, a number, `)` or `]`) this is division; otherwise a
+            // regular expression, skipped to its closing `/` (outside a class like `[/]`).
+            let value_before = matches!(
+                out.last(),
+                Some(Token::Word(_) | Token::Text(_) | Token::Punct(')' | ']'))
+            );
+            if value_before {
+                out.push(Token::Punct('/'));
+                i += 1;
+            } else {
+                let mut end = i + 1;
+                let mut class = false;
+                while end < bytes.len() && bytes[end] != b'\n' {
+                    match bytes[end] {
+                        b'\\' => end += 1,
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'/' if !class => break,
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                i = end + 1;
+                out.push(Token::Text(""));
+            }
+        } else if is_word(c) {
+            let start = i;
+            while i < bytes.len() && is_word(bytes[i]) {
+                i += 1;
+            }
+            out.push(Token::Word(&source[start..i]));
+        } else {
+            out.push(Token::Punct(char::from(c)));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The first relative specifier (`./x`, `../x`) a module imports or re-exports, if any:
+/// `import "./x"`, `import ... from "./x"`, `export ... from "./x"` or `import("./x")`.
+/// Comments and strings that only mention such code do not count.
 #[cfg(any(feature = "islands", test))]
 fn relative_import(source: &str) -> Option<String> {
-    for keyword in ["from", "import"] {
-        for (at, _) in source.match_indices(keyword) {
-            let before = source[..at].chars().next_back();
-            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
-                continue;
-            }
-            let rest = source[at + keyword.len()..].trim_start();
-            let rest = rest.strip_prefix('(').map_or(rest, str::trim_start);
-            let Some(quote) = rest
-                .chars()
-                .next()
-                .filter(|c| matches!(c, '\'' | '"' | '`'))
-            else {
-                continue;
-            };
-            let literal = &rest[1..];
-            if literal.starts_with("./") || literal.starts_with("../") {
-                let end = literal.find(quote).unwrap_or(literal.len());
-                return Some(literal[..end].to_owned());
-            }
+    let tokens = tokens(source);
+    for (at, token) in tokens.iter().enumerate() {
+        let keyword = match token {
+            Token::Word(word @ ("import" | "from")) => *word,
+            _ => continue,
+        };
+        // `obj.import(...)` or `x.from(...)` is a method call.
+        if at > 0 && tokens.get(at - 1) == Some(&Token::Punct('.')) {
+            continue;
+        }
+        let mut next = at + 1;
+        if keyword == "import" && tokens.get(next) == Some(&Token::Punct('(')) {
+            next += 1;
+        }
+        if let Some(Token::Text(specifier)) = tokens.get(next)
+            && (specifier.starts_with("./") || specifier.starts_with("../"))
+        {
+            return Some((*specifier).to_owned());
         }
     }
     None
@@ -218,6 +295,61 @@ fn boot(wasm_url: &str, names: &[&str]) -> String {
     include_str!("boot.js")
         .replace("__CF_ISLANDS__", &table.join(", "))
         .replace("__CF_WASM_URL__", wasm_url)
+}
+
+/// The custom profile the islands build with, defined through the environment so the app's
+/// own manifest needs none. Apps can tune it with `[profile.cfislands]`.
+#[cfg(any(feature = "islands", test))]
+const PROFILE: &str = "cfislands";
+
+/// `CARGO_PROFILE_CFISLANDS_`: the start of the variables that set the islands profile.
+#[cfg(any(feature = "islands", test))]
+fn profile_prefix() -> String {
+    format!("CARGO_PROFILE_{}_", PROFILE.to_uppercase())
+}
+
+/// The variables that set the islands profile's defaults, leaving out every key in
+/// `configured` (as `OPT_LEVEL`), which the app set itself: cargo lets these variables win over
+/// the manifest, so setting them would hide the app's `[profile.cfislands]`.
+///
+/// Small over fast: islands are downloaded. A debug app still builds them optimized (an
+/// unoptimized wasm is several megabytes) but without the slow whole-program pass.
+#[cfg(any(feature = "islands", test))]
+fn profile_defaults(release: bool, configured: &[String]) -> Vec<(String, &'static str)> {
+    let prefix = profile_prefix();
+    [
+        ("INHERITS", "release"),
+        ("OPT_LEVEL", "z"),
+        ("PANIC", "abort"),
+        ("DEBUG", "false"),
+        ("LTO", if release { "fat" } else { "off" }),
+        ("CODEGEN_UNITS", if release { "1" } else { "16" }),
+        ("INCREMENTAL", if release { "false" } else { "true" }),
+    ]
+    .into_iter()
+    .filter(|(key, _)| !configured.iter().any(|set| set == key))
+    .map(|(key, value)| (format!("{prefix}{key}"), value))
+    .collect()
+}
+
+/// The keys of `[profile.cfislands]` in a manifest's text, as cargo's variables spell them
+/// (`opt-level` is `OPT_LEVEL`). None when the manifest does not parse or has no such table.
+#[cfg(any(feature = "islands", test))]
+fn profile_keys_in(manifest: &str) -> Vec<String> {
+    let Ok(table) = manifest.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    table
+        .get("profile")
+        .and_then(|profiles| profiles.get(PROFILE))
+        .and_then(toml::Value::as_table)
+        .map(|profile| {
+            profile
+                .keys()
+                .map(|key| key.replace('-', "_").to_uppercase())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the app has an `islands/` crate next to `app/`.
@@ -274,9 +406,7 @@ mod wasm {
     use crate::RouterError;
     use crate::islands::Module;
 
-    /// The custom profile the islands build with, defined through the environment so the app's
-    /// own manifest needs none. Apps can tune it with `[profile.cfislands]`.
-    const PROFILE: &str = "cfislands";
+    use super::PROFILE;
 
     /// Where the nested build keeps its files: next to the outer build's (`target/debug`), so
     /// it survives the build script's own output directory changing.
@@ -340,19 +470,9 @@ mod wasm {
                 command.env_remove(name);
             }
         }
-        let profile = format!("CARGO_PROFILE_{}_", PROFILE.to_uppercase());
-        // Small over fast: islands are downloaded. A debug app still builds them optimized (an
-        // unoptimized wasm is several megabytes) but without the slow whole-program pass.
-        for (key, value) in [
-            ("INHERITS", "release"),
-            ("OPT_LEVEL", "z"),
-            ("PANIC", "abort"),
-            ("DEBUG", "false"),
-            ("LTO", if release { "fat" } else { "off" }),
-            ("CODEGEN_UNITS", if release { "1" } else { "16" }),
-            ("INCREMENTAL", if release { "false" } else { "true" }),
-        ] {
-            command.env(format!("{profile}{key}"), value);
+        let configured = configured_profile_keys(manifest);
+        for (name, value) in super::profile_defaults(release, &configured) {
+            command.env(name, value);
         }
         let output = command
             .stdin(Stdio::null())
@@ -384,6 +504,42 @@ mod wasm {
         })?;
         report_sources(&wasm.with_extension("d"));
         Ok(wasm)
+    }
+
+    /// The keys the app sets in `[profile.cfislands]` of the workspace that builds `manifest`,
+    /// upper-cased as cargo's variables spell them (`opt-level` is `OPT_LEVEL`), plus any
+    /// `CARGO_PROFILE_CFISLANDS_*` variable already set. Those win over Coldforge's defaults.
+    fn configured_profile_keys(manifest: &Path) -> Vec<String> {
+        let mut keys: Vec<String> = std::env::vars_os()
+            .filter_map(|(name, _)| {
+                name.to_str()?
+                    .strip_prefix(&super::profile_prefix())
+                    .map(str::to_owned)
+            })
+            .collect();
+        if let Some(workspace) = workspace_manifest(manifest) {
+            println!("cargo:rerun-if-changed={}", workspace.display());
+            if let Ok(text) = std::fs::read_to_string(&workspace) {
+                keys.extend(super::profile_keys_in(&text));
+            }
+        }
+        keys
+    }
+
+    /// The root manifest of the workspace `manifest` belongs to, where cargo reads profiles.
+    fn workspace_manifest(manifest: &Path) -> Option<PathBuf> {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        let output = Command::new(cargo)
+            .args(["locate-project", "--workspace", "--message-format", "plain"])
+            .arg("--manifest-path")
+            .arg(manifest)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let path = String::from_utf8(output.stdout).ok()?;
+        let path = path.trim();
+        (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
     }
 
     /// Rebuild when any file the wasm was compiled from changes, per its dep-info file.
@@ -541,6 +697,38 @@ mod wasm {
             assert_eq!(
                 split_escaped(r"C:\a\b.rs C:\my\ app\c.rs  /x/y.rs"),
                 [r"C:\a\b.rs", r"C:\my app\c.rs", "/x/y.rs"]
+            );
+        }
+
+        /// Issue #64: the keys come from the workspace root, where cargo reads profiles, even
+        /// for the islands crate inside it.
+        #[test]
+        fn profile_keys_are_read_from_the_workspace_root() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("Cargo.toml"),
+                "[package]\nname = \"site\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [dependencies]\nsite-islands = { path = \"islands\" }\n\n[workspace]\n\n\
+                 [profile.cfislands]\nopt-level = 1\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(dir.path().join("src")).unwrap();
+            std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+            let islands = dir.path().join("islands");
+            std::fs::create_dir_all(islands.join("src")).unwrap();
+            std::fs::write(
+                islands.join("Cargo.toml"),
+                "[package]\nname = \"site-islands\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            )
+            .unwrap();
+            std::fs::write(islands.join("src/lib.rs"), "").unwrap();
+            let keys = configured_profile_keys(&islands.join("Cargo.toml"));
+            assert!(keys.contains(&"OPT_LEVEL".to_owned()), "{keys:?}");
+            let set = super::super::profile_defaults(false, &keys);
+            assert!(
+                !set.iter()
+                    .any(|(name, _)| name == "CARGO_PROFILE_CFISLANDS_OPT_LEVEL"),
+                "{set:?}"
             );
         }
 
@@ -808,6 +996,76 @@ mod tests {
         ] {
             assert!(relative_import(source).is_none(), "{source}");
         }
+    }
+
+    #[test]
+    fn the_apps_profile_settings_win_over_the_defaults() {
+        // Issue #64: cargo lets CARGO_PROFILE_* variables win over the manifest.
+        let defaults = profile_defaults(true, &[]);
+        assert!(defaults.contains(&("CARGO_PROFILE_CFISLANDS_OPT_LEVEL".to_owned(), "z")));
+        assert!(defaults.contains(&("CARGO_PROFILE_CFISLANDS_LTO".to_owned(), "fat")));
+        assert_eq!(defaults.len(), 7);
+
+        let manifest = "[package]\nname = \"app\"\n\n[profile.cfislands]\nopt-level = 0\n\
+                        debug = true\n\n[profile.release]\nlto = true\n";
+        let configured = profile_keys_in(manifest);
+        assert_eq!(configured, ["DEBUG", "OPT_LEVEL"]);
+        let defaults = profile_defaults(true, &configured);
+        let names: Vec<&str> = defaults.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(
+            !names.contains(&"CARGO_PROFILE_CFISLANDS_OPT_LEVEL"),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"CARGO_PROFILE_CFISLANDS_DEBUG"),
+            "{names:?}"
+        );
+        // What the app did not set keeps Coldforge's value; `[profile.release]` is not ours.
+        assert!(names.contains(&"CARGO_PROFILE_CFISLANDS_LTO"), "{names:?}");
+        assert!(
+            names.contains(&"CARGO_PROFILE_CFISLANDS_INHERITS"),
+            "{names:?}"
+        );
+
+        assert!(profile_keys_in("[package]\nname = \"app\"\n").is_empty());
+        assert!(profile_keys_in("not toml at all [").is_empty());
+    }
+
+    #[test]
+    fn imports_mentioned_in_comments_or_strings_do_not_count() {
+        // Issue #74: a self-contained module with a comment about imports builds.
+        let out = tempfile::tempdir().unwrap();
+        let commented = "// Example: import \"./helper.js\"\n\
+                         /* or: import { y } from '../y.js'; */\n\
+                         export function greet(name) { return `hi ${name}`; }\n";
+        assert!(relative_import(commented).is_none());
+        assert!(
+            package(
+                SNIPPET_GLUE,
+                &modules("ok", commented),
+                b"\0asm",
+                out.path()
+            )
+            .is_ok()
+        );
+        for source in [
+            "const help = \"import './helper.js'\";",
+            "const doc = 'export * from \"./a.js\"';",
+            "const tpl = `import('./lazy.js')`;",
+            "const re = /import '.\\/x.js'/;",
+            "obj.from('./x.js'); loader.import(\"./y.js\");",
+        ] {
+            assert!(relative_import(source).is_none(), "{source}");
+        }
+        // Real imports next to comments are still found.
+        assert_eq!(
+            relative_import("/* a module */\nimport { x } from './util.js'; // x").as_deref(),
+            Some("./util.js")
+        );
+        assert_eq!(
+            relative_import("const half = 4 / 2; import('../late.js');").as_deref(),
+            Some("../late.js")
+        );
     }
 
     #[test]

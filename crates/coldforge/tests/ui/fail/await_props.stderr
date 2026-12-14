@@ -1,0 +1,70 @@
+error[E0277]: `<Await>` needs `future={...}`: a `Send + 'static` future whose output renders
+ --> tests/ui/fail/await_props.rs:4:5
+  |
+4 |     view! { <Await future={5}><p>"Loading"</p></Await> }
+  |     ^^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     |        |
+  |     |        required by a bound introduced by this call
+  |     this is not a `Send + 'static` future with a `Render` output
+  |
+  = help: the trait `Future` is not implemented for `{integer}`
+  = note: pass an `async move { ... }` block, or call an `async fn` that takes owned values
+  = note: required for `{integer}` to implement `Awaitable`
+note: required by a bound in `coldforge::__private::coldforge_view::AwaitPropsBuilder::<F>::__cf_build`
+ --> $WORKSPACE/crates/coldforge-view/src/deferred.rs
+  |
+  | impl<F> AwaitPropsBuilder<F> {
+...
+  |     pub fn __cf_build(self) -> AwaitProps
+  |     where
+  |         F: Awaitable,
+  |            ^^^^^^^^^ required by this bound in `AwaitPropsBuilder::<F>::__cf_build`
+
+error[E0277]: `<Await>` needs `future={...}`: a `Send + 'static` future whose output renders
+ --> tests/ui/fail/await_props.rs:8:5
+  |
+8 |     view! { <Await><p>"Loading"</p></Await> }
+  |     ^^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     |        |
+  |     |        required by a bound introduced by this call
+  |     this is not a `Send + 'static` future with a `Render` output
+  |
+  = help: the trait `Future` is not implemented for `()`
+  = note: pass an `async move { ... }` block, or call an `async fn` that takes owned values
+  = note: required for `()` to implement `Awaitable`
+note: required by a bound in `coldforge::__private::coldforge_view::AwaitPropsBuilder::<F>::__cf_build`
+ --> $WORKSPACE/crates/coldforge-view/src/deferred.rs
+  |
+  | impl<F> AwaitPropsBuilder<F> {
+...
+  |     pub fn __cf_build(self) -> AwaitProps
+  |     where
+  |         F: Awaitable,
+  |            ^^^^^^^^^ required by this bound in `AwaitPropsBuilder::<F>::__cf_build`
+
+error[E0521]: borrowed data escapes outside of function
+  --> tests/ui/fail/await_props.rs:12:14
+   |
+11 | fn borrows(name: &str) -> View {
+   |            ----  - let's call the lifetime of this reference `'1`
+   |            |
+   |            `name` is only valid in the function body
+12 |     view! { <Await future={async { view! { <p>{name}</p> } }}>"..."</Await> }
+   |              ^^^^^
+   |              |
+   |              `name` escapes the function body here
+   |              argument requires that `'1` must outlive `'static`
+
+error[E0373]: async block may outlive the current function, but it borrows `name`, which is owned by the current function
+  --> tests/ui/fail/await_props.rs:12:28
+   |
+12 |     view! { <Await future={async { view! { <p>{name}</p> } }}>"..."</Await> }
+   |                            ^^^^^               ---- `name` is borrowed here
+   |                            |
+   |                            may outlive borrowed value `name`
+   |
+   = note: async blocks are not executed immediately and must either take a reference or ownership of outside variables they use
+help: to force the async block to take ownership of `name` (and any other referenced variables), use the `move` keyword
+   |
+12 |     view! { <Await future={async move { view! { <p>{name}</p> } }}>"..."</Await> }
+   |                                  ++++

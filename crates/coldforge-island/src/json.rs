@@ -319,6 +319,33 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// For `i128` and `u128`: an integer is read in full, so values past 64 bits do not turn
+    /// into floats. Anything else is read as [`deserialize_any`] would, and the visitor says
+    /// whether it fits. Generic, so an app without 128-bit props carries none of this.
+    ///
+    /// [`deserialize_any`]: de::Deserializer::deserialize_any
+    fn wide_integer<V: Visitor<'a>>(&mut self, visitor: V) -> Result<V::Value, Error> {
+        if !matches!(self.peek_token()?, b'-' | b'0'..=b'9') {
+            return de::Deserializer::deserialize_any(self, visitor);
+        }
+        let start = self.pos;
+        let number = self.number()?;
+        let literal = self.slice(start)?;
+        if !literal.contains(['.', 'e', 'E']) {
+            if let Ok(n) = literal.parse::<u128>() {
+                return visitor.visit_u128(n);
+            }
+            if let Ok(n) = literal.parse::<i128>() {
+                return visitor.visit_i128(n);
+            }
+        }
+        match number {
+            Number::Unsigned(n) => visitor.visit_u64(n),
+            Number::Signed(n) => visitor.visit_i64(n),
+            Number::Float(n) => visitor.visit_f64(n),
+        }
+    }
+
     fn digits(&mut self) -> Result<(), Error> {
         let start = self.pos;
         while let Some(b'0'..=b'9') = self.peek() {
@@ -449,8 +476,16 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
         }
     }
 
+    fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.wide_integer(visitor)
+    }
+
+    fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.wide_integer(visitor)
+    }
+
     forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf
         unit unit_struct seq tuple tuple_struct map struct identifier ignored_any
     }
 }
@@ -508,8 +543,8 @@ impl<'de> MapAccess<'de> for Object<'_, 'de> {
     }
 }
 
-/// An object key. Maps with number keys are written with the number as a string (`{"1": ...}`),
-/// so number types read it back from there.
+/// An object key. Maps with number or boolean keys are written with the key as a string
+/// (`{"1": ...}`, `{"true": ...}`), so those types read it back from there.
 struct Key<'de>(Text<'de>);
 
 impl Key<'_> {
@@ -551,6 +586,16 @@ impl<'de> de::Deserializer<'de> for Key<'de> {
         deserialize_u16 => visit_u16: u16,
         deserialize_u32 => visit_u32: u32,
         deserialize_u64 => visit_u64: u64,
+        deserialize_i128 => visit_i128: i128,
+        deserialize_u128 => visit_u128: u128,
+    }
+
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self.as_str() {
+            "true" => visitor.visit_bool(true),
+            "false" => visitor.visit_bool(false),
+            _ => Err(Error::new("a map key is not a boolean")),
+        }
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
@@ -571,7 +616,7 @@ impl<'de> de::Deserializer<'de> for Key<'de> {
     }
 
     forward_to_deserialize_any! {
-        bool i128 u128 f32 f64 char str string bytes byte_buf option unit unit_struct seq tuple
+        f32 f64 char str string bytes byte_buf option unit unit_struct seq tuple
         tuple_struct map struct identifier ignored_any
     }
 }
@@ -852,6 +897,80 @@ mod tests {
             from_str::<crate::Done>(extra).unwrap(),
             crate::Done::default()
         );
+    }
+
+    /// Issue #72: 128-bit integers round-trip on both sides of the 64-bit limits.
+    #[test]
+    fn wide_integers_read_back_exactly() {
+        let unsigned = [
+            0,
+            1,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX) + 1,
+            u128::MAX - 1,
+            u128::MAX,
+        ];
+        for n in unsigned {
+            let text = serde_json::to_string(&n).unwrap();
+            assert_eq!(from_str::<u128>(&text).unwrap(), n, "{text}");
+        }
+        let signed = [
+            i128::MIN,
+            i128::MIN + 1,
+            i128::from(i64::MIN) - 1,
+            i128::from(i64::MIN),
+            -1,
+            0,
+            i128::from(i64::MAX),
+            i128::from(i64::MAX) + 1,
+            i128::from(u64::MAX) + 1,
+            i128::MAX,
+        ];
+        for n in signed {
+            let text = serde_json::to_string(&n).unwrap();
+            assert_eq!(from_str::<i128>(&text).unwrap(), n, "{text}");
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Wide {
+            total: u128,
+            balance: i128,
+            list: Vec<i128>,
+        }
+        let wide = Wide {
+            total: u128::MAX,
+            balance: i128::MIN,
+            list: vec![i128::MAX, -5, 7],
+        };
+        let text = serde_json::to_string(&wide).unwrap();
+        assert_eq!(from_str::<Wide>(&text).unwrap(), wide);
+
+        // Out of range, negative into unsigned, and floats are still refused.
+        assert!(from_str::<u128>("340282366920938463463374607431768211456").is_err());
+        assert!(from_str::<i128>("-170141183460469231731687303715884105729").is_err());
+        assert!(from_str::<u128>("-1").is_err());
+        assert!(from_str::<u128>("1.5").is_err());
+        assert!(from_str::<i128>("1e3").is_err());
+        assert!(from_str::<u128>("\"1\"").is_err());
+    }
+
+    /// Issue #73: map keys of every type serde_json writes as strings read back.
+    #[test]
+    fn boolean_and_wide_map_keys_read_back() {
+        let flags = BTreeMap::from([(true, 10_u8), (false, 0_u8)]);
+        let text = serde_json::to_string(&flags).unwrap();
+        assert_eq!(from_str::<BTreeMap<bool, u8>>(&text).unwrap(), flags);
+
+        let wide = BTreeMap::from([(u128::MAX, 10_u8), (0, 1)]);
+        let text = serde_json::to_string(&wide).unwrap();
+        assert_eq!(from_str::<BTreeMap<u128, u8>>(&text).unwrap(), wide);
+
+        let signed = BTreeMap::from([(i128::MIN, 'a'), (i128::MAX, 'b')]);
+        let text = serde_json::to_string(&signed).unwrap();
+        assert_eq!(from_str::<BTreeMap<i128, char>>(&text).unwrap(), signed);
+
+        assert!(from_str::<BTreeMap<bool, u8>>(r#"{"yes":1}"#).is_err());
+        assert!(from_str::<BTreeMap<u128, u8>>(r#"{"-1":1}"#).is_err());
     }
 
     #[test]

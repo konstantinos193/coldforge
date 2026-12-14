@@ -35,13 +35,113 @@ pub fn expand(kind: Kind, args: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    if !args.is_empty() {
-        return Err(syn::Error::new(
-            args.span(),
-            format!("{} takes no arguments yet", kind.attribute()),
-        ));
+/// `cache(revalidate = "60s", tags = ["rooms"])`, from `#[page(...)]`: seconds and tags.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Cache {
+    revalidate: u64,
+    tags: Vec<String>,
+}
+
+fn cache(args: TokenStream) -> syn::Result<Option<Cache>> {
+    let mut cache = None;
+    let parser = syn::meta::parser(|meta| {
+        if !meta.path.is_ident("cache") {
+            return Err(
+                meta.error("#[page] takes only `cache(revalidate = \"60s\", tags = [\"...\"])`")
+            );
+        }
+        if cache.is_some() {
+            return Err(meta.error("`cache` is given twice"));
+        }
+        if !meta.input.peek(syn::token::Paren) {
+            return Err(meta.error("`cache` needs settings: cache(revalidate = \"60s\")"));
+        }
+        let mut revalidate = None;
+        let mut tags = Vec::new();
+        meta.parse_nested_meta(|inner| {
+            if inner.path.is_ident("revalidate") {
+                let value: syn::Lit = inner.value()?.parse()?;
+                revalidate = Some(seconds(&value)?);
+                Ok(())
+            } else if inner.path.is_ident("tags") {
+                let list: syn::ExprArray = inner.value()?.parse()?;
+                for element in list.elems {
+                    match element {
+                        syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(tag),
+                            ..
+                        }) if !tag.value().is_empty() => tags.push(tag.value()),
+                        other => {
+                            return Err(syn::Error::new(
+                                other.span(),
+                                "a tag is a non-empty string: tags = [\"rooms\"]",
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            } else {
+                Err(inner.error("`cache(...)` takes `revalidate` and `tags`"))
+            }
+        })?;
+        let Some(revalidate) = revalidate else {
+            return Err(meta.error("`cache(...)` needs `revalidate = \"60s\"`"));
+        };
+        cache = Some(Cache { revalidate, tags });
+        Ok(())
+    });
+    syn::parse::Parser::parse2(parser, args)?;
+    Ok(cache)
+}
+
+/// `"90s"`, `"5m"`, `"2h"`, `"1d"` or a number of seconds, as seconds (at least one).
+fn seconds(value: &syn::Lit) -> syn::Result<u64> {
+    let error = || {
+        syn::Error::new(
+            value.span(),
+            "`revalidate` is a duration like \"30s\", \"5m\", \"2h\" or \"1d\", at least one second",
+        )
+    };
+    let seconds = match value {
+        syn::Lit::Int(int) => int.base10_parse::<u64>().map_err(|_| error())?,
+        syn::Lit::Str(text) => {
+            let text = text.value();
+            let text = text.trim();
+            let (number, unit) = text.split_at(
+                text.find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(text.len()),
+            );
+            let number: u64 = number.parse().map_err(|_| error())?;
+            let unit = match unit.trim() {
+                "" | "s" => 1,
+                "m" => 60,
+                "h" => 3_600,
+                "d" => 86_400,
+                _ => return Err(error()),
+            };
+            number.checked_mul(unit).ok_or_else(error)?
+        }
+        _ => return Err(error()),
+    };
+    if seconds == 0 {
+        return Err(error());
     }
+    Ok(seconds)
+}
+
+fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+    let cache = match kind {
+        Kind::Page => cache(args)?,
+        Kind::Layout => {
+            if !args.is_empty() {
+                return Err(syn::Error::new(
+                    args.span(),
+                    "#[layout] takes no arguments: put `cache(...)` on the page",
+                ));
+            }
+            None
+        }
+    };
     let function: ItemFn = syn::parse2(item)?;
     let signature = &function.sig;
     if !signature.generics.params.is_empty() || signature.generics.where_clause.is_some() {
@@ -115,8 +215,28 @@ fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<T
         kind.attribute()
     );
 
+    let cache_const = (kind == Kind::Page).then(|| {
+        let settings = match &cache {
+            Some(Cache { revalidate, tags }) => quote! {
+                ::core::option::Option::Some(::coldforge::__private::PageCache {
+                    revalidate: ::core::time::Duration::from_secs(#revalidate),
+                    tags: &[#(#tags),*],
+                })
+            },
+            None => quote! { ::core::option::Option::None },
+        };
+        quote! {
+            /// Generated by `#[page]`: the page's cache settings.
+            #[doc(hidden)]
+            pub const __CF_CACHE: ::core::option::Option<::coldforge::__private::PageCache> =
+                #settings;
+        }
+    });
+
     Ok(quote! {
         #function
+
+        #cache_const
 
         #[doc = #segment_doc]
         #[doc(hidden)]
@@ -148,5 +268,58 @@ fn is_children(ty: &Type) -> bool {
         Type::Paren(inner) => is_children(&inner.elem),
         Type::Group(inner) => is_children(&inner.elem),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &str) -> Result<Option<Cache>, String> {
+        cache(args.parse().unwrap()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn cache_settings_parse_durations_and_tags() {
+        assert_eq!(parsed(""), Ok(None));
+        let cache = |revalidate, tags: &[&str]| {
+            Ok(Some(Cache {
+                revalidate,
+                tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            }))
+        };
+        assert_eq!(parsed(r#"cache(revalidate = "60s")"#), cache(60, &[]));
+        assert_eq!(
+            parsed(r#"cache(revalidate = "5m", tags = ["rooms", "home"])"#),
+            cache(300, &["rooms", "home"])
+        );
+        assert_eq!(parsed(r#"cache(revalidate = "2h")"#), cache(7_200, &[]));
+        assert_eq!(parsed(r#"cache(revalidate = "1d")"#), cache(86_400, &[]));
+        assert_eq!(parsed("cache(revalidate = 90)"), cache(90, &[]));
+    }
+
+    #[test]
+    fn bad_cache_settings_say_what_is_expected() {
+        for (args, message) in [
+            (r#"cache(revalidate = "0s")"#, "at least one second"),
+            (r#"cache(revalidate = "10 parsecs")"#, "a duration like"),
+            (r#"cache(tags = ["a"])"#, "needs `revalidate"),
+            (
+                r#"cache(revalidate = "1m", tags = [""])"#,
+                "non-empty string",
+            ),
+            (
+                r#"cache(revalidate = "1m", tags = [rooms])"#,
+                "non-empty string",
+            ),
+            (
+                r#"cache(revalidate = "1m", ttl = 3)"#,
+                "takes `revalidate` and `tags`",
+            ),
+            (r#"static"#, "takes only `cache"),
+        ] {
+            let error = parsed(args).unwrap_err();
+            assert!(error.contains(message), "{args}: {error}");
+        }
     }
 }

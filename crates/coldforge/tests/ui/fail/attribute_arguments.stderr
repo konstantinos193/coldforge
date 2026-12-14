@@ -1,10 +1,10 @@
-error: #[page] takes no arguments yet
+error: `cache` needs settings: cache(revalidate = "60s")
  --> tests/ui/fail/attribute_arguments.rs:3:8
   |
 3 | #[page(cache)]
   |        ^^^^^
 
-error: #[layout] takes no arguments yet
+error: #[layout] takes no arguments: put `cache(...)` on the page
  --> tests/ui/fail/attribute_arguments.rs:6:10
   |
 6 | #[layout(cache)]

@@ -19,14 +19,14 @@ use tower_http::trace::TraceLayer;
 pub(crate) const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("private, no-store");
 
 pub(crate) struct ProductionLimits {
-    in_flight: Semaphore,
+    in_flight: Arc<Semaphore>,
     request_timeout: Duration,
 }
 
 impl ProductionLimits {
     pub(crate) fn new(max_concurrent: usize, request_timeout: Duration) -> Self {
         Self {
-            in_flight: Semaphore::new(max_concurrent),
+            in_flight: Arc::new(Semaphore::new(max_concurrent)),
             request_timeout,
         }
     }
@@ -53,7 +53,62 @@ pub(crate) fn is_asset_request(request: &Request, assets: &[StaticAsset]) -> boo
         .map_or(true, |path| assets.iter().any(|asset| asset.path == path))
 }
 
-#[doc = "Serve an embedded public file, supporting GET, HEAD and If-None-Match."]
+/// What a `Range` header asks of a file `len` bytes long.
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    /// No range, or one this server ignores: answer with the whole file, as RFC 9110 allows
+    /// for several ranges, another unit or a malformed header.
+    Whole,
+    /// One satisfiable range, first and last byte included.
+    Part(usize, usize),
+    /// A well-formed range that starts past the end: `416`.
+    Unsatisfiable,
+}
+
+/// Read a `Range` header value for a file of `len` bytes: `bytes=a-b`, `bytes=a-` or
+/// `bytes=-n` (the last `n` bytes). A last byte past the end is cut to the end.
+fn byte_range(value: &str, len: usize) -> ByteRange {
+    let Some(spec) = value.trim().strip_prefix("bytes=") else {
+        return ByteRange::Whole;
+    };
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return ByteRange::Whole;
+    }
+    let Some((first, last)) = spec.split_once('-') else {
+        return ByteRange::Whole;
+    };
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    let len64 = u64::try_from(len).unwrap_or(u64::MAX);
+    let (start, end) = match (first.trim(), last.trim()) {
+        ("", suffix) => match number(suffix) {
+            Some(0) => return ByteRange::Unsatisfiable,
+            Some(suffix) => (len64.saturating_sub(suffix), len64.saturating_sub(1)),
+            None => return ByteRange::Whole,
+        },
+        (first, "") => match number(first) {
+            Some(start) => (start, len64.saturating_sub(1)),
+            None => return ByteRange::Whole,
+        },
+        (first, last) => match (number(first), number(last)) {
+            (Some(start), Some(end)) if start <= end => (start, end.min(len64.saturating_sub(1))),
+            _ => return ByteRange::Whole,
+        },
+    };
+    if len == 0 || start >= len64 {
+        return ByteRange::Unsatisfiable;
+    }
+    match (usize::try_from(start), usize::try_from(end)) {
+        (Ok(start), Ok(end)) => ByteRange::Part(start, end),
+        _ => ByteRange::Unsatisfiable,
+    }
+}
+
+#[doc = "Serve an embedded public file, supporting GET, HEAD, If-None-Match and a single byte range (`Range: bytes=...`, answered with 206), so audio and video can seek."]
 #[must_use]
 pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Response {
     let Ok(path) = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8() else {
@@ -79,14 +134,50 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
             value.trim() == "*"
                 || value.trim().trim_start_matches("W/") == asset.etag.trim_start_matches("W/")
         });
+    // Only a GET is answered in part. With `If-Range` the client wants the part only if the
+    // file is unchanged, which a weak ETag cannot promise (RFC 9110, 13.1.5): it gets it whole.
+    let range = match request.headers().get(header::RANGE) {
+        Some(value)
+            if request.method() == Method::GET
+                && !not_modified
+                && !request.headers().contains_key(header::IF_RANGE) =>
+        {
+            value.to_str().map_or(ByteRange::Whole, |value| {
+                byte_range(value, asset.bytes.len())
+            })
+        }
+        _ => ByteRange::Whole,
+    };
+    let mut length = asset.bytes.len();
     let mut response = if not_modified {
         StatusCode::NOT_MODIFIED.into_response()
+    } else if range == ByteRange::Unsatisfiable {
+        let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes */{}", asset.bytes.len())) {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+        return response;
+    } else if let ByteRange::Part(start, end) = range {
+        let Some(part) = asset.bytes.get(start..=end) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        length = part.len();
+        let mut response = Response::new(Body::from(part));
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        let Ok(value) =
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{}", asset.bytes.len()))
+        else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        response.headers_mut().insert(header::CONTENT_RANGE, value);
+        response
     } else if request.method() == Method::HEAD {
         Response::new(Body::empty())
     } else {
         Response::new(Body::from(asset.bytes))
     };
     let headers = response.headers_mut();
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     let Ok(etag) = HeaderValue::from_str(asset.etag) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -117,7 +208,7 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
         if let Ok(content_type) = HeaderValue::from_str(mime.as_ref()) {
             headers.insert(header::CONTENT_TYPE, content_type);
         }
-        if let Ok(length) = HeaderValue::from_str(&asset.bytes.len().to_string()) {
+        if let Ok(length) = HeaderValue::from_str(&length.to_string()) {
             headers.insert(header::CONTENT_LENGTH, length);
         }
     }
@@ -129,7 +220,9 @@ struct PublicCompression;
 
 impl Predicate for PublicCompression {
     fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
+        // A part of a file is a range of its plain bytes, so it is never compressed.
         !response.headers().contains_key(header::SET_COOKIE)
+            && !response.headers().contains_key(header::CONTENT_RANGE)
             && !response
                 .headers()
                 .get_all(header::CACHE_CONTROL)
@@ -166,11 +259,16 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
         .layer(from_fn(crate::headers::layer))
 }
 
-async fn limit_application(request: Request, next: Next) -> Response {
+/// When a production request must be answered by. A response that streams (a page with
+/// `<Await>` blocks) stops waiting for its blocks then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Deadline(pub(crate) tokio::time::Instant);
+
+async fn limit_application(mut request: Request, next: Next) -> Response {
     let Some(limits) = request.extensions().get::<Arc<ProductionLimits>>().cloned() else {
         return next.run(request).await;
     };
-    let Ok(_permit) = limits.in_flight.try_acquire() else {
+    let Ok(permit) = Arc::clone(&limits.in_flight).try_acquire_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CACHE_CONTROL, "no-store")],
@@ -178,7 +276,22 @@ async fn limit_application(request: Request, next: Next) -> Response {
         )
             .into_response();
     };
-    match tokio::time::timeout(limits.request_timeout, next.run(request)).await {
+    let deadline = tokio::time::Instant::now() + limits.request_timeout;
+    request.extensions_mut().insert(Deadline(deadline));
+    match tokio::time::timeout_at(deadline, next.run(request)).await {
+        // A body still being produced (a streamed page) counts against the limit until it ends.
+        Ok(response)
+            if http_body::Body::size_hint(response.body())
+                .exact()
+                .is_none() =>
+        {
+            response.map(|body| {
+                Body::new(Held {
+                    body,
+                    _permit: permit,
+                })
+            })
+        }
         Ok(response) => response,
         Err(_) => (
             StatusCode::GATEWAY_TIMEOUT,
@@ -186,6 +299,32 @@ async fn limit_application(request: Request, next: Next) -> Response {
             "Gateway Timeout",
         )
             .into_response(),
+    }
+}
+
+/// A response body that keeps its request's concurrency permit until it ends.
+struct Held {
+    body: Body,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl http_body::Body for Held {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        http_body::Body::is_end_stream(&self.body)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::Body::size_hint(&self.body)
     }
 }
 
@@ -346,6 +485,141 @@ mod tests {
     }
 
     #[test]
+    fn range_headers_are_read_as_rfc_9110_says() {
+        use ByteRange::{Part, Unsatisfiable, Whole};
+        for (value, expected) in [
+            ("bytes=0-4", Part(0, 4)),
+            ("bytes=2-", Part(2, 9)),
+            ("bytes=-3", Part(7, 9)),
+            ("bytes=-30", Part(0, 9)),
+            ("bytes=5-500", Part(5, 9)),
+            ("bytes=9-9", Part(9, 9)),
+            (" bytes=1-2 ", Part(1, 2)),
+            ("bytes=10-", Unsatisfiable),
+            ("bytes=10-20", Unsatisfiable),
+            ("bytes=-0", Unsatisfiable),
+            // Ignored, so the whole file is sent: several ranges, other units, nonsense.
+            ("bytes=0-1,4-5", Whole),
+            ("items=0-1", Whole),
+            ("bytes=5-2", Whole),
+            ("bytes=a-b", Whole),
+            ("bytes=-", Whole),
+            ("bytes=+1-2", Whole),
+            ("bytes=1", Whole),
+            ("bytes=99999999999999999999999-", Whole),
+        ] {
+            assert_eq!(byte_range(value, 10), expected, "{value}");
+        }
+        assert_eq!(byte_range("bytes=0-", 0), Unsatisfiable);
+        assert_eq!(byte_range("bytes=-1", 0), Unsatisfiable);
+    }
+
+    #[tokio::test]
+    async fn a_single_byte_range_is_answered_with_206_and_its_slice() {
+        // Issue #69: browsers seek in audio and video with ranges.
+        let ranged = |range: &str| {
+            static_response(
+                Request::get("/hello.txt")
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+                ASSETS,
+            )
+        };
+        let response = ranged("bytes=1-3");
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 1-3/5");
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "3");
+        assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(response.headers()[header::ETAG], "W/\"abc\"");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "ell"
+        );
+        let response = ranged("bytes=-2");
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 3-4/5");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "lo"
+        );
+
+        let response = ranged("bytes=5-");
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */5");
+
+        // Several ranges are not supported: the whole file, as a plain GET.
+        let response = ranged("bytes=0-0,2-3");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "5");
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+    }
+
+    #[tokio::test]
+    async fn ranges_leave_head_conditional_and_if_range_requests_whole() {
+        let request = |method: Method, extra: &[(header::HeaderName, &str)]| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri("/hello.txt")
+                .header(header::RANGE, "bytes=0-1");
+            for (name, value) in extra {
+                builder = builder.header(name, *value);
+            }
+            static_response(builder.body(Body::empty()).unwrap(), ASSETS)
+        };
+        let head = request(Method::HEAD, &[]);
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers()[header::CONTENT_LENGTH], "5");
+        assert_eq!(head.headers()[header::ACCEPT_RANGES], "bytes");
+        let cached = request(Method::GET, &[(header::IF_NONE_MATCH, "W/\"abc\"")]);
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        let resumed = request(Method::GET, &[(header::IF_RANGE, "W/\"abc\"")]);
+        assert_eq!(resumed.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(resumed.into_body(), 1024)
+                .await
+                .unwrap(),
+            "hello"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_range_is_never_compressed() {
+        static BIG: &[StaticAsset] = &[StaticAsset {
+            path: "/big.txt",
+            bytes: &[b'a'; 4096],
+            etag: "W/\"big\"",
+            immutable: false,
+        }];
+        let router = http_layers(
+            Router::new().fallback(|request: Request| async move { static_response(request, BIG) }),
+        );
+        let response = router
+            .oneshot(
+                Request::get("/big.txt")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .header(header::RANGE, "bytes=0-99")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap()
+                .len(),
+            100
+        );
+    }
+
+    #[test]
     fn static_paths_cannot_escape_the_asset_table() {
         for path in [
             "/../secret",
@@ -413,6 +687,48 @@ mod tests {
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
         assert_eq!(limits.in_flight.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_keeps_its_slot_until_it_ends_and_sees_the_deadline() {
+        let limits = Arc::new(ProductionLimits::new(1, Duration::from_secs(30)));
+        let (send, receive) = tokio::sync::oneshot::channel::<()>();
+        let receive = Arc::new(std::sync::Mutex::new(Some(receive)));
+        let router = http_layers(Router::new().fallback(move |request: Request| {
+            assert!(
+                request.extensions().get::<Deadline>().is_some(),
+                "the handler sees the request deadline"
+            );
+            let receive = receive.lock().unwrap().take().unwrap();
+            async move {
+                let chunks = futures_util::stream::once(async move {
+                    let _ = receive.await;
+                    Ok::<_, std::convert::Infallible>("done")
+                });
+                Body::from_stream(chunks)
+            }
+        }))
+        .layer(axum::Extension(Arc::clone(&limits)));
+        let response = router
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            limits.in_flight.available_permits(),
+            0,
+            "held while streaming"
+        );
+        let _ = send.send(());
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"done");
+        assert_eq!(
+            limits.in_flight.available_permits(),
+            1,
+            "released at the end"
+        );
     }
 
     #[tokio::test]

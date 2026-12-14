@@ -65,6 +65,61 @@ impl fmt::Display for RouterError {
 
 impl std::error::Error for RouterError {}
 
+/// The variable `coldforge dev`, `build` and `start` set to [`layout`] when they run cargo.
+///
+/// Cargo treats a watched path that does not exist as changed on every build, so the build
+/// script only watches the optional folders and files that exist. This variable is how it
+/// learns that one was created: its value changes, and cargo runs the build script again.
+pub const LAYOUT_ENV: &str = "COLDFORGE_LAYOUT";
+
+/// Optional inputs of the build, relative to the project: when one appears or goes, the build
+/// script must run again.
+const OPTIONAL_INPUTS: [&str; 5] = [
+    "public",
+    "styles",
+    "islands/Cargo.toml",
+    "migrations",
+    "coldforge.toml",
+];
+
+/// Which of the build's optional inputs exist in the project at `root`, such as
+/// `public,styles,coldforge.toml`. The value for [`LAYOUT_ENV`].
+#[must_use]
+pub fn layout(root: &Path) -> String {
+    OPTIONAL_INPUTS
+        .iter()
+        .filter(|input| root.join(input).exists())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The `cargo:` lines that declare the build script's inputs for the project at `root`.
+///
+/// A folder or file that does not exist is not watched: cargo would rerun the build script on
+/// every build. Its creation is seen through [`LAYOUT_ENV`] instead.
+fn inputs(root: &Path, tailwind: bool) -> Vec<String> {
+    let mut lines = vec![
+        "cargo:rerun-if-changed=app".to_owned(),
+        format!("cargo:rerun-if-env-changed={LAYOUT_ENV}"),
+    ];
+    let mut watch = |path: &str| {
+        if root.join(path).exists() {
+            lines.push(format!("cargo:rerun-if-changed={path}"));
+        }
+    };
+    watch("public");
+    watch("styles");
+    if tailwind {
+        // Tailwind scans the whole project for classes, and the CLI is found through these.
+        watch("src");
+        watch("coldforge.toml");
+        lines.push("cargo:rerun-if-env-changed=COLDFORGE_TAILWIND".to_owned());
+        lines.push("cargo:rerun-if-env-changed=PATH".to_owned());
+    }
+    lines
+}
+
 /// Generate the routes for the crate being built. Call this from `build.rs`.
 ///
 /// Reads `app/` next to `Cargo.toml` and writes `OUT_DIR/coldforge_routes.rs`. On a problem
@@ -73,10 +128,11 @@ impl std::error::Error for RouterError {}
 /// When the app has an `islands/` crate next to `app/`, it is also compiled to WebAssembly and
 /// embedded (with the `islands` feature; see the `islands` module), and pages that render an
 /// island load it.
+///
+/// `public/`, `styles/` and `coldforge.toml` are watched when they exist. Creating one for the
+/// first time is seen by `coldforge dev`, `build` and `start` (see [`LAYOUT_ENV`]); under plain
+/// `cargo build`, save any file in `app/` once afterwards.
 pub fn build() {
-    println!("cargo:rerun-if-changed=app");
-    println!("cargo:rerun-if-changed=public");
-    println!("cargo:rerun-if-changed=styles");
     let (Some(manifest_dir), Some(out_dir)) = (
         std::env::var_os("CARGO_MANIFEST_DIR"),
         std::env::var_os("OUT_DIR"),
@@ -85,14 +141,8 @@ pub fn build() {
         std::process::exit(1);
     };
     let root = PathBuf::from(manifest_dir);
-    if conventions::uses_tailwind(&root.join("styles")) {
-        // Tailwind scans the whole project for classes, and the CLI is found through these.
-        println!("cargo:rerun-if-changed=src");
-        println!("cargo:rerun-if-env-changed=COLDFORGE_TAILWIND");
-        println!("cargo:rerun-if-env-changed=PATH");
-        if root.join("coldforge.toml").is_file() {
-            println!("cargo:rerun-if-changed=coldforge.toml");
-        }
+    for line in inputs(&root, conventions::uses_tailwind(&root.join("styles"))) {
+        println!("{line}");
     }
     let app_dir = root.join("app");
     let out_dir = PathBuf::from(out_dir);
@@ -167,4 +217,54 @@ fn generate_with(
 /// a name.
 pub fn scan(app_dir: &Path) -> Result<App, RouterError> {
     scan::scan(app_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests: panics are failures.
+
+    use super::*;
+
+    #[test]
+    fn missing_optional_folders_are_not_watched() {
+        // Cargo reruns the build script on every build for a watched path that is missing.
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join("app")).unwrap();
+        let lines = inputs(project.path(), false);
+        assert_eq!(
+            lines,
+            [
+                "cargo:rerun-if-changed=app",
+                "cargo:rerun-if-env-changed=COLDFORGE_LAYOUT"
+            ]
+        );
+        assert_eq!(layout(project.path()), "");
+
+        std::fs::create_dir(project.path().join("public")).unwrap();
+        assert!(
+            inputs(project.path(), false).contains(&"cargo:rerun-if-changed=public".to_owned())
+        );
+        assert_eq!(layout(project.path()), "public");
+    }
+
+    #[test]
+    fn creating_coldforge_toml_changes_the_layout() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join("styles")).unwrap();
+        let before = layout(project.path());
+        let watched = inputs(project.path(), true);
+        assert!(!watched.iter().any(|line| line.contains("coldforge.toml")));
+        assert!(watched.contains(&"cargo:rerun-if-env-changed=PATH".to_owned()));
+
+        std::fs::write(project.path().join("coldforge.toml"), "[styles]\n").unwrap();
+        assert_ne!(layout(project.path()), before);
+        assert_eq!(layout(project.path()), "styles,coldforge.toml");
+        assert!(
+            inputs(project.path(), true)
+                .contains(&"cargo:rerun-if-changed=coldforge.toml".to_owned())
+        );
+        // Removing it again is a change too.
+        std::fs::remove_file(project.path().join("coldforge.toml")).unwrap();
+        assert_eq!(layout(project.path()), before);
+    }
 }

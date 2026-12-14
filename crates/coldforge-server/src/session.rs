@@ -193,6 +193,28 @@ impl Session {
         std::mem::take(&mut inner.stored.flash)
     }
 
+    /// A page read or wrote the session.
+    pub(crate) fn was_used(&self) -> bool {
+        self.lock_quiet().used
+    }
+
+    /// Something was written to the session.
+    pub(crate) fn was_changed(&self) -> bool {
+        self.lock_quiet().changed
+    }
+
+    /// The browser sent no valid session cookie: this is the empty session every such visitor
+    /// has.
+    pub(crate) fn is_anonymous(&self) -> bool {
+        !self.lock_quiet().from_cookie
+    }
+
+    /// The empty session of a visitor without cookies, for a render nobody asked for.
+    pub(crate) fn anonymous(parts: &axum::http::request::Parts) -> Self {
+        let secure = crate::submit::secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+        Self::load(&HeaderMap::new(), secure, 0)
+    }
+
     /// Read the session from the request's cookies. An expired, forged or unreadable cookie gives
     /// an empty session.
     pub(crate) fn load(headers: &HeaderMap, secure: bool, now: u64) -> Self {

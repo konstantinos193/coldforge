@@ -32,6 +32,45 @@ pub fn IdleCounter(start: i32) -> View {
     counter(start, 1)
 }
 
+/// A counter whose button holds only an SVG icon, started on the first interaction
+/// (`/counter/fields`). A click on the icon before the island has loaded still counts once.
+#[island(load = "interaction")]
+pub fn IconCounter(start: i32) -> View {
+    let count = signal(start);
+    view! {
+        <div class="icon-counter">
+            <output>{count}</output>
+            <button type="button" aria-label="Add one" on:click={move |_| count.update(|n| *n += 1)}>
+                <svg viewBox="0 0 16 16" width="32" height="32" aria-hidden="true">
+                    <path d="M7 1h2v6h6v2H9v6H7V9H1V7h6z" />
+                </svg>
+            </button>
+        </div>
+    }
+}
+
+/// Form fields and a table an island keeps up to date (`/counter/fields`): a textarea's text,
+/// an input whose value can go away, and a cell in a table written without `<tbody>`.
+#[island]
+pub fn Fields(draft: String, nickname: Option<String>) -> View {
+    let draft = signal(draft);
+    let nickname = signal(nickname);
+    let count = signal(0);
+    view! {
+        <div class="fields">
+            <textarea name="draft" aria-label="Draft">{draft}</textarea>
+            <button type="button" class="redraft" on:click={move |_| draft.set("Second draft".to_owned())}>"Redraft"</button>
+            <input name="nickname" aria-label="Nickname" value={nickname} />
+            <button type="button" class="set" on:click={move |_| nickname.set(Some("Ace".to_owned()))}>"Set"</button>
+            <button type="button" class="unset" on:click={move |_| nickname.set(None)}>"Unset"</button>
+            <table>
+                <tr><th>"Clicks"</th><td class="count">{count}</td></tr>
+            </table>
+            <button type="button" class="more" on:click={move |_| count.update(|n| *n += 1)}>"More"</button>
+        </div>
+    }
+}
+
 fn counter(start: i32, step: i32) -> View {
     let count = signal(start);
     let doubled = memo(move || count.get() * 2);

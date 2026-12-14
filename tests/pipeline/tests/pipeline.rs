@@ -66,3 +66,51 @@ async fn handlers_redirect_to_typed_routes() {
         coldforge_pipeline_tests::Route::Guestbook.href().as_str()
     );
 }
+
+async fn call(method: &str, path: &str) -> (StatusCode, String) {
+    let app = coldforge_pipeline_tests::router().with_state(AppState::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+/// Issue #71: a handler under `#[cfg]` is mounted exactly when it is compiled. Run with and
+/// without `--features probe`.
+#[tokio::test]
+async fn handlers_under_cfg_are_mounted_only_when_compiled() {
+    assert_eq!(
+        call("GET", "/probe").await.0,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        call("POST", "/probe").await,
+        (StatusCode::OK, "handler".to_owned())
+    );
+    let put = call("PUT", "/probe").await;
+    let deleted = call("DELETE", "/probe").await;
+    if cfg!(feature = "probe") {
+        assert_eq!(put, (StatusCode::OK, "probe on".to_owned()));
+        assert_eq!(deleted, (StatusCode::OK, "deleted with probe".to_owned()));
+    } else {
+        assert_eq!(put.0, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            deleted,
+            (StatusCode::OK, "deleted without probe".to_owned())
+        );
+    }
+}
+
+/// Issue #62: `app/self/page.rs` compiles, as `Route::SelfPage`, and answers `/self`.
+#[tokio::test]
+async fn a_page_at_self_gets_a_legal_variant() {
+    assert_eq!(coldforge_pipeline_tests::Route::SelfPage.href(), "/self");
+    let (status, html) = get("/self").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r#"<a href="/self">me</a>"#), "{html}");
+}

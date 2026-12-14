@@ -119,6 +119,20 @@ pub struct HandlerRoute {
     pub module: usize,
     /// HTTP methods it defines, lower case, like `get`.
     pub methods: Vec<String>,
+    /// Methods that only exist under a `#[cfg(...)]`, with the condition, like
+    /// `("get", "feature = \"admin\"")`. The router mounts them under the same condition.
+    pub conditions: Vec<(String, String)>,
+}
+
+impl HandlerRoute {
+    /// The `#[cfg]` condition `method` is compiled under, or `None` when it always is.
+    #[must_use]
+    pub fn condition(&self, method: &str) -> Option<&str> {
+        self.conditions
+            .iter()
+            .find(|(name, _)| name == method)
+            .map(|(_, condition)| condition.as_str())
+    }
 }
 
 /// A server action: a function marked `#[action]` in `page.rs`, `layout.rs`, `route.rs` or
@@ -171,10 +185,20 @@ impl App {
             }
         }
         for handler in &self.handlers {
+            let methods: Vec<String> = handler
+                .methods
+                .iter()
+                .map(|method| match handler.condition(method) {
+                    Some(condition) => {
+                        format!("{} [cfg({condition})]", method.to_ascii_uppercase())
+                    }
+                    None => method.to_ascii_uppercase(),
+                })
+                .collect();
             for path in Self::axum_paths(&handler.segments) {
                 rows.push((
                     path,
-                    handler.methods.join(", ").to_ascii_uppercase(),
+                    methods.join(", "),
                     self.modules[handler.module].display.as_str(),
                 ));
             }
@@ -342,7 +366,7 @@ impl Scanner {
                     "{display}/middleware.rs: middleware belongs at app/middleware.rs and runs before every request"
                 )));
             }
-            let (methods, _) =
+            let (methods, _, _) =
                 handler_methods_named(&middleware, "app/middleware.rs", &["middleware"])?;
             if methods.is_empty() {
                 return Err(RouterError::new(
@@ -420,13 +444,14 @@ impl Scanner {
         }
         if route.is_file() {
             let shown = format!("{display}/route.rs");
-            let (methods, source) = handler_methods(&route, &shown)?;
+            let (methods, conditions, source) = handler_methods(&route, &shown)?;
             let module = self.add_module(route, shown);
             self.add_actions(module, Some(&source));
             self.app.handlers.push(HandlerRoute {
                 segments: segments.to_vec(),
                 module,
                 methods,
+                conditions,
             });
         }
 
@@ -595,21 +620,43 @@ fn has_attribute(attrs: &[syn::Attribute], kind: &str) -> bool {
         .any(|attr| attr.path().segments.last().is_some_and(|s| s.ident == kind))
 }
 
+/// What [`handler_methods`] finds: the methods, the `#[cfg]` condition of each conditional one,
+/// and the parsed file.
+type Methods = (Vec<String>, Vec<(String, String)>, syn::File);
+
 /// The HTTP methods a `route.rs` defines, and the parsed file.
-fn handler_methods(path: &Path, display: &str) -> Result<(Vec<String>, syn::File), RouterError> {
+fn handler_methods(path: &Path, display: &str) -> Result<Methods, RouterError> {
     handler_methods_named(path, display, &METHODS)
+}
+
+/// The `#[cfg(...)]` conditions on an item, joined with `all(...)` when there are several.
+/// `None` when it has none, so it is always compiled.
+fn cfg_condition(attrs: &[syn::Attribute], display: &str) -> Result<Option<String>, RouterError> {
+    let mut conditions = Vec::new();
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("cfg")) {
+        let list = attr.meta.require_list().map_err(|error| {
+            RouterError::new(format!("{display}: cannot read a #[cfg]: {error}"))
+        })?;
+        conditions.push(list.tokens.to_string());
+    }
+    Ok(match conditions.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        several => Some(format!("all({})", several.join(", "))),
+    })
 }
 
 fn handler_methods_named(
     path: &Path,
     display: &str,
     names: &[&str],
-) -> Result<(Vec<String>, syn::File), RouterError> {
+) -> Result<Methods, RouterError> {
     let source = std::fs::read_to_string(path)
         .map_err(|error| RouterError::new(format!("cannot read {display}: {error}")))?;
     let file = syn::parse_file(&source)
         .map_err(|error| RouterError::new(format!("cannot parse {display}: {error}")))?;
-    let mut methods = Vec::new();
+    // Each method with its conditions; an unconditional definition makes it unconditional.
+    let mut found: Vec<(String, Option<Vec<String>>)> = Vec::new();
     for item in &file.items {
         let syn::Item::Fn(function) = item else {
             continue;
@@ -623,16 +670,34 @@ fn handler_methods_named(
                 "{display}: `fn {name}` must be `pub` so the router can mount it"
             )));
         }
-        methods.push(name);
+        let condition = cfg_condition(&function.attrs, display)?;
+        match found.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, conditions)) => match (conditions.as_mut(), condition) {
+                (Some(list), Some(condition)) => list.push(condition),
+                _ => *conditions = None,
+            },
+            None => found.push((name, condition.map(|condition| vec![condition]))),
+        }
     }
-    methods.sort_by_key(|m| names.iter().position(|known| known == m));
-    if methods.is_empty() {
+    found.sort_by_key(|(m, _)| names.iter().position(|known| known == m));
+    if found.is_empty() {
         return Err(RouterError::new(format!(
             "{display} defines no handler. Add a public function named one of: {}",
             names.join(", ")
         )));
     }
-    Ok((methods, file))
+    let conditions = found
+        .iter()
+        .filter_map(|(name, conditions)| {
+            let condition = match conditions.as_deref()? {
+                [one] => one.clone(),
+                several => format!("any({})", several.join(", ")),
+            };
+            Some((name.clone(), condition))
+        })
+        .collect();
+    let methods = found.into_iter().map(|(name, _)| name).collect();
+    Ok((methods, conditions, file))
 }
 
 /// The Rust type of each parameter, read from the page's `Path<...>` extractor.
@@ -740,6 +805,10 @@ fn variant_name(segments: &[Segment]) -> String {
     }
     if name.starts_with(|c: char| c.is_ascii_digit()) {
         name.insert_str(0, "Page");
+    }
+    // `Self` is the one keyword a capitalised name can be, and it cannot be a raw identifier.
+    if name == "Self" {
+        name.push_str("Page");
     }
     name
 }

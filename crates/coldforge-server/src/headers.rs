@@ -47,7 +47,7 @@ pub struct CspNonce(Arc<str>);
 impl CspNonce {
     /// A fresh nonce, or `None` when the system has no randomness (the policy then allows no
     /// inline script at all).
-    fn generate() -> Option<Self> {
+    pub(crate) fn generate() -> Option<Self> {
         crate::csrf::random::<16>().map(|bytes| Self(URL_SAFE_NO_PAD.encode(bytes).into()))
     }
 

@@ -102,6 +102,8 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 - Layouts nest, and every layout and the page of a route load in parallel.
 - `metadata()` sets titles, descriptions, canonical URLs and Open Graph tags, merged from the outer layout down to the page.
 - `not_found.rs` and `error.rs` render inside the layouts above them, with the right status.
+- `<Await future={...}>` streams slow parts: the page is sent at once with a fallback in their place, and each block follows in the same response as it resolves, in whatever order they finish.
+- `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` keeps a page in memory and serves it stale while it renders again; `cached(...)` does the same for data, and `revalidate_tag("rooms")` in an action drops both. Forms on cached pages still get each visitor's own CSRF token.
 - `app/middleware.rs` can reject, redirect or rewrite any request, in plain Axum.
 - Components have typed props; a missing or unknown prop is a compile error. Files in `_components/` are imported with no `mod` lines.
 - `coldforge routes` prints the route table, with the URLs each `error.rs` and `not_found.rs` covers.
@@ -121,9 +123,9 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 
 **Styles and files** ([styles and Tailwind](https://coldforge.app/docs/configuration#styles))
 
-- Every `.css` in `styles/` is joined into one hashed, immutable stylesheet, linked by `<Head />`.
+- Every `.css` in `styles/` is joined into one hashed, immutable stylesheet, linked by `<Head />`. Relative `url(...)`s resolve as if `styles/` were the site root, so `styles/pages/card.css` reaches `public/images/card.png` with `url(../images/card.png)` (or `url(/images/card.png)` from anywhere). Leading `@import`s move to the top of the bundle; a relative `@import` is a build error, since every file in `styles/` is in the bundle already.
 - Tailwind v3 and v4 compile at build time with Tailwind's standalone CLI. Coldforge never downloads it; it uses `COLDFORGE_TAILWIND`, `[styles] tailwind` in `coldforge.toml`, or `tailwindcss` on `PATH`.
-- `public/` is embedded in the binary and served with ETags. Nothing is read from disk at runtime.
+- `public/` is embedded in the binary and served with ETags and single byte ranges (`206`), so audio and video can seek. Nothing is read from disk at runtime.
 
 **Secure by default** ([post-quantum HTTPS](https://coldforge.app/docs/encryption), [deploying](https://coldforge.app/docs/deploying))
 
@@ -141,6 +143,7 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 
 - `coldforge dev` rebuilds on save, reloads the browser, and keeps the last good build running when one fails.
 - `coldforge build` makes one binary with every asset inside; `coldforge new` also writes a distroless Dockerfile.
+- A package with several binaries picks its server with `--bin <name>` on `dev`, `build` and `start`, or Cargo's `default-run`. Every command answers `--help`.
 - `coldforge.toml` plus environment overrides, `GET /_cf/health` for liveness, graceful shutdown. Production refuses to start without `COLDFORGE_SECRET`.
 
 ## Principles

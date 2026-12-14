@@ -1,0 +1,1004 @@
+//! An in-memory cache for data and whole pages, emptied by tag.
+//!
+//! - [`cached`] and [`try_cached`] keep the result of an async computation for a while, under a
+//!   key and tags. Concurrent misses on one key wait for a single computation.
+//! - `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` keeps a page's HTML. After
+//!   `revalidate` the stale copy is still served while one fresh render runs in the background.
+//! - [`revalidate_tag`] drops everything with a tag, pages and data alike: call it from the action
+//!   that changed the data.
+//!
+//! The cache lives in the process. Every instance of the app has its own, and a restart empties
+//! it. It holds at most [`MAX_ENTRIES`] entries and [`MAX_PAGE_BYTES_TOTAL`] bytes of pages; when
+//! full, expired entries go first, then the oldest.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use futures_util::future::BoxFuture;
+use tokio::time::Instant;
+
+use crate::{CspNonce, FormContext, Session};
+
+/// The most entries the cache holds, pages and data together.
+pub const MAX_ENTRIES: usize = 10_000;
+
+/// The largest page body the cache keeps. Larger pages are rendered every time.
+const MAX_PAGE_BYTES: usize = 2 << 20;
+
+/// The most bytes of page bodies the cache holds. Every query string is its own page, so
+/// without this a visitor could fill memory with `?1`, `?2`, ...
+pub const MAX_PAGE_BYTES_TOTAL: usize = 64 << 20;
+
+/// Stands for the request's CSRF and page fields in a stored page.
+pub(crate) const FIELDS_MARK: &str = "<!--cf:form-fields-->";
+
+/// Stands for the response's CSP nonce in a stored page.
+const NONCE_MARK: &str = "cf:nonce";
+
+/// The header saying how the cache answered: `hit`, `stale` or `miss`.
+pub const CACHE_HEADER: &str = "x-coldforge-cache";
+
+// ---------------------------------------------------------------------------------------------
+// The store
+
+struct Entry {
+    value: Arc<dyn Any + Send + Sync>,
+    stored: Instant,
+    /// Fresh until `stored + fresh_for`.
+    fresh_for: Duration,
+    /// Data is dropped at its expiry; pages stay, stale, until replaced or revalidated.
+    expires: Option<Instant>,
+    tags: Box<[Box<str>]>,
+    /// Bytes counted against [`MAX_PAGE_BYTES_TOTAL`]: a page's body, `0` for data.
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct Entries {
+    map: HashMap<String, Entry>,
+    bytes: usize,
+}
+
+impl Entries {
+    fn remove(&mut self, key: &str) {
+        if let Some(entry) = self.map.remove(key) {
+            self.bytes -= entry.bytes;
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Entry) -> bool) {
+        let bytes = &mut self.bytes;
+        self.map.retain(|_, entry| {
+            let kept = keep(entry);
+            if !kept {
+                *bytes -= entry.bytes;
+            }
+            kept
+        });
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let oldest = self
+            .map
+            .iter()
+            .min_by_key(|(_, entry)| entry.stored)
+            .map(|(key, _)| key.clone());
+        match oldest {
+            Some(key) => {
+                self.remove(&key);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Entry {
+    fn is_expired(&self, now: Instant) -> bool {
+        self.expires.is_some_and(|expires| now >= expires)
+    }
+
+    fn is_fresh(&self, now: Instant) -> bool {
+        now < self.stored + self.fresh_for
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    entries: Mutex<Entries>,
+    /// One lock per key being computed, so concurrent misses wait for one computation.
+    flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// When each tag was last revalidated, in `epoch` ticks.
+    revalidated: Mutex<HashMap<Box<str>, u64>>,
+    epoch: AtomicU64,
+}
+
+static STORE: LazyLock<Store> = LazyLock::new(Store::default);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Store {
+    fn get(&self, key: &str) -> Option<(Arc<dyn Any + Send + Sync>, bool)> {
+        let now = Instant::now();
+        let mut entries = lock(&self.entries);
+        let entry = entries.map.get(key)?;
+        if entry.is_expired(now) {
+            entries.remove(key);
+            return None;
+        }
+        Some((Arc::clone(&entry.value), entry.is_fresh(now)))
+    }
+
+    /// The current epoch: a computation that started at it is stored only if none of its tags
+    /// were revalidated since.
+    fn now(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn insert(&self, key: String, entry: Entry, started: u64) {
+        {
+            let revalidated = lock(&self.revalidated);
+            if entry
+                .tags
+                .iter()
+                .any(|tag| revalidated.get(tag).is_some_and(|&at| at > started))
+            {
+                return;
+            }
+        }
+        let mut entries = lock(&self.entries);
+        entries.remove(&key);
+        let full = |entries: &Entries| {
+            entries.map.len() >= MAX_ENTRIES || entries.bytes + entry.bytes > MAX_PAGE_BYTES_TOTAL
+        };
+        if full(&entries) {
+            let now = Instant::now();
+            entries.retain(|entry| !entry.is_expired(now));
+        }
+        while full(&entries) && entries.evict_oldest() {}
+        entries.bytes += entry.bytes;
+        entries.map.insert(key, entry);
+    }
+
+    fn flight(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(lock(&self.flights).entry(key.to_owned()).or_default())
+    }
+
+    fn land(&self, key: &str, flight: Arc<tokio::sync::Mutex<()>>) {
+        let mut flights = lock(&self.flights);
+        // Ours and the map's: nobody else is waiting.
+        if Arc::strong_count(&flight) <= 2 {
+            flights.remove(key);
+        }
+    }
+
+    fn revalidate(&self, tag: &str) {
+        let at = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        lock(&self.revalidated).insert(tag.into(), at);
+        lock(&self.entries).retain(|entry| !entry.tags.iter().any(|t| &**t == tag));
+    }
+}
+
+fn tags(tags: &[&str]) -> Box<[Box<str>]> {
+    tags.iter().map(|&tag| tag.into()).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data
+
+/// The value cached under `key`, or `load`'s output, kept for `ttl` under `tags`.
+///
+/// ```ignore
+/// let rooms = cached("rooms", &["rooms"], Duration::from_secs(60), || async move {
+///     db.rooms().await
+/// })
+/// .await;
+/// ```
+///
+/// While one request computes a key, others asking for it wait for that result instead of
+/// computing it again. A key cached with another type counts as a miss. Use [`try_cached`] when
+/// `load` can fail, so failures are not kept.
+pub async fn cached<T, F, Fut>(key: &str, tags: &[&str], ttl: Duration, load: F) -> T
+where
+    T: Clone + Send + Sync + 'static,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    match try_cached(key, tags, ttl, || async move {
+        Ok::<T, Infallible>(load().await)
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
+}
+
+/// Like [`cached`], for a `load` that can fail: only `Ok` values are kept, and an `Err` is
+/// returned to this caller alone.
+pub async fn try_cached<T, E, F, Fut>(
+    key: &str,
+    tags: &[&str],
+    ttl: Duration,
+    load: F,
+) -> Result<T, E>
+where
+    T: Clone + Send + Sync + 'static,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let key = format!("data:{key}");
+    let store = &*STORE;
+    if let Some(value) = cached_value::<T>(store, &key) {
+        return Ok(value);
+    }
+    let flight = store.flight(&key);
+    let result = {
+        let _guard = flight.lock().await;
+        match cached_value::<T>(store, &key) {
+            Some(value) => Ok(value),
+            None => {
+                let started = store.now();
+                let result = load().await;
+                if let Ok(value) = &result {
+                    let now = Instant::now();
+                    store.insert(
+                        key.clone(),
+                        Entry {
+                            value: Arc::new(value.clone()),
+                            stored: now,
+                            fresh_for: ttl,
+                            expires: Some(now + ttl),
+                            tags: self::tags(tags),
+                            bytes: 0,
+                        },
+                        started,
+                    );
+                }
+                result
+            }
+        }
+    };
+    store.land(&key, flight);
+    result
+}
+
+fn cached_value<T: Clone + 'static>(store: &Store, key: &str) -> Option<T> {
+    let (value, _) = store.get(key)?;
+    value.downcast_ref::<T>().cloned()
+}
+
+/// Drop every cached page and value tagged `tag`. The next request renders or loads them again.
+///
+/// Call it from the action that changed what they show:
+///
+/// ```ignore
+/// #[action]
+/// async fn add_room(State(db): State<Db>, Form(room): Form<NewRoom>) -> Result<Redirect> {
+///     db.insert(room).await?;
+///     revalidate_tag("rooms");
+///     Ok(Redirect::to(Route::Rooms))
+/// }
+/// ```
+///
+/// A computation already running when it is called is not kept.
+pub fn revalidate_tag(tag: &str) {
+    STORE.revalidate(tag);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pages
+
+/// A page's cache settings, from `#[page(cache(...))]`.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct PageCache {
+    /// How long a stored page is fresh. After that it is served stale while it renders again.
+    pub revalidate: Duration,
+    /// What [`revalidate_tag`] drops it with.
+    pub tags: &'static [&'static str],
+}
+
+/// Put on a request the page cache renders: forms write [`FIELDS_MARK`] instead of the
+/// request's own fields, and the response is not marked private for them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Capture;
+
+/// A page as stored: everything but what belongs to one request.
+#[derive(Debug)]
+struct StoredPage {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+    /// Rendered for a visitor without a session, and the page read it: only such visitors may
+    /// see it.
+    anonymous_only: bool,
+}
+
+impl StoredPage {
+    /// The response for `visitor`, with their form fields and nonce.
+    fn respond(&self, visitor: &FormContext, nonce: Option<&str>, how: &'static str) -> Response {
+        let mut body = self.body.replace(NONCE_MARK, nonce.unwrap_or(""));
+        let has_form = body.contains(FIELDS_MARK);
+        if has_form {
+            body = body.replace(FIELDS_MARK, &visitor.hidden_fields());
+        }
+        let mut response = Response::new(Body::from(body));
+        *response.status_mut() = self.status;
+        *response.headers_mut() = self.headers.clone();
+        let headers = response.headers_mut();
+        headers.insert(CACHE_HEADER, HeaderValue::from_static(how));
+        // The page read the session: a shared cache must not give this copy to visitors who
+        // have one.
+        if self.anonymous_only {
+            headers.append(header::VARY, HeaderValue::from_static("cookie"));
+        }
+        if has_form {
+            headers.insert(header::CACHE_CONTROL, crate::http::PRIVATE_NO_STORE);
+            if let Some(cookie) = visitor.set_cookie() {
+                headers.append(header::SET_COOKIE, cookie);
+            }
+        }
+        response
+    }
+}
+
+/// A rendered page.
+enum Rendered {
+    /// One the cache may keep.
+    Page(StoredPage),
+    /// One for this request only (it sets a cookie, is private, or showed a visitor's session),
+    /// still holding marks.
+    Once(StoredPage),
+    /// A response to pass on as it is.
+    Other(Response),
+}
+
+/// The layer `#[page(cache(...))]` puts on its route. Without settings it passes requests on.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct PageCacheLayer(pub Option<PageCache>);
+
+impl<S> tower::Layer<S> for PageCacheLayer {
+    type Service = PageCacheService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        PageCacheService {
+            inner,
+            config: self.0,
+        }
+    }
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct PageCacheService<S> {
+    inner: S,
+    config: Option<PageCache>,
+}
+
+impl<S> tower::Service<Request> for PageCacheService<S>
+where
+    S: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = BoxFuture<'static, Result<Response, Infallible>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        let inner = self.inner.clone();
+        let config = self.config;
+        Box::pin(async move { Ok(page(config, inner, request).await) })
+    }
+}
+
+async fn call<S>(mut inner: S, request: Request) -> Response
+where
+    S: tower::Service<Request, Response = Response, Error = Infallible>,
+{
+    use tower::ServiceExt;
+    match inner.ready().await {
+        Ok(service) => match service.call(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        },
+        Err(never) => match never {},
+    }
+}
+
+async fn page<S>(config: Option<PageCache>, inner: S, request: Request) -> Response
+where
+    S: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    let Some(config) = config else {
+        return call(inner, request).await;
+    };
+    if !matches!(*request.method(), Method::GET | Method::HEAD)
+        || request.headers().contains_key(header::AUTHORIZATION)
+    {
+        return call(inner, request).await;
+    }
+    let key = format!(
+        "page:{}",
+        request
+            .uri()
+            .path_and_query()
+            .map_or("/", |path| path.as_str())
+    );
+    let (parts, _) = request.into_parts();
+    let visitor = FormContext::from_parts(&parts);
+    let nonce = parts
+        .extensions
+        .get::<CspNonce>()
+        .map(|n| n.as_str().to_owned());
+    let nonce = nonce.as_deref();
+    let signed_in = parts
+        .extensions
+        .get::<Session>()
+        .is_some_and(|session| !session.is_anonymous());
+    let store = &*STORE;
+
+    if let Some(stored) = stored_page(store, &key) {
+        let (page, fresh) = stored;
+        if !(page.anonymous_only && signed_in) {
+            if !fresh {
+                refresh(store, key, config, inner, &parts);
+                return page.respond(&visitor, nonce, "stale");
+            }
+            return page.respond(&visitor, nonce, "hit");
+        }
+        return call(inner, Request::from_parts(parts, Body::empty())).await;
+    }
+
+    // A visitor with a session renders on their own: their page may well be theirs alone, and
+    // others should not queue behind it.
+    if signed_in {
+        let started = store.now();
+        return match render(inner, parts).await {
+            Rendered::Page(page) => {
+                let response = page.respond(&visitor, nonce, "miss");
+                if !page.anonymous_only {
+                    store_page(store, key, page, config, started);
+                }
+                response
+            }
+            Rendered::Once(page) => page.respond(&visitor, nonce, "miss"),
+            Rendered::Other(response) => response,
+        };
+    }
+
+    let flight = store.flight(&key);
+    let response = {
+        let _guard = flight.lock().await;
+        match stored_page(store, &key) {
+            Some((page, _)) => page.respond(&visitor, nonce, "hit"),
+            None => {
+                let started = store.now();
+                match render(inner, parts).await {
+                    Rendered::Page(page) => {
+                        let response = page.respond(&visitor, nonce, "miss");
+                        store_page(store, key.clone(), page, config, started);
+                        response
+                    }
+                    Rendered::Once(page) => page.respond(&visitor, nonce, "miss"),
+                    Rendered::Other(response) => response,
+                }
+            }
+        }
+    };
+    store.land(&key, flight);
+    response
+}
+
+fn stored_page(store: &Store, key: &str) -> Option<(Arc<StoredPage>, bool)> {
+    let (value, fresh) = store.get(key)?;
+    let page = value.downcast::<Arc<StoredPage>>().ok()?;
+    Some((Arc::clone(&page), fresh))
+}
+
+fn store_page(store: &Store, key: String, page: StoredPage, config: PageCache, started: u64) {
+    let bytes = page.body.len();
+    store.insert(
+        key,
+        Entry {
+            value: Arc::new(Arc::new(page)),
+            stored: Instant::now(),
+            fresh_for: config.revalidate,
+            expires: None,
+            tags: tags(config.tags),
+            bytes,
+        },
+        started,
+    );
+}
+
+/// Render the page again in the background, as a visitor without cookies, unless a render of
+/// it is already running.
+fn refresh<S>(store: &'static Store, key: String, config: PageCache, inner: S, parts: &Parts)
+where
+    S: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    let flight = store.flight(&key);
+    let Ok(guard) = Arc::clone(&flight).try_lock_owned() else {
+        return;
+    };
+    let mut parts = parts.clone();
+    parts.headers.remove(header::COOKIE);
+    parts.extensions.insert(Session::anonymous(&parts));
+    tokio::spawn(async move {
+        let started = store.now();
+        if let Rendered::Page(page) = render(inner, parts).await {
+            store_page(store, key.clone(), page, config, started);
+        }
+        drop(guard);
+        store.land(&key, flight);
+    });
+}
+
+/// Render the page for the cache: a `GET`, whose forms and nonce are written as marks.
+async fn render<S>(inner: S, mut parts: Parts) -> Rendered
+where
+    S: tower::Service<Request, Response = Response, Error = Infallible>,
+{
+    // A `HEAD` would come back without a body.
+    parts.method = Method::GET;
+    parts.extensions.insert(Capture);
+    let session = parts.extensions.get::<Session>().cloned();
+    let nonce = parts
+        .extensions
+        .get::<CspNonce>()
+        .map(|n| n.as_str().to_owned());
+    let response = call(inner, Request::from_parts(parts, Body::empty())).await;
+
+    // A streamed page (or any body of unknown length) is never kept, and has no marks.
+    let Some(size) = http_body::Body::size_hint(response.body()).exact() else {
+        return Rendered::Other(response);
+    };
+    let (anonymous_only, personal) = match &session {
+        Some(session) if session.was_used() => {
+            (true, !session.is_anonymous() || session.was_changed())
+        }
+        _ => (false, false),
+    };
+    let keep = !personal && storable(&response) && size <= MAX_PAGE_BYTES as u64;
+    let (mut head, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return Rendered::Other(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    };
+    let Ok(mut body) = String::from_utf8(bytes.to_vec()) else {
+        return Rendered::Other(Response::from_parts(head, Body::from(bytes)));
+    };
+    if let Some(nonce) = &nonce {
+        body = body.replace(nonce.as_str(), NONCE_MARK);
+    }
+    head.headers.remove(header::CONTENT_LENGTH);
+    let page = StoredPage {
+        status: head.status,
+        headers: head.headers,
+        body,
+        anonymous_only,
+    };
+    if keep {
+        Rendered::Page(page)
+    } else {
+        Rendered::Once(page)
+    }
+}
+
+/// Whether the cache may keep `response`: a `200` that sets no cookie and is not private.
+fn storable(response: &Response) -> bool {
+    response.status() == StatusCode::OK
+        && !response.headers().contains_key(header::SET_COOKIE)
+        && !response
+            .headers()
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| {
+                value.split(',').any(|part| {
+                    matches!(
+                        part.trim().to_ascii_lowercase().as_str(),
+                        "private" | "no-store" | "no-cache"
+                    )
+                })
+            })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use axum::Router;
+    use axum::routing::get;
+    use coldforge_view::HtmlWriter;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[tokio::test]
+    async fn a_value_is_loaded_once_and_kept_for_its_ttl() {
+        tokio::time::pause();
+        let loads = AtomicUsize::new(0);
+        let load = || async {
+            loads.fetch_add(1, Ordering::SeqCst);
+            vec![1, 2, 3]
+        };
+        assert_eq!(cached("ttl", &[], MINUTE, load).await, [1, 2, 3]);
+        assert_eq!(cached("ttl", &[], MINUTE, load).await, [1, 2, 3]);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        tokio::time::advance(MINUTE).await;
+        assert_eq!(cached("ttl", &[], MINUTE, load).await, [1, 2, 3]);
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_misses_share_one_load() {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let loads = Arc::clone(&loads);
+                tokio::spawn(async move {
+                    cached("flight", &[], MINUTE, || async move {
+                        loads.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        7_u32
+                    })
+                    .await
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert_eq!(task.await.unwrap(), 7);
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn failures_are_not_kept() {
+        let first: Result<u8, &str> =
+            try_cached("fails", &[], MINUTE, || async { Err("down") }).await;
+        assert_eq!(first, Err("down"));
+        let second: Result<u8, &str> = try_cached("fails", &[], MINUTE, || async { Ok(1) }).await;
+        assert_eq!(second, Ok(1));
+        let third: Result<u8, &str> = try_cached("fails", &[], MINUTE, || async { Ok(2) }).await;
+        assert_eq!(third, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn revalidating_a_tag_drops_its_values_only() {
+        assert_eq!(cached("tag-a", &["fruit"], MINUTE, || async { 1 }).await, 1);
+        assert_eq!(cached("tag-b", &["veg"], MINUTE, || async { 1 }).await, 1);
+        revalidate_tag("fruit");
+        assert_eq!(cached("tag-a", &["fruit"], MINUTE, || async { 2 }).await, 2);
+        assert_eq!(cached("tag-b", &["veg"], MINUTE, || async { 2 }).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_load_running_when_its_tag_is_revalidated_is_not_kept() {
+        let value = cached("racing", &["race"], MINUTE, || async {
+            revalidate_tag("race");
+            "old"
+        })
+        .await;
+        assert_eq!(value, "old", "the caller still gets what it loaded");
+        assert_eq!(
+            cached("racing", &["race"], MINUTE, || async { "new" }).await,
+            "new"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_kept_with_another_type_is_a_miss() {
+        assert_eq!(cached("typed", &[], MINUTE, || async { 1_u8 }).await, 1);
+        assert_eq!(
+            cached("typed", &[], MINUTE, || async { "one" }).await,
+            "one"
+        );
+    }
+
+    // Pages
+
+    static RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+    fn view(markup: &str, form: bool) -> View {
+        let mut out = HtmlWriter::new();
+        out.raw("<html><body>");
+        out.raw(markup);
+        if form {
+            out.raw("<form>");
+            out.form_fields();
+            out.raw("</form>");
+        }
+        out.raw("</body></html>");
+        out.finish()
+    }
+
+    use coldforge_view::View;
+
+    /// The page: how many times it rendered, and the nonce it was rendered with.
+    async fn counted(request: Request) -> Response {
+        let n = RENDERS.fetch_add(1, Ordering::SeqCst);
+        let (parts, _) = request.into_parts();
+        let nonce = parts
+            .extensions
+            .get::<CspNonce>()
+            .map(|n| n.as_str().to_owned())
+            .unwrap();
+        let form = FormContext::from_parts(&parts);
+        let form_page = parts.uri.path().ends_with("form");
+        crate::respond(
+            Vec::new(),
+            view(
+                &format!(r#"<p>render {n}</p><script nonce="{nonce}"></script>"#),
+                form_page,
+            ),
+            &form,
+        )
+    }
+
+    async fn greet(session: Session, request: Request) -> Response {
+        let name = session
+            .get::<String>("name")
+            .unwrap_or_else(|| "stranger".to_owned());
+        let (parts, _) = request.into_parts();
+        crate::respond(
+            Vec::new(),
+            view(&format!("<p>hello {name}</p>"), false),
+            &FormContext::from_parts(&parts),
+        )
+    }
+
+    async fn sign_in(session: Session) -> &'static str {
+        session.insert("name", "ada").unwrap();
+        "ok"
+    }
+
+    async fn cookie_page() -> Response {
+        ([(header::SET_COOKIE, "theme=dark")], "<p>dark</p>").into_response()
+    }
+
+    fn app(tags: &'static [&'static str]) -> Router {
+        let cache = PageCacheLayer(Some(PageCache {
+            revalidate: MINUTE,
+            tags,
+        }));
+        crate::http_layers(
+            Router::new()
+                .route("/counted", get(counted).layer(cache))
+                .route("/counted-form", get(counted).layer(cache))
+                .route("/tagged", get(counted).layer(cache))
+                .route("/stale", get(counted).layer(cache))
+                .route("/greet", get(greet).layer(cache))
+                .route("/cookie", get(cookie_page).layer(cache))
+                .route("/uncached", get(counted).layer(PageCacheLayer(None)))
+                .route("/sign-in", get(sign_in)),
+        )
+    }
+
+    struct Reply {
+        headers: HeaderMap,
+        body: String,
+    }
+
+    async fn send(app: &Router, method: Method, path: &str, cookie: Option<&str>) -> Reply {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        Reply {
+            headers,
+            body: String::from_utf8(body.to_vec()).unwrap(),
+        }
+    }
+
+    async fn get_page(app: &Router, path: &str) -> Reply {
+        send(app, Method::GET, path, None).await
+    }
+
+    fn how(reply: &Reply) -> &str {
+        reply
+            .headers
+            .get(CACHE_HEADER)
+            .map_or("none", |v| v.to_str().unwrap())
+    }
+
+    fn csp_nonce(reply: &Reply) -> String {
+        let policy = reply.headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let start = policy.find("'nonce-").unwrap() + 7;
+        policy[start..].split('\'').next().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_page_renders_once_and_each_answer_carries_its_own_nonce() {
+        let app = app(&[]);
+        let first = get_page(&app, "/counted?a").await;
+        let second = get_page(&app, "/counted?a").await;
+        assert_eq!((how(&first), how(&second)), ("miss", "hit"));
+        let render = |reply: &Reply| {
+            let after = reply.body.split("<p>").nth(1).unwrap();
+            after.split("</p>").next().unwrap().to_owned()
+        };
+        assert_eq!(render(&first), render(&second));
+        for reply in [&first, &second] {
+            let nonce = csp_nonce(reply);
+            assert!(
+                reply.body.contains(&format!(r#"nonce="{nonce}""#)),
+                "{}",
+                reply.body
+            );
+            assert!(!reply.body.contains(NONCE_MARK));
+        }
+        assert_ne!(csp_nonce(&first), csp_nonce(&second));
+        // Another query string is another page; HEAD is answered from the GET's copy.
+        assert_eq!(how(&get_page(&app, "/counted?b").await), "miss");
+        let head = send(&app, Method::HEAD, "/counted?a", None).await;
+        assert_eq!((how(&head), head.body.as_str()), ("hit", ""));
+        // Without settings, nothing is kept.
+        assert_eq!(how(&get_page(&app, "/uncached").await), "none");
+    }
+
+    #[tokio::test]
+    async fn a_stale_page_is_served_while_it_renders_again() {
+        tokio::time::pause();
+        let app = app(&[]);
+        let first = get_page(&app, "/stale").await;
+        tokio::time::advance(MINUTE + Duration::from_secs(1)).await;
+        let stale = get_page(&app, "/stale").await;
+        assert_eq!(how(&stale), "stale");
+        assert_eq!(
+            stale.body,
+            first.body.replace(&csp_nonce(&first), &csp_nonce(&stale))
+        );
+        // The background render lands, and the next visitor gets it, fresh.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        let fresh = get_page(&app, "/stale").await;
+        assert_eq!(how(&fresh), "hit");
+        assert_ne!(
+            fresh.body.split("<p>").nth(1),
+            first.body.split("<p>").nth(1),
+            "rendered again"
+        );
+    }
+
+    #[tokio::test]
+    async fn revalidating_a_tag_renders_the_page_again() {
+        let app = app(&["page-tag"]);
+        assert_eq!(how(&get_page(&app, "/tagged").await), "miss");
+        assert_eq!(how(&get_page(&app, "/tagged").await), "hit");
+        revalidate_tag("page-tag");
+        assert_eq!(how(&get_page(&app, "/tagged").await), "miss");
+    }
+
+    #[tokio::test]
+    async fn a_kept_form_gets_each_visitors_token_and_stays_private() {
+        let app = app(&[]);
+        let first = get_page(&app, "/counted-form").await;
+        let second = get_page(&app, "/counted-form").await;
+        assert_eq!(how(&second), "hit");
+        let token = |reply: &Reply| {
+            let start = reply.body.find(r#"name="_cf_csrf" value=""#).unwrap() + 23;
+            reply.body[start..].split('"').next().unwrap().to_owned()
+        };
+        assert_ne!(
+            token(&first),
+            token(&second),
+            "every visitor has their own token"
+        );
+        for reply in [&first, &second] {
+            assert!(!reply.body.contains(FIELDS_MARK));
+            assert_eq!(reply.headers[header::CACHE_CONTROL], "private, no-store");
+            let cookie = reply.headers[header::SET_COOKIE].to_str().unwrap();
+            assert!(
+                cookie.contains(&token(reply)),
+                "the cookie matches the field"
+            );
+        }
+        // A visitor who has a token keeps it.
+        let cookie = first.headers[header::SET_COOKIE].to_str().unwrap();
+        let pair = cookie.split(';').next().unwrap();
+        let again = send(&app, Method::GET, "/counted-form", Some(pair)).await;
+        assert_eq!(token(&again), token(&first));
+        assert!(!again.headers.contains_key(header::SET_COOKIE));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_reads_the_session_is_kept_only_for_visitors_without_one() {
+        let app = app(&[]);
+        let first = get_page(&app, "/greet").await;
+        assert_eq!(how(&first), "miss");
+        assert!(first.body.contains("hello stranger"));
+        let hit = get_page(&app, "/greet").await;
+        assert_eq!(how(&hit), "hit");
+        let varies = |reply: &Reply| {
+            reply
+                .headers
+                .get_all(header::VARY)
+                .iter()
+                .any(|value| value.to_str().unwrap().contains("cookie"))
+        };
+        assert!(varies(&hit), "no shared cache keeps it for everyone");
+        assert!(!varies(&get_page(&app, "/counted?vary").await));
+
+        let signed_in = get_page(&app, "/sign-in").await;
+        let cookie = signed_in.headers[header::SET_COOKIE].to_str().unwrap();
+        let pair = cookie.split(';').next().unwrap();
+        for _ in 0..2 {
+            let mine = send(&app, Method::GET, "/greet", Some(pair)).await;
+            assert!(mine.body.contains("hello ada"), "{}", mine.body);
+            assert_eq!(mine.headers[header::CACHE_CONTROL], "private, no-store");
+        }
+        // Ada's page was never kept.
+        assert!(
+            get_page(&app, "/greet")
+                .await
+                .body
+                .contains("hello stranger")
+        );
+    }
+
+    #[test]
+    fn pages_past_the_byte_budget_push_out_the_oldest() {
+        let store = Store::default();
+        let page = |n: usize| Entry {
+            value: Arc::new(n),
+            stored: Instant::now() + Duration::from_secs(n as u64),
+            fresh_for: MINUTE,
+            expires: None,
+            tags: tags(&[]),
+            bytes: MAX_PAGE_BYTES_TOTAL / 4,
+        };
+        for n in 0..6 {
+            store.insert(format!("page:/?{n}"), page(n), 0);
+        }
+        let entries = lock(&store.entries);
+        assert_eq!(entries.bytes, MAX_PAGE_BYTES_TOTAL);
+        let mut kept: Vec<_> = entries.map.keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, ["page:/?2", "page:/?3", "page:/?4", "page:/?5"]);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_sets_a_cookie_is_never_kept() {
+        let app = app(&[]);
+        for _ in 0..2 {
+            let reply = get_page(&app, "/cookie").await;
+            assert_eq!(how(&reply), "miss");
+            assert_eq!(reply.headers[header::SET_COOKIE], "theme=dark");
+        }
+    }
+}

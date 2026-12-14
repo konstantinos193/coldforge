@@ -6,6 +6,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
+use crate::RouterError;
 use crate::scan::{ActionRoute, App, BoundaryKind, Fallbacks, PageRoute, Segment};
 
 pub(crate) fn generate(
@@ -60,25 +61,73 @@ pub(crate) fn generate(
 
     let page_routes = app.pages.iter().enumerate().flat_map(|(i, page)| {
         let handler = format_ident!("__cf_page{i}");
+        let module = module_name(page.module);
         App::axum_paths(&page.segments)
             .into_iter()
             .map(move |path| {
-                quote! { .route(#path, ::coldforge::__private::axum::routing::get(#handler)) }
+                // `#[page(cache(...))]` settings; without them the layer passes requests on.
+                quote! {
+                    .route(
+                        #path,
+                        ::coldforge::__private::axum::routing::get(#handler)
+                            .layer(::coldforge::__private::PageCacheLayer(#module::__CF_CACHE)),
+                    )
+                }
             })
     });
-    let handler_routes = app.handlers.iter().flat_map(|handler| {
-        let module = module_name(handler.module);
-        let mut methods = handler.methods.iter().map(|m| format_ident!("{m}"));
-        let first = methods.next().map(|m| {
-            quote! { ::coldforge::__private::axum::routing::#m(#module::#m) }
-        });
-        let rest: Vec<_> = methods.map(|m| quote! { .#m(#module::#m) }).collect();
-        App::axum_paths(&handler.segments)
-            .into_iter()
-            .map(move |path| {
-                quote! { .route(#path, #first #(#rest)*) }
-            })
-    });
+    let handler_routes = app
+        .handlers
+        .iter()
+        .map(|handler| {
+            let module = module_name(handler.module);
+            // A method under `#[cfg]` is added under the same condition, so a handler that is
+            // compiled out is not mounted either.
+            let mut conditional = false;
+            let methods = handler
+                .methods
+                .iter()
+                .map(|method| {
+                    let ident = format_ident!("{method}");
+                    let add = quote! { __cf_methods = __cf_methods.#ident(#module::#ident); };
+                    match handler.condition(method) {
+                        None => Ok(add),
+                        Some(condition) => {
+                            conditional = true;
+                            let condition: TokenStream = condition.parse().map_err(|_| {
+                                RouterError::new(format!(
+                                    "{}: cannot read #[cfg({condition})] on `fn {method}`",
+                                    app.modules[handler.module].display
+                                ))
+                            })?;
+                            Ok(quote! { #[cfg(#condition)] { #add } })
+                        }
+                    }
+                })
+                .collect::<Result<Vec<_>, RouterError>>()?;
+            let router = if conditional {
+                quote! {{
+                    #[allow(unused_mut)]
+                    let mut __cf_methods = ::coldforge::__private::axum::routing::MethodRouter::new();
+                    #(#methods)*
+                    __cf_methods
+                }}
+            } else {
+                let mut methods = handler.methods.iter().map(|m| format_ident!("{m}"));
+                let first = methods.next().map(|m| {
+                    quote! { ::coldforge::__private::axum::routing::#m(#module::#m) }
+                });
+                let rest = methods.map(|m| quote! { .#m(#module::#m) });
+                quote! { #first #(#rest)* }
+            };
+            let routes: Vec<TokenStream> = App::axum_paths(&handler.segments)
+                .into_iter()
+                .map(|path| quote! { .route(#path, #router) })
+                .collect();
+            Ok(routes)
+        })
+        .collect::<Result<Vec<_>, RouterError>>()?
+        .into_iter()
+        .flatten();
 
     // Every action runs behind the CSRF check, and renders its form's page again (through the
     // page router) when it answers `Invalid`.

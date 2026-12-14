@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use coldforge::prelude::*;
 
 use hello_islands::{Counter, CounterProps};
@@ -18,6 +20,10 @@ async fn page(
             <p>{&room.description}</p>
             <p>"Sleeps " {room.beds} "."</p>
         </Card>
+        <h3>"This month"</h3>
+        <Await future={availability(state.clone(), id)}>
+            <p class="availability">"Checking availability..."</p>
+        </Await>
         <h3>"Guests"</h3>
         <Counter start={1} />
         <h3>"Ask to book it"</h3>
@@ -34,6 +40,20 @@ async fn page(
     })
 }
 
+/// How many nights of the month are still free. It stands in for a slow call to a channel
+/// manager: the first visitor gets the page without waiting for it, and this arrives when it is
+/// ready. It is then kept for a minute (or until a booking revalidates `rooms`), so later visits
+/// show it in place at once.
+async fn availability(state: AppState, id: u32) -> View {
+    let free = cached(&format!("availability:{id}"), &["rooms"], Duration::from_secs(60), || async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let asked: u32 = state.requests_for(id).iter().map(|request| u32::from(request.nights)).sum();
+        30u32.saturating_sub(asked)
+    })
+    .await;
+    view! { <p class="availability">{free} " of 30 nights free."</p> }
+}
+
 /// Keeps a booking request, then shows the room again with a note saying so. On bad input, the
 /// room's page shows the form again with the errors and what was typed.
 ///
@@ -48,5 +68,7 @@ async fn request_booking(
     let request = state.check_booking(&form)?;
     session.flash("notice", format!("Thanks {}, we got your request.", request.name));
     state.request_booking(request);
+    // The rooms list and the availability changed.
+    revalidate_tag("rooms");
     Ok(Redirect::back())
 }

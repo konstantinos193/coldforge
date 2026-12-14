@@ -106,7 +106,7 @@ impl Hub {
 }
 
 /// Where the app listens, using the same configuration as `coldforge::serve`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Address(SocketAddr);
 
 impl Address {
@@ -137,14 +137,28 @@ impl Address {
     fn url(&self) -> String {
         format!("http://{}", self.connect())
     }
+
+    /// The address to restart on after the configuration changed to `next`. A new port is
+    /// followed; a new host is not, because the reload server listens on the old one.
+    fn changed_to(self, next: Self) -> Result<Self, String> {
+        if next.0.ip() == self.0.ip() {
+            return Ok(next);
+        }
+        Err(format!(
+            "HOST changed from {} to {}; stop coldforge dev and start it again to use it",
+            self.0.ip(),
+            next.0.ip()
+        ))
+    }
 }
 
-/// Run `coldforge dev` for the project in `project` until Ctrl+C.
+/// Run `coldforge dev` for the project in `project` until Ctrl+C. `bin` names the server
+/// binary when the package has several.
 ///
 /// # Errors
 ///
 /// When the project is not a Coldforge app, the app's port is taken, or watching fails.
-pub async fn run(project: &Path) -> Result<(), String> {
+pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
     let project = crate::absolute(project)?;
     if !project.join("Cargo.toml").is_file() || !project.join("app").is_dir() {
         return Err(format!(
@@ -152,7 +166,7 @@ pub async fn run(project: &Path) -> Result<(), String> {
             project.display()
         ));
     }
-    let address = Address::for_project(&project)?;
+    let mut address = Address::for_project(&project)?;
     if TcpStream::connect(address.connect()).await.is_ok() {
         return Err(format!(
             "something is already listening on {}; stop it or set PORT",
@@ -171,10 +185,15 @@ pub async fn run(project: &Path) -> Result<(), String> {
         events: broadcast::channel(16).0,
         latest: Mutex::new(None),
     });
-    tokio::spawn(serve_events(listener, Arc::clone(&hub), Arc::new(address)));
+    let shared_address = Arc::new(Mutex::new(address));
+    tokio::spawn(serve_events(
+        listener,
+        Arc::clone(&hub),
+        Arc::clone(&shared_address),
+    ));
 
     let (changes_tx, mut changes) = mpsc::unbounded_channel();
-    let _watcher = watch(&project, changes_tx)?;
+    let mut watch = Watch::start(&project, changes_tx)?;
     println!(
         "coldforge dev: watching app/, src/ and public/ in {}",
         project.display()
@@ -191,15 +210,47 @@ pub async fn run(project: &Path) -> Result<(), String> {
         hub.send(Event::Building(changed.clone()));
         let built = {
             let project = project.clone();
-            tokio::task::spawn_blocking(move || cargo::build(&project, Profile::Dev))
-                .await
-                .map_err(|error| format!("the build task failed: {error}"))?
+            let bin = bin.map(str::to_owned);
+            tokio::task::spawn_blocking(move || {
+                cargo::build(&project, Profile::Dev, bin.as_deref())
+            })
+            .await
+            .map_err(|error| format!("the build task failed: {error}"))?
         };
         match built {
-            Ok(executable) => {
+            Ok(executable) => 'start: {
+                // `coldforge.toml` may have changed the port. A bad setting keeps the app running.
+                let next = match Address::for_project(&project)
+                    .and_then(|next| address.changed_to(next))
+                {
+                    Ok(next) => next,
+                    Err(message) => {
+                        let message = format!("{message}. The app keeps running as it was.");
+                        eprintln!("coldforge dev: {message}");
+                        hub.send(Event::Failed(message));
+                        break 'start;
+                    }
+                };
+                if next != address && TcpStream::connect(next.connect()).await.is_ok() {
+                    let message = format!(
+                        "something is already listening on {}; the app keeps running on {}",
+                        next.connect(),
+                        address.connect()
+                    );
+                    eprintln!("coldforge dev: {message}");
+                    hub.send(Event::Failed(message));
+                    break 'start;
+                }
                 if let Some(old) = running.take() {
                     old.stop().await;
                     wait_until_free(&address).await;
+                }
+                if next != address {
+                    println!("coldforge dev: the app moves to {}", next.url());
+                    address = next;
+                    *shared_address
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = next;
                 }
                 match Running::start(&executable, &project, generation, events_port).await {
                     Ok(mut new) => match new.wait_until_listening(&address).await {
@@ -249,6 +300,8 @@ pub async fn run(project: &Path) -> Result<(), String> {
                     };
                     let mut paths = settle(&mut changes).await;
                     paths.insert(0, path);
+                    // A folder that was just created is watched from now on.
+                    watch.refresh()?;
                     let names = describe(&paths, &project);
                     println!("coldforge dev: {names} changed");
                     changed = Some(names);
@@ -394,48 +447,105 @@ impl Running {
     }
 }
 
-/// Watch the folders a rebuild depends on. Editor scratch files are ignored.
-fn watch(
-    project: &Path,
-    changes: mpsc::UnboundedSender<PathBuf>,
-) -> Result<notify::RecommendedWatcher, String> {
-    use notify::{EventKind, RecursiveMode, Watcher};
+/// Folders a rebuild depends on, watched with everything in them.
+const WATCHED_FOLDERS: [&str; 6] = [
+    "app",
+    "src",
+    "public",
+    "styles",
+    // The app's islands crate: the build script compiles it to wasm.
+    "islands",
+    // `sqlx::migrate!()` embeds these in a project made with `--db sqlite`.
+    "migrations",
+];
 
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        let Ok(event) = result else {
-            return;
+/// Files at the top of the project a rebuild depends on.
+const WATCHED_FILES: [&str; 3] = [
+    "Cargo.toml",
+    "build.rs",
+    // `[server]` sets the address and `[styles] tailwind` names the Tailwind CLI.
+    "coldforge.toml",
+];
+
+/// Watches the files a rebuild depends on. Editor scratch files are ignored.
+///
+/// The project folder itself is watched without its subfolders, so creating `public/`,
+/// `styles/`, `migrations/` or `coldforge.toml` is a change too. [`Watch::refresh`] then starts
+/// watching a folder that appeared.
+struct Watch {
+    watcher: notify::RecommendedWatcher,
+    project: PathBuf,
+    folders: Vec<&'static str>,
+}
+
+impl Watch {
+    fn start(project: &Path, changes: mpsc::UnboundedSender<PathBuf>) -> Result<Self, String> {
+        use notify::{EventKind, RecursiveMode, Watcher};
+
+        let root = project.to_path_buf();
+        let mut watcher =
+            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                let Ok(event) = result else {
+                    return;
+                };
+                if matches!(event.kind, EventKind::Access(_) | EventKind::Other) {
+                    return;
+                }
+                for path in event.paths {
+                    if is_input(&path, &root) {
+                        let _ = changes.send(path);
+                    }
+                }
+            })
+            .map_err(|error| format!("cannot watch files: {error}"))?;
+        watcher
+            .watch(project, RecursiveMode::NonRecursive)
+            .map_err(|error| format!("cannot watch {}: {error}", project.display()))?;
+        let mut watch = Self {
+            watcher,
+            project: project.to_path_buf(),
+            folders: Vec::new(),
         };
-        if matches!(event.kind, EventKind::Access(_) | EventKind::Other) {
-            return;
-        }
-        for path in event.paths {
-            if !is_scratch(&path) {
-                let _ = changes.send(path);
+        watch.refresh()?;
+        Ok(watch)
+    }
+
+    /// Watch the folders that exist now and were not watched yet, and forget the ones that
+    /// went, so they are watched again if they come back.
+    fn refresh(&mut self) -> Result<(), String> {
+        use notify::{RecursiveMode, Watcher};
+
+        let project = self.project.clone();
+        self.folders.retain(|name| project.join(name).is_dir());
+        for name in WATCHED_FOLDERS {
+            let path = project.join(name);
+            if path.is_dir() && !self.folders.contains(&name) {
+                self.watcher
+                    .watch(&path, RecursiveMode::Recursive)
+                    .map_err(|error| format!("cannot watch {}: {error}", path.display()))?;
+                self.folders.push(name);
             }
         }
-    })
-    .map_err(|error| format!("cannot watch files: {error}"))?;
-    let targets = [
-        ("app", RecursiveMode::Recursive),
-        ("src", RecursiveMode::Recursive),
-        ("public", RecursiveMode::Recursive),
-        ("styles", RecursiveMode::Recursive),
-        // The app's islands crate: the build script compiles it to wasm.
-        ("islands", RecursiveMode::Recursive),
-        ("Cargo.toml", RecursiveMode::NonRecursive),
-        ("build.rs", RecursiveMode::NonRecursive),
-        // `[styles] tailwind` names the Tailwind CLI.
-        ("coldforge.toml", RecursiveMode::NonRecursive),
-    ];
-    for (name, mode) in targets {
-        let path = project.join(name);
-        if path.exists() {
-            watcher
-                .watch(&path, mode)
-                .map_err(|error| format!("cannot watch {}: {error}", path.display()))?;
-        }
+        Ok(())
     }
-    Ok(watcher)
+}
+
+/// Whether a changed `path` can change the build: inside a watched folder, or one of the
+/// watched folders and files themselves. Other entries at the top of the project (`target/`,
+/// `Cargo.lock`, `.git/`) and editor scratch files are not.
+fn is_input(path: &Path, project: &Path) -> bool {
+    if is_scratch(path) {
+        return false;
+    }
+    let Ok(relative) = path.strip_prefix(project) else {
+        return false;
+    };
+    let mut parts = relative.components();
+    let Some(first) = parts.next().and_then(|part| part.as_os_str().to_str()) else {
+        return false;
+    };
+    let nested = parts.next().is_some();
+    WATCHED_FOLDERS.contains(&first) || (!nested && WATCHED_FILES.contains(&first))
 }
 
 /// Swap, backup and lock files that editors write next to the real one.
@@ -452,13 +562,14 @@ fn is_scratch(path: &Path) -> bool {
 }
 
 /// Accept browser connections and stream events to them.
-async fn serve_events(listener: TcpListener, hub: Arc<Hub>, address: Arc<Address>) {
+async fn serve_events(listener: TcpListener, hub: Arc<Hub>, address: Arc<Mutex<Address>>) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
         };
         let hub = Arc::clone(&hub);
-        let address = Arc::clone(&address);
+        // The app's address when the tab connects: a port change in coldforge.toml moves it.
+        let address = *address.lock().unwrap_or_else(PoisonError::into_inner);
         tokio::spawn(async move {
             // A closed tab ends the stream with a write error, which is expected.
             let _ = stream_events(stream, &hub, &address).await;
@@ -673,6 +784,107 @@ mod tests {
         };
         hub.send(Event::Reload(build.clone()));
         assert_eq!(hub.latest(), Some(Event::Ready(build)));
+    }
+
+    #[test]
+    fn only_build_inputs_at_the_top_of_the_project_count() {
+        let project = Path::new("/work/site");
+        for input in [
+            "app/page.rs",
+            "public",
+            "public/hello.txt",
+            "styles/app.css",
+            "migrations/0002_add_label.sql",
+            "migrations",
+            "coldforge.toml",
+            "Cargo.toml",
+            "build.rs",
+            "islands/src/lib.rs",
+        ] {
+            assert!(is_input(&project.join(input), project), "{input}");
+        }
+        for other in [
+            "target",
+            "target/debug/site",
+            "Cargo.lock",
+            ".git/index",
+            "data/app.db",
+            "app/.page.rs.swp",
+            "notes/coldforge.toml",
+        ] {
+            assert!(!is_input(&project.join(other), project), "{other}");
+        }
+        assert!(!is_input(Path::new("/elsewhere/app/page.rs"), project));
+    }
+
+    #[test]
+    fn a_new_port_is_followed_but_a_new_host_is_not() {
+        let old = Address(SocketAddr::from((Ipv4Addr::LOCALHOST, 3000)));
+        let moved = Address(SocketAddr::from((Ipv4Addr::LOCALHOST, 3100)));
+        assert_eq!(old.changed_to(moved), Ok(moved));
+        assert_eq!(old.changed_to(old), Ok(old));
+        let everywhere = Address(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 3000)));
+        let error = old.changed_to(everywhere).unwrap_err();
+        assert!(error.contains("start it again"), "{error}");
+    }
+
+    /// The next path the watcher reports that satisfies `wanted`, within a few seconds.
+    async fn next_change(
+        changes: &mut mpsc::UnboundedReceiver<PathBuf>,
+        wanted: impl Fn(&Path) -> bool,
+    ) -> Option<PathBuf> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let path = tokio::time::timeout_at(deadline, changes.recv())
+                .await
+                .ok()??;
+            if wanted(&path) {
+                return Some(path);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_created_while_running_is_seen_and_then_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::absolute(dir.path()).unwrap();
+        std::fs::create_dir(project.join("app")).unwrap();
+        let (tx, mut changes) = mpsc::unbounded_channel();
+        let mut watch = Watch::start(&project, tx).unwrap();
+        assert_eq!(watch.folders, ["app"]);
+
+        // public/ does not exist at startup: creating it with a file is a change.
+        std::fs::create_dir(project.join("public")).unwrap();
+        std::fs::write(project.join("public/hello.txt"), "hello").unwrap();
+        let public = project.join("public");
+        assert!(
+            next_change(&mut changes, |path| path.starts_with(&public))
+                .await
+                .is_some(),
+            "creating public/ was not reported"
+        );
+        watch.refresh().unwrap();
+        assert!(watch.folders.contains(&"public"));
+        while changes.try_recv().is_ok() {}
+
+        // After the refresh, an edit inside it is reported too.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::fs::write(project.join("public/hello.txt"), "hello again").unwrap();
+        let hello = project.join("public/hello.txt");
+        assert!(
+            next_change(&mut changes, |path| path == hello)
+                .await
+                .is_some(),
+            "editing public/hello.txt was not reported"
+        );
+
+        // A coldforge.toml created later is a change as well, and target/ never is.
+        std::fs::create_dir(project.join("target")).unwrap();
+        std::fs::write(project.join("coldforge.toml"), "[server]\nport = 3100\n").unwrap();
+        let config = project.join("coldforge.toml");
+        let target = project.join("target");
+        let seen = next_change(&mut changes, |path| path == config || path == target).await;
+        assert_eq!(seen, Some(config));
     }
 
     #[test]
