@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Mounts the feature-gated handlers in app/probe/route.rs.
+probe = []
+
 [dependencies]
 coldforge = { path = "../../crates/coldforge" }
 serde.workspace = true

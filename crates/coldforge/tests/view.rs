@@ -140,3 +140,37 @@ fn views_nest_and_keep_slots() {
     let filled = outer.fill_slot(view! { "page" });
     assert_eq!(html(filled), "<div><em>inner</em>page</div>");
 }
+
+/// Issue #57: the browser adds a `<tbody>` around rows written straight inside a table, so the
+/// server writes it, and the HTML says what the DOM will hold.
+#[test]
+fn rows_straight_in_a_table_are_written_in_a_tbody() {
+    let count = 3;
+    let view = view! {
+        <table>
+            <thead><tr><th>"n"</th></tr></thead>
+            <tr><td>{count}</td></tr>
+            <tr><td>"b"</td></tr>
+        </table>
+    };
+    assert_eq!(
+        html(view),
+        "<table><thead><tr><th>n</th></tr></thead><tbody><tr><td>3</td></tr><tr><td>b</td></tr></tbody></table>"
+    );
+    let explicit = view! { <table><tbody><tr><td>"a"</td></tr></tbody></table> };
+    assert_eq!(
+        html(explicit),
+        "<table><tbody><tr><td>a</td></tr></tbody></table>"
+    );
+}
+
+/// Issue #55: a textarea's value is its text, escaped, with nothing else in it.
+#[test]
+fn a_textarea_value_is_plain_escaped_text() {
+    let draft = "Dear <team>,\n& more";
+    let view = view! { <textarea name="draft">{draft}</textarea> };
+    assert_eq!(
+        html(view),
+        "<textarea name=\"draft\">Dear &lt;team&gt;,\n&amp; more</textarea>"
+    );
+}

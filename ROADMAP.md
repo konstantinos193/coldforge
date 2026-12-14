@@ -169,6 +169,20 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
 - [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
 - [ ] Accept the hybrid `SecP384r1MLKEM1024` (RFC 10024) once rustls offers it, for clients that want ML-KEM's highest level, as the CIRG advises. rustls 0.23.48 has ML-KEM-1024 only without the classical half.
 
+- [x] Issue sweep, #49 to #75 (14/12/2026): 26 issues fixed in one pull request.
+  - `coldforge new` refuses Rust keywords as names (`gen`, `async`; #49) and `--git` with `--coldforge-path` in either order (#50), before writing anything. Every command answers `--help` and `-h` (#51).
+  - `coldforge dev` watches the project folder itself, so a `public/`, `styles/`, `migrations/` or `coldforge.toml` created while it runs is seen and then watched (#52, #70). The SQLite scaffold's `build.rs` tracks `migrations/` (#53). A port change in `coldforge.toml` moves the app and its readiness check; a bad or taken address keeps the app running, and a host change asks for a restart (#68).
+  - The build script watches `public/`, `styles/` and `coldforge.toml` only when they exist (a missing watched path made every `cargo check` rerun it, #75); `dev`, `build` and `start` pass `COLDFORGE_LAYOUT` so creating one reruns it. Under plain `cargo build`, touch `app/` once after creating one.
+  - `dev`, `build` and `start` take `--bin <name>` and honour `default-run`; with neither, the error lists the binaries (#65).
+  - Islands: `<textarea>{value}</textarea>` writes plain text on the server and binds the `value` property in the browser; mixing text and a value is a compile error (#55). An optional `value`, `checked` or `selected` that becomes `None` clears the property too (#56). Rows written straight inside `<table>` get the `<tbody>` the browser adds, in all three render paths (#57).
+  - Islands script: a click on an SVG icon is replayed on its HTML element (#54); a failed wasm load is forgotten, so the next interaction retries, and the held click is replayed natively (#67). Enhanced forms: each form has its own busy state (`aria-busy`), the last form submitted wins (#66), and the destination's title, description, canonical, Open Graph tags and stylesheets replace the old page's, new stylesheets loaded before the body swaps (#60).
+  - Island props: `i128` and `u128` read back exactly past 64 bits (#72), and `bool`, `i128` and `u128` map keys hydrate (#73).
+  - Styles: comments no longer count as Tailwind directives (#58); relative `url(...)`s are rewritten from `styles/` as the site root (#59); leading `@import`s from every file move to the top of the bundle, and a relative one is a build error (#61).
+  - Router: `app/self/page.rs` is `Route::SelfPage` (#62); a `route.rs` method under `#[cfg]` is mounted under the same condition, and `coldforge routes` shows the condition (#71).
+  - JavaScript modules: the relative-import check reads tokens, so comments and strings that mention `import "./x"` pass (#74). `[profile.cfislands]` keys the app sets win over Coldforge's defaults (#64).
+  - `public/` files answer a single `Range: bytes=` with `206`, `416` past the end, the whole file for several ranges or with `If-Range`, and never compress a part (#69).
+  - Browser tests `fields.mjs` (`/counter/fields`) and `notes.mjs` (`/notes`) cover the island and form fixes, in CI.
+
 ## Later milestones
 
 ### M3: Islands

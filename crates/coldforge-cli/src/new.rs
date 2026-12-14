@@ -155,8 +155,25 @@ fn check_name(name: &str) -> Result<(), String> {
     if reserved.contains(&name) {
         return Err(format!("`{name}` is reserved; pick another project name"));
     }
+    // The library is named `name` with `_` for `-`, and src/main.rs calls `<library>::router()`.
+    let library = name.replace('-', "_");
+    if RUST_KEYWORDS.contains(&library.as_str()) {
+        return Err(format!(
+            "`{name}` is a Rust keyword, so the generated code could not name the crate; \
+             pick another project name"
+        ));
+    }
     Ok(())
 }
+
+/// Every keyword of Rust 2024, strict and reserved. None of them can name a crate in code.
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type",
+    "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "typeof", "unsized", "virtual", "yield",
+];
 
 /// The `coldforge` entries a new project's manifests hold.
 struct Dependencies {
@@ -245,6 +262,7 @@ fn sqlite_files() -> Vec<(&'static str, &'static str)> {
 .env.*
 ",
             ),
+            "build.rs" => (path, SQLITE_BUILD_RS),
             "src/lib.rs" => (path, SQLITE_LIB_RS),
             "src/main.rs" => (path, SQLITE_MAIN_RS),
             "app/page.rs" => (path, SQLITE_PAGE_RS),
@@ -350,6 +368,16 @@ ENTRYPOINT ["/app/server"]
 const BUILD_RS: &str = r#"//! Turns app/ into routes at build time.
 
 fn main() {
+    coldforge::build();
+}
+"#;
+
+/// `sqlx::migrate!()` embeds `migrations/`, so a new or changed migration must rebuild the app.
+const SQLITE_BUILD_RS: &str = r#"//! Turns app/ into routes at build time.
+
+fn main() {
+    // `sqlx::migrate!()` embeds these files: a new or changed migration rebuilds the app.
+    println!("cargo:rerun-if-changed=migrations");
     coldforge::build();
 }
 "#;
@@ -753,6 +781,18 @@ mod tests {
         assert!(check_name("2app").is_err());
         assert!(check_name("my app").is_err());
         assert!(check_name("test").is_err());
+    }
+
+    #[test]
+    fn rust_keywords_are_refused_as_names() {
+        for keyword in ["gen", "async", "fn", "match", "try", "yield", "dyn"] {
+            let error = check_name(keyword).unwrap_err();
+            assert!(error.contains("Rust keyword"), "{keyword}: {error}");
+        }
+        // `-` becomes `_` in the library name, so these are fine.
+        assert!(check_name("gen-site").is_ok());
+        assert!(check_name("async-app").is_ok());
+        assert!(check_name("generate").is_ok());
     }
 
     #[test]

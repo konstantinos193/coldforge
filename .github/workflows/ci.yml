@@ -61,6 +61,8 @@ jobs:
       - run: cargo test --locked --workspace --all-targets
       - run: cargo test --locked --workspace --doc
       - run: cargo test --locked -p coldforge-router --lib --features islands
+      # Handlers under #[cfg] are mounted exactly when compiled: with the feature on as well.
+      - run: cargo test --locked -p coldforge-pipeline-tests --features probe
       # HTTPS with post-quantum key exchange; builds aws-lc, so it runs on every OS.
       - run: cargo test --locked -p coldforge-server --lib --features tls
 
@@ -154,6 +156,8 @@ jobs:
           node booking.mjs http://127.0.0.1:3000
           node enhanced-form.mjs http://127.0.0.1:3000
           node list.mjs http://127.0.0.1:3000
+          node fields.mjs http://127.0.0.1:3000
+          node notes.mjs http://127.0.0.1:3000
       - name: A project from coldforge new --islands hydrates
         run: |
           # rust-cache restores target/, which can hold the app from an earlier run, and

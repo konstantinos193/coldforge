@@ -181,6 +181,9 @@ pub(crate) fn stylesheet(
     if files.is_empty() {
         return Ok(None);
     }
+    // `@import` rules only work before every other rule, so each file's leading imports are
+    // moved to the top of the bundle, in file order.
+    let mut imports = String::new();
     let mut css = String::new();
     let mut tailwind_runs = 0usize;
     for file in &files {
@@ -198,14 +201,21 @@ pub(crate) fn stylesheet(
         let relative = file.strip_prefix(styles).unwrap_or(file);
         let name = relative
             .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/")
-            .replace("*/", "* /");
-        css.push_str(&format!("/* styles/{name} */\n"));
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let label = name.replace("*/", "* /");
+        let (leading, rest) = split_imports(&text);
+        for import in &leading {
+            check_import(import, &name)?;
+            imports.push_str(&format!("/* styles/{label} */\n{import}\n"));
+        }
+        let text = rebase_urls(&rest, &name);
+        css.push_str(&format!("/* styles/{label} */\n"));
         css.push_str(&text);
         if !text.ends_with('\n') {
             css.push('\n');
         }
     }
+    let css = imports + &css;
     let digest = sha256_hex(css.as_bytes());
     let hash = &digest[..16];
     let target = out_dir.join("coldforge_styles.css");
@@ -326,10 +336,281 @@ fn find_on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Where the CSS comment that starts at `start` (on `/*`) ends: just after its `*/`, or the end
+/// of the text when it is never closed.
+fn comment_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 2;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            return i + 2;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Where the CSS string that starts at `start` (on its quote) ends: just after the closing
+/// quote, or at the line break or end that leaves it unclosed.
+fn string_end(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            byte if byte == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn is_comment_start(bytes: &[u8], i: usize) -> bool {
+    bytes.get(i) == Some(&b'/') && bytes.get(i + 1) == Some(&b'*')
+}
+
+/// `css` with every comment blanked out (line breaks kept, so lines still line up). Comment
+/// markers inside strings are text, not comments.
+fn without_comments(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => i = string_end(bytes, i),
+            _ if is_comment_start(bytes, i) => {
+                let end = comment_end(bytes, i);
+                out.push_str(&css[copied..i]);
+                out.extend(
+                    css[i..end]
+                        .chars()
+                        .map(|c| if c == '\n' { '\n' } else { ' ' }),
+                );
+                copied = end;
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&css[copied..]);
+    out
+}
+
+/// Whether `bytes` at `at` starts with the at-keyword `keyword` (like `@import`), as a whole
+/// word and in any case.
+fn at_keyword(bytes: &[u8], at: usize, keyword: &str) -> bool {
+    let end = at + keyword.len();
+    bytes
+        .get(at..end)
+        .is_some_and(|word| word.eq_ignore_ascii_case(keyword.as_bytes()))
+        && !bytes
+            .get(end)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_')
+}
+
+/// Where the at-rule starting at `start` ends, skipping strings, comments and brackets: just
+/// after its `;` with `true`, or at its `{` (a block, not a statement) with `false`.
+fn statement_end(bytes: &[u8], start: usize) -> (usize, bool) {
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => i = string_end(bytes, i),
+            _ if is_comment_start(bytes, i) => i = comment_end(bytes, i),
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b';' if depth == 0 => return (i + 1, true),
+            b'{' if depth == 0 => return (i, false),
+            _ => i += 1,
+        }
+    }
+    (bytes.len(), true)
+}
+
+/// The `@import` rules at the start of a stylesheet, and the stylesheet without them.
+///
+/// Leading means before any other rule: only whitespace, comments, `@charset` and `@layer`
+/// statements may come first, as in CSS itself. An `@import` after a rule is left where it
+/// is (browsers ignore it there too).
+fn split_imports(css: &str) -> (Vec<String>, String) {
+    let bytes = css.as_bytes();
+    let mut imports = Vec::new();
+    let mut rest = String::with_capacity(css.len());
+    let mut copied = 0;
+    let mut i = 0;
+    loop {
+        while i < bytes.len() {
+            if bytes[i].is_ascii_whitespace() {
+                i += 1;
+            } else if is_comment_start(bytes, i) {
+                i = comment_end(bytes, i);
+            } else {
+                break;
+            }
+        }
+        if at_keyword(bytes, i, "@import") {
+            let (end, _) = statement_end(bytes, i);
+            imports.push(css[i..end].trim().to_owned());
+            rest.push_str(&css[copied..i]);
+            copied = end;
+            i = end;
+        } else if at_keyword(bytes, i, "@charset") || at_keyword(bytes, i, "@layer") {
+            match statement_end(bytes, i) {
+                (end, true) => i = end,
+                (_, false) => break,
+            }
+        } else {
+            break;
+        }
+    }
+    rest.push_str(&css[copied..]);
+    (imports, rest)
+}
+
+/// The URL an `@import` rule loads: its string, or the inside of its `url(...)`.
+fn import_url(import: &str) -> &str {
+    let rest = import
+        .get("@import".len()..)
+        .unwrap_or_default()
+        .trim_start();
+    let (rest, closer) = match rest.get(..4) {
+        Some(head) if head.eq_ignore_ascii_case("url(") => (rest[4..].trim_start(), Some(')')),
+        _ => (rest, None),
+    };
+    match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next().unwrap_or_default(),
+        _ => match closer {
+            Some(closer) => rest.split(closer).next().unwrap_or_default().trim(),
+            None => "",
+        },
+    }
+}
+
+/// Whether a CSS URL does not depend on where the stylesheet is: it has a scheme
+/// (`https:`, `data:`), starts with `/` (from the site root, or `//` for another host), or is
+/// only a fragment (`#icon`, a reference within the document).
+fn is_absolute_url(url: &str) -> bool {
+    let scheme = url.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    scheme || url.starts_with('/') || url.starts_with('#') || url.is_empty()
+}
+
+/// Refuse an `@import` that cannot work from the bundle. The bundle is one file served from
+/// `/_cf/`, so a relative URL would resolve there; and every stylesheet in `styles/` is in the
+/// bundle already.
+fn check_import(import: &str, name: &str) -> Result<(), RouterError> {
+    let url = import_url(import);
+    if is_absolute_url(url) {
+        return Ok(());
+    }
+    Err(RouterError::new(format!(
+        "styles/{name}: `{import}` uses a relative URL, which cannot work from the bundled \
+         stylesheet. Every .css file in styles/ is already in the bundle, so remove the import; \
+         for a file in public/, import it from the site root, like `@import \"/{url}\";`"
+    )))
+}
+
+/// `url` resolved against the folder of `styles/<name>` as if `styles/` were the site root:
+/// in `styles/pages/card.css`, `../images/card.png` is `/images/card.png` and `icon.svg` is
+/// `/pages/icon.svg`. A query or fragment is kept. Climbing above the root stops there, as in
+/// a browser.
+fn rebase_url(url: &str, name: &str) -> String {
+    let split = url.find(['?', '#']).unwrap_or(url.len());
+    let (path, suffix) = url.split_at(split);
+    let mut parts: Vec<&str> = name.split('/').collect();
+    parts.pop();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let mut out = format!("/{}", parts.join("/"));
+    if path.ends_with('/') && !out.ends_with('/') {
+        out.push('/');
+    }
+    out.push_str(suffix);
+    out
+}
+
+/// `css` from `styles/<name>` with every relative `url(...)` rewritten from the site root (see
+/// [`rebase_url`]), since the bundle is served from `/_cf/` and relative URLs would otherwise
+/// resolve there. Absolute URLs, fragments, `data:` URLs and anything in comments or strings
+/// outside `url(...)` are left alone.
+fn rebase_urls(css: &str, name: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => i = string_end(bytes, i),
+            _ if is_comment_start(bytes, i) => i = comment_end(bytes, i),
+            b'u' | b'U'
+                if bytes
+                    .get(i..i + 4)
+                    .is_some_and(|word| word.eq_ignore_ascii_case(b"url("))
+                    && !i
+                        .checked_sub(1)
+                        .and_then(|before| bytes.get(before))
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_') =>
+            {
+                let mut start = i + 4;
+                while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
+                    start += 1;
+                }
+                let (value, value_end, end) = match bytes.get(start) {
+                    Some(&quote @ (b'"' | b'\'')) => {
+                        let close = string_end(bytes, start);
+                        if close < start + 2 || bytes.get(close - 1) != Some(&quote) {
+                            // An unclosed string: leave it as written.
+                            i = close.max(i + 4);
+                            continue;
+                        }
+                        let inner_end = close - 1;
+                        let end = css[close..].find(')').map_or(close, |at| close + at + 1);
+                        (&css[start + 1..inner_end], inner_end, end)
+                    }
+                    _ => {
+                        let close = css[start..].find(')').map_or(bytes.len(), |at| start + at);
+                        let value = css[start..close].trim_end();
+                        (value, start + value.len(), (close + 1).min(bytes.len()))
+                    }
+                };
+                let value_start = value_end - value.len();
+                if !is_absolute_url(value) && !value.contains('\\') {
+                    out.push_str(&css[copied..value_start]);
+                    out.push_str(&rebase_url(value, name));
+                    copied = value_end;
+                }
+                i = end.max(i + 4);
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&css[copied..]);
+    out
+}
+
 /// Whether a stylesheet is a Tailwind entry: it imports Tailwind (`@import "tailwindcss"` or
-/// `@import "tailwindcss/utilities"`, v4) or uses a v3 directive (`@tailwind base;`).
+/// `@import "tailwindcss/utilities"`, v4) or uses a v3 directive (`@tailwind base;`). Lines in
+/// comments do not count.
 pub(crate) fn is_tailwind_entry(css: &str) -> bool {
-    css.lines().any(|line| {
+    without_comments(css).lines().any(|line| {
         let line = line.trim_start();
         if let Some(rest) = line.strip_prefix("@import") {
             let rest = rest.trim_start();
@@ -612,6 +893,162 @@ mod tests {
         assert!(!is_tailwind_entry("/* @import \"tailwindcss\" */ a {}"));
         assert!(!is_tailwind_entry(".tailwind { color: red }"));
         assert!(!is_tailwind_entry("@tailwindish x;"));
+    }
+
+    #[test]
+    fn tailwind_directives_inside_comments_do_not_count() {
+        // Issue #58: a plain stylesheet with a commented-out directive needs no Tailwind CLI.
+        let commented = "/*\n@import \"tailwindcss\";\n*/\nbody { color: black; }\n";
+        assert!(!is_tailwind_entry(commented));
+        assert!(!is_tailwind_entry("/* a */\n/*\n@tailwind base;\n*/\n"));
+        // An active directive after a comment still counts.
+        assert!(is_tailwind_entry("/* theme */\n@import \"tailwindcss\";\n"));
+        assert!(is_tailwind_entry("/*\n notes\n*/\n@tailwind utilities;"));
+        // Comment markers inside a string are text.
+        assert!(is_tailwind_entry(
+            ".a::before { content: \"/*\"; }\n@tailwind base;\n"
+        ));
+
+        let root = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let styles = root.path().join("styles");
+        write(&styles, "app.css", commented);
+        assert!(!uses_tailwind(&styles));
+        // No binary anywhere, and the build still works.
+        let (_, _) = stylesheet(&styles, out.path(), &Tools::default())
+            .unwrap()
+            .unwrap();
+    }
+
+    fn bundle(files: &[(&str, &str)]) -> Result<String, RouterError> {
+        let root = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let styles = root.path().join("styles");
+        for (name, css) in files {
+            write(&styles, name, css);
+        }
+        stylesheet(&styles, out.path(), &Tools::default())?;
+        Ok(std::fs::read_to_string(out.path().join("coldforge_styles.css")).unwrap())
+    }
+
+    #[test]
+    fn imports_from_later_files_move_to_the_top_of_the_bundle() {
+        // Issue #61: an @import after a style rule is ignored by browsers.
+        let css = bundle(&[
+            ("00-base.css", "body { color: red; }\n"),
+            (
+                "10-fonts.css",
+                "/* fonts */\n@import url(\"https://fonts.example/inter.css\");\n\
+                 @import '/print.css' print;\nh1 { font-family: Inter; }\n",
+            ),
+        ])
+        .unwrap();
+        let first_rule = css.find("body {").unwrap();
+        for import in [
+            "@import url(\"https://fonts.example/inter.css\");",
+            "@import '/print.css' print;",
+        ] {
+            let at = css
+                .find(import)
+                .unwrap_or_else(|| panic!("{import} lost: {css}"));
+            assert!(at < first_rule, "{import} is after a rule: {css}");
+        }
+        assert_eq!(css.matches("@import").count(), 2, "{css}");
+        assert!(css.contains("h1 { font-family: Inter; }"), "{css}");
+        // In file order, each labelled with its file.
+        assert!(
+            css.starts_with("/* styles/10-fonts.css */\n@import url("),
+            "{css}"
+        );
+    }
+
+    #[test]
+    fn imports_after_charset_and_layer_statements_are_still_leading() {
+        let (imports, rest) = split_imports(
+            "@charset \"utf-8\";\n@layer base, theme;\n@import \"https://x.example/a.css\" layer(base);\n\
+             a { b: c }\n@import \"https://x.example/late.css\";\n",
+        );
+        assert_eq!(
+            imports,
+            ["@import \"https://x.example/a.css\" layer(base);"]
+        );
+        assert!(rest.contains("@layer base, theme;"), "{rest}");
+        // An import after a rule is not leading; it stays where it is.
+        assert!(
+            rest.contains("@import \"https://x.example/late.css\";"),
+            "{rest}"
+        );
+        // A layer block is a rule: imports after it are not leading.
+        let (imports, _) = split_imports("@layer x { a {} }\n@import \"/a.css\";");
+        assert!(imports.is_empty());
+    }
+
+    #[test]
+    fn a_relative_import_is_refused_with_how_to_fix_it() {
+        let error = bundle(&[("app.css", "@import \"reset.css\";\na {}\n")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("styles/app.css"), "{error}");
+        assert!(error.contains("@import \"/reset.css\""), "{error}");
+        for fine in [
+            "@import \"/reset.css\";",
+            "@import url(//cdn.example/x.css);",
+            "@import url( 'https://cdn.example/x.css' ) screen;",
+        ] {
+            assert!(bundle(&[("app.css", fine)]).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
+    fn relative_urls_resolve_as_if_styles_were_the_site_root() {
+        // Issue #59: the bundle is served from /_cf/, so relative URLs are rewritten.
+        let css = bundle(&[
+            (
+                "app.css",
+                ".hero { background: url(images/hero.png); }\n\
+                 @font-face { src: url(\"fonts/inter.woff2?v=2\") format(\"woff2\"); }\n",
+            ),
+            (
+                "pages/card.css",
+                ".card { background: url('../images/card.png'); }\n\
+                 .icon { mask: URL( icons/x.svg#mark ); }\n\
+                 .up { background: url(../../../../top.png); }\n",
+            ),
+        ])
+        .unwrap();
+        for expected in [
+            "url(/images/hero.png)",
+            "url(\"/fonts/inter.woff2?v=2\")",
+            "url('/images/card.png')",
+            "URL( /pages/icons/x.svg#mark )",
+            "url(/top.png)",
+        ] {
+            assert!(css.contains(expected), "{expected} missing: {css}");
+        }
+    }
+
+    #[test]
+    fn absolute_urls_comments_and_strings_are_left_alone() {
+        let source = ".a { background: url(/images/a.png); }\n\
+                      .b { background: url(https://cdn.example/b.png); }\n\
+                      .c { background: url(data:image/png;base64,AAAA); }\n\
+                      .d { fill: url(#gradient); }\n\
+                      /* url(images/commented.png) */\n\
+                      .e::before { content: \"url(images/text.png)\"; }\n\
+                      .f { background: myurl(images/f.png); }\n";
+        assert_eq!(rebase_urls(source, "app.css"), source);
+    }
+
+    #[test]
+    fn rebased_urls_keep_queries_and_fragments() {
+        assert_eq!(rebase_url("a.png", "app.css"), "/a.png");
+        assert_eq!(rebase_url("./a.png", "x/y/app.css"), "/x/y/a.png");
+        assert_eq!(
+            rebase_url("../a.png?v=1#f", "x/y/app.css"),
+            "/x/a.png?v=1#f"
+        );
+        assert_eq!(rebase_url("../../../a.png", "x/app.css"), "/a.png");
+        assert_eq!(rebase_url("dir/", "app.css"), "/dir/");
     }
 
     fn fake_cli(dir: &Path) -> PathBuf {

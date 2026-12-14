@@ -1,0 +1,5 @@
+error: a <textarea> holds its text as one value: write either text literals or a single {value} inside it, such as <textarea>{format!("...")}</textarea>
+ --> tests/ui/fail/textarea_mixed.rs:5:31
+  |
+5 |     let _ = view! { <textarea>"Dear " {name}</textarea> };
+  |                               ^^^^^^^

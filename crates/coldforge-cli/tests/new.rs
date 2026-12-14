@@ -222,6 +222,87 @@ fn unknown_commands_and_extra_arguments_fail() {
 }
 
 #[test]
+fn every_command_prints_its_help_without_touching_a_project() {
+    // An empty folder: no app/, no Cargo.toml. Help must not look for either.
+    let empty = tempfile::tempdir().unwrap();
+    for command in ["new", "dev", "build", "start", "routes"] {
+        for flag in ["--help", "-h"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_coldforge"))
+                .args([command, flag])
+                .current_dir(empty.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{command} {flag}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                help.starts_with(&format!("Usage: coldforge {command}")),
+                "{command} {flag}: {help}"
+            );
+        }
+    }
+    // `new my-app --help` prints help too, and creates nothing.
+    let output = new(&empty.path().join("my-app"), &["--help"]);
+    assert!(output.status.success());
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn new_refuses_git_and_a_local_path_together_in_either_order() {
+    let parent = tempfile::tempdir().unwrap();
+    let coldforge = coldforge_crate();
+    let local = coldforge.to_str().unwrap();
+    for (index, flags) in [
+        ["--git", "--coldforge-path", local],
+        ["--coldforge-path", local, "--git"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let project = parent.path().join(format!("source-{index}"));
+        let output = new(&project, flags);
+        assert!(!output.status.success(), "{flags:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--git and --coldforge-path"), "{stderr}");
+        assert!(!project.exists(), "{flags:?} wrote {}", project.display());
+    }
+}
+
+#[test]
+fn new_refuses_rust_keywords_before_writing() {
+    let parent = tempfile::tempdir().unwrap();
+    for name in ["gen", "async", "fn"] {
+        let project = parent.path().join(name);
+        let output = new(&project, &[]);
+        assert!(!output.status.success(), "{name}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Rust keyword"), "{name}: {stderr}");
+        assert!(!project.exists(), "{name}");
+    }
+}
+
+#[test]
+fn sqlite_build_script_tracks_migrations() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("notes");
+    assert!(new(&project, &["--db", "sqlite"]).status.success());
+    let build = std::fs::read_to_string(project.join("build.rs")).unwrap();
+    assert!(
+        build.contains(r#"println!("cargo:rerun-if-changed=migrations");"#),
+        "{build}"
+    );
+    assert!(build.contains("coldforge::build();"), "{build}");
+    // Without a database there are no migrations to track.
+    let plain = parent.path().join("plain");
+    assert!(new(&plain, &[]).status.success());
+    let build = std::fs::read_to_string(plain.join("build.rs")).unwrap();
+    assert!(!build.contains("migrations"), "{build}");
+}
+
+#[test]
 fn new_with_islands_compiles_as_generated() {
     let parent = tempfile::tempdir().unwrap();
     let project = parent.path().join("my-app");

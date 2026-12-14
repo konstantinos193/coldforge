@@ -39,14 +39,20 @@ fn cargo() -> std::ffi::OsString {
 
 /// Build the project in `project` and return the path of its binary.
 ///
+/// The binary is `bin` when given, else the package's `default-run`, else its only binary.
+///
 /// The compiler's messages go to this process's stderr as cargo prints them, in colour, and are
 /// also kept (without colours) for [`BuildError::Compile`].
 ///
 /// # Errors
 ///
 /// See [`BuildError`].
-pub fn build(project: &Path, profile: Profile) -> Result<PathBuf, BuildError> {
+pub fn build(project: &Path, profile: Profile, bin: Option<&str>) -> Result<PathBuf, BuildError> {
     let manifest = project.join("Cargo.toml");
+    let bin = match bin {
+        Some(bin) => Some(bin.to_owned()),
+        None => default_run(project),
+    };
     let mut command = Command::new(cargo());
     // Run from the project so the compiler names files as app/page.rs, not by full path.
     command
@@ -56,11 +62,19 @@ pub fn build(project: &Path, profile: Profile) -> Result<PathBuf, BuildError> {
         .arg("Cargo.toml")
         .arg("--message-format=json-render-diagnostics")
         .arg("--color=always")
+        // Which optional inputs exist, so the build script runs again when one appears.
+        .env(
+            coldforge_router::LAYOUT_ENV,
+            coldforge_router::layout(project),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if profile == Profile::Release {
         command.arg("--release");
+    }
+    if let Some(bin) = &bin {
+        command.arg("--bin").arg(bin);
     }
     let mut child = command
         .spawn()
@@ -100,10 +114,49 @@ pub fn build(project: &Path, profile: Profile) -> Result<PathBuf, BuildError> {
     executable(&messages, &manifest)
 }
 
+/// The package's `default-run`, read through `cargo metadata`. `None` when it is not set or
+/// cargo cannot say, in which case the build itself reports the problem.
+fn default_run(project: &Path) -> Option<String> {
+    let output = Command::new(cargo())
+        .current_dir(project)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            "Cargo.toml",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let metadata = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?;
+    default_run_in(&metadata, &project.join("Cargo.toml"))
+}
+
+/// `default_run` of the package at `manifest`, from `cargo metadata` output.
+fn default_run_in(metadata: &serde_json::Value, manifest: &Path) -> Option<String> {
+    metadata["packages"].as_array()?.iter().find(|package| {
+        package["manifest_path"]
+            .as_str()
+            .is_some_and(|path| same_file(Path::new(path), manifest))
+    })?["default_run"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    canonical(a) == canonical(b)
+}
+
 /// The binary built for `manifest`, from cargo's JSON messages.
 fn executable(messages: &str, manifest: &Path) -> Result<PathBuf, BuildError> {
-    let manifest = std::fs::canonicalize(manifest).unwrap_or_else(|_| manifest.to_owned());
-    let mut found: Vec<PathBuf> = Vec::new();
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
     for line in messages.lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -116,22 +169,27 @@ fn executable(messages: &str, manifest: &Path) -> Result<PathBuf, BuildError> {
         };
         let ours = message["manifest_path"]
             .as_str()
-            .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)))
-            .is_some_and(|path| path == manifest);
-        if ours && !found.iter().any(|path| path == Path::new(executable)) {
-            found.push(PathBuf::from(executable));
+            .is_some_and(|path| same_file(Path::new(path), manifest));
+        if ours && !found.iter().any(|(_, path)| path == Path::new(executable)) {
+            let name = message["target"]["name"].as_str().unwrap_or("?").to_owned();
+            found.push((name, PathBuf::from(executable)));
         }
     }
-    match found.len() {
-        1 => Ok(found.remove(0)),
-        0 => Err(BuildError::NoBinary(format!(
+    match found.as_slice() {
+        [(_, one)] => Ok(one.clone()),
+        [] => Err(BuildError::NoBinary(format!(
             "{} builds no binary: add src/main.rs that calls coldforge::serve",
             manifest.display()
         ))),
-        _ => Err(BuildError::NoBinary(format!(
-            "{} builds several binaries; keep one so coldforge knows which to run",
-            manifest.display()
-        ))),
+        several => {
+            let names: Vec<&str> = several.iter().map(|(name, _)| name.as_str()).collect();
+            Err(BuildError::NoBinary(format!(
+                "{} builds several binaries ({}); pass --bin <name>, or set `default-run` \
+                 under [package] in Cargo.toml, so coldforge knows which one is the server",
+                manifest.display(),
+                names.join(", ")
+            )))
+        }
     }
 }
 
@@ -199,6 +257,50 @@ mod tests {
         let found = executable(&messages, &manifest).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(found, PathBuf::from("/t/debug/app"));
         assert!(executable("", &manifest).is_err());
+    }
+
+    #[test]
+    fn several_binaries_are_listed_by_name() {
+        let dir = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(&manifest, "").unwrap_or_else(|error| panic!("{error}"));
+        let artifact = |name: &str| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "manifest_path": manifest,
+                "target": { "name": name },
+                "executable": format!("/t/debug/{name}"),
+            })
+        };
+        let messages = format!("{}\n{}\n", artifact("site"), artifact("admin"));
+        let error = executable(&messages, &manifest)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("(site, admin)"), "{error}");
+        assert!(
+            error.contains("--bin") && error.contains("default-run"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn default_run_is_read_from_this_package_only() {
+        let dir = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(&manifest, "").unwrap_or_else(|error| panic!("{error}"));
+        let metadata = serde_json::json!({ "packages": [
+            { "manifest_path": "/elsewhere/Cargo.toml", "default_run": "other" },
+            { "manifest_path": manifest, "default_run": "site" },
+        ]});
+        assert_eq!(
+            default_run_in(&metadata, &manifest).as_deref(),
+            Some("site")
+        );
+        let unset = serde_json::json!({ "packages": [
+            { "manifest_path": manifest, "default_run": null },
+        ]});
+        assert_eq!(default_run_in(&unset, &manifest), None);
     }
 
     #[test]

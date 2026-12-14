@@ -121,9 +121,9 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 
 **Styles and files** ([styles and Tailwind](https://coldforge.app/docs/configuration#styles))
 
-- Every `.css` in `styles/` is joined into one hashed, immutable stylesheet, linked by `<Head />`.
+- Every `.css` in `styles/` is joined into one hashed, immutable stylesheet, linked by `<Head />`. Relative `url(...)`s resolve as if `styles/` were the site root, so `styles/pages/card.css` reaches `public/images/card.png` with `url(../images/card.png)` (or `url(/images/card.png)` from anywhere). Leading `@import`s move to the top of the bundle; a relative `@import` is a build error, since every file in `styles/` is in the bundle already.
 - Tailwind v3 and v4 compile at build time with Tailwind's standalone CLI. Coldforge never downloads it; it uses `COLDFORGE_TAILWIND`, `[styles] tailwind` in `coldforge.toml`, or `tailwindcss` on `PATH`.
-- `public/` is embedded in the binary and served with ETags. Nothing is read from disk at runtime.
+- `public/` is embedded in the binary and served with ETags and single byte ranges (`206`), so audio and video can seek. Nothing is read from disk at runtime.
 
 **Secure by default** ([post-quantum HTTPS](https://coldforge.app/docs/encryption), [deploying](https://coldforge.app/docs/deploying))
 
@@ -141,6 +141,7 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 
 - `coldforge dev` rebuilds on save, reloads the browser, and keeps the last good build running when one fails.
 - `coldforge build` makes one binary with every asset inside; `coldforge new` also writes a distroless Dockerfile.
+- A package with several binaries picks its server with `--bin <name>` on `dev`, `build` and `start`, or Cargo's `default-run`. Every command answers `--help`.
 - `coldforge.toml` plus environment overrides, `GET /_cf/health` for liveness, graceful shutdown. Production refuses to start without `COLDFORGE_SECRET`.
 
 ## Principles

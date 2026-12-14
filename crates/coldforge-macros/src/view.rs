@@ -221,8 +221,25 @@ impl Generator {
         }
 
         let raw_text = RAW_TEXT_ELEMENTS.contains(&name.as_str());
-        for child in &element.children {
-            self.node(child, raw_text);
+        if name == "textarea" {
+            self.textarea(element);
+        } else if name == "table" {
+            for part in table_parts(&element.children) {
+                match part {
+                    TablePart::Rows(rows) => {
+                        self.push_static("<tbody>");
+                        for row in rows {
+                            self.node(row, false);
+                        }
+                        self.push_static("</tbody>");
+                    }
+                    TablePart::Other(node) => self.node(node, false),
+                }
+            }
+        } else {
+            for child in &element.children {
+                self.node(child, raw_text);
+            }
         }
         self.push_static("</");
         self.push_static(&name);
@@ -289,6 +306,32 @@ impl Generator {
                     }
                 }
             }
+        }
+    }
+
+    /// A `<textarea>`'s content is its value: the browser reads it as text, so a dynamic part
+    /// is written without markers (they would show in the field), and an island binds it as the
+    /// `value` property instead.
+    fn textarea(&mut self, element: &NodeElement<rstml::Infallible>) {
+        match textarea_content(&element.children) {
+            Ok(TextareaContent::Text(nodes)) => {
+                for node in nodes {
+                    self.node(node, false);
+                }
+            }
+            Ok(TextareaContent::Value(block)) => {
+                let span = block.span();
+                let value = match closure(block) {
+                    Some(closure) => {
+                        quote_spanned! {span=> ::coldforge::__private::view::call(#closure) }
+                    }
+                    None => block_expr(block),
+                };
+                self.push_code(quote_spanned! {span=>
+                    ::coldforge::__private::view::Render::render(&#value, &mut __cf_out);
+                });
+            }
+            Err(span) => self.error(span, TEXTAREA_MIXED),
         }
     }
 
@@ -514,6 +557,35 @@ impl Hydrator {
     fn items(&mut self, nodes: &[Node]) -> Vec<Item> {
         let mut flat = Vec::new();
         flatten(nodes, &mut flat);
+        self.items_of(flat)
+    }
+
+    /// The children of a `<table>`: rows written straight inside it are in the `<tbody>` the
+    /// browser puts around them, as the server writes it.
+    fn table_items(&mut self, nodes: &[Node]) -> Vec<Item> {
+        let mut items = Vec::new();
+        let mut others = Vec::new();
+        for part in table_parts(nodes) {
+            match part {
+                TablePart::Other(node) => others.push(node),
+                TablePart::Rows(rows) => {
+                    items.extend(self.items_of(std::mem::take(&mut others)));
+                    let children = self.items_of(rows);
+                    let dynamic = children.iter().any(Item::dynamic);
+                    items.push(Item::Element {
+                        attributes: Vec::new(),
+                        events: Vec::new(),
+                        children,
+                        dynamic,
+                    });
+                }
+            }
+        }
+        items.extend(self.items_of(others));
+        items
+    }
+
+    fn items_of(&mut self, flat: Vec<&Node>) -> Vec<Item> {
         let mut items = Vec::new();
         // Adjacent text, with only comments between, is one text node in the browser.
         let mut text = String::new();
@@ -626,6 +698,26 @@ impl Hydrator {
             || RAW_TEXT_ELEMENTS.contains(&name.as_str())
         {
             Vec::new()
+        } else if name == "textarea" {
+            // Its text is its value, bound as the `value` property: no nodes to walk.
+            if let Ok(TextareaContent::Value(block)) = textarea_content(&element.children) {
+                let variable = self.variable();
+                let span = block.span();
+                let value = match closure(block) {
+                    Some(closure) => quote_spanned! {span=>
+                        ::coldforge::__private::island::reactive(#closure)
+                    },
+                    None => block_argument(block),
+                };
+                self.evals.push(quote_spanned! {span=>
+                    let #variable =
+                        ::coldforge::__private::island::dom::HydrateAttribute::prepare(#value, "value");
+                });
+                attributes.push(variable);
+            }
+            Vec::new()
+        } else if name == "table" {
+            self.table_items(&element.children)
         } else {
             self.items(&element.children)
         };
@@ -684,7 +776,31 @@ fn static_markup(nodes: &[Node], raw_text: bool, out: &mut String) {
                     continue;
                 }
                 let raw = RAW_TEXT_ELEMENTS.contains(&name.as_str());
-                static_markup(&element.children, raw, out);
+                if name == "textarea" {
+                    // A `{value}` is set as the `value` property once the element exists.
+                    if let Ok(TextareaContent::Text(nodes)) = textarea_content(&element.children) {
+                        for node in nodes {
+                            static_markup(std::slice::from_ref(node), false, out);
+                        }
+                    }
+                } else if name == "table" {
+                    for part in table_parts(&element.children) {
+                        match part {
+                            TablePart::Rows(rows) => {
+                                out.push_str("<tbody>");
+                                for row in rows {
+                                    static_markup(std::slice::from_ref(row), false, out);
+                                }
+                                out.push_str("</tbody>");
+                            }
+                            TablePart::Other(node) => {
+                                static_markup(std::slice::from_ref(node), false, out);
+                            }
+                        }
+                    }
+                } else {
+                    static_markup(&element.children, raw, out);
+                }
                 out.push_str("</");
                 out.push_str(&name);
                 out.push('>');
@@ -702,6 +818,62 @@ fn static_markup(nodes: &[Node], raw_text: bool, out: &mut String) {
             Node::Doctype(_) | Node::Comment(_) | Node::RawText(_) | Node::Custom(_) => {}
         }
     }
+}
+
+const TEXTAREA_MIXED: &str = "a <textarea> holds its text as one value: write either text \
+                              literals or a single {value} inside it, such as \
+                              <textarea>{format!(\"...\")}</textarea>";
+
+/// What a `<textarea>` holds.
+enum TextareaContent<'a> {
+    /// Only text literals (or nothing): static.
+    Text(Vec<&'a Node>),
+    /// One `{value}`: its text is the field's value.
+    Value(&'a syn::Block),
+}
+
+/// The content of a `<textarea>`, or the span of its first child when it mixes text with a
+/// value, or holds elements, which a textarea cannot.
+fn textarea_content(children: &[Node]) -> Result<TextareaContent<'_>, Span> {
+    let mut flat = Vec::new();
+    flatten(children, &mut flat);
+    if let [Node::Block(NodeBlock::ValidBlock(block))] = flat.as_slice() {
+        return Ok(TextareaContent::Value(block));
+    }
+    if flat
+        .iter()
+        .all(|node| matches!(node, Node::Text(_) | Node::Block(NodeBlock::Invalid { .. })))
+    {
+        return Ok(TextareaContent::Text(flat));
+    }
+    Err(flat
+        .first()
+        .map_or_else(Span::call_site, |node| node.span()))
+}
+
+/// A child of a `<table>`, with rows written straight inside it grouped.
+enum TablePart<'a> {
+    /// `<tr>`s next to each other: the browser puts them in a `<tbody>` of their own.
+    Rows(Vec<&'a Node>),
+    /// Anything else, as it is.
+    Other(&'a Node),
+}
+
+/// The children of a `<table>`, as the browser's parser nests them: each run of `<tr>`
+/// written straight inside it is in an implied `<tbody>`.
+fn table_parts(children: &[Node]) -> Vec<TablePart<'_>> {
+    let mut flat = Vec::new();
+    flatten(children, &mut flat);
+    let mut parts: Vec<TablePart<'_>> = Vec::new();
+    for node in flat {
+        let row = matches!(node, Node::Element(element) if element.name().to_string() == "tr");
+        match parts.last_mut() {
+            Some(TablePart::Rows(rows)) if row => rows.push(node),
+            _ if row => parts.push(TablePart::Rows(vec![node])),
+            _ => parts.push(TablePart::Other(node)),
+        }
+    }
+    parts
 }
 
 /// Fragments flattened and comments dropped: the sibling nodes the server writes, in order.

@@ -895,7 +895,8 @@ pub fn attr(element: &Element, part: AttributePart) {
 }
 
 /// A value an attribute can take in the browser: `true` and `false` add and remove it, `None`
-/// removes it, anything else sets it as text.
+/// removes it (and empties `value`, or unsets `checked` and `selected`), anything else sets it
+/// as text.
 ///
 /// `value`, `checked` and `selected` are set as properties, which is what the page shows; the
 /// attributes only hold the initial state.
@@ -951,6 +952,16 @@ impl<T: AttributeValue> AttributeValue for Option<T> {
         match self {
             Some(value) => value.apply(element, name),
             None => {
+                // The page shows the property, not the attribute: clear it too, or a value set
+                // or typed earlier would stay in the field.
+                if is_property(name) {
+                    let cleared = if name == "value" {
+                        JsValue::from_str("")
+                    } else {
+                        JsValue::FALSE
+                    };
+                    set(element, name, &cleared, None);
+                }
                 let _ = element.remove_attribute(name);
             }
         }
