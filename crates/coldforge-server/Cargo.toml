@@ -33,7 +33,7 @@ subtle.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 # Already in the tree through axum. `serve()` drives connections with it directly, plain or TLS,
 # so both get the same header timeout and size limits.
-hyper-util = { version = "=0.1.21", features = ["server-auto", "server-graceful", "service", "tokio", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["server-auto", "server-graceful", "service", "tokio", "http1"] }
 # Already in the tree through axum: the body wrapper that counts a connection's requests in flight.
 http-body = "=1.1.0"
 toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
