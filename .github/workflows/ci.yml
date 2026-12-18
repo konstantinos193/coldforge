@@ -76,6 +76,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features tls -- -D warnings
+      - run: cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features redis -- -D warnings
       - run: cargo clippy --locked -p coldforge-router --all-targets --features islands -- -D warnings
       # The browser side of islands: what `view!` and `#[island]` generate for wasm.
       - run: cargo clippy --locked -p coldforge-island -p hello-islands --target wasm32-unknown-unknown -- -D warnings
@@ -111,6 +112,13 @@ jobs:
       - run: cargo test --locked -p coldforge-pipeline-tests --features probe
       # HTTPS with post-quantum key exchange; builds aws-lc, so it runs on every OS.
       - run: cargo test --locked -p coldforge-server --lib --features tls
+      # Sessions, pages and revalidations shared through a real Redis (Linux runners only).
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - if: runner.os == 'Linux'
+        run: cargo test --locked -p coldforge-server --features redis --test redis -- --nocapture
+        env:
+          COLDFORGE_REQUIRE_REDIS: 1
 
   docs:
     name: Docs
@@ -142,6 +150,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --workspace --all-targets
       - run: cargo check --locked -p coldforge --features tls
+      - run: cargo check --locked -p coldforge --features redis
 
   container:
     name: Generated app container

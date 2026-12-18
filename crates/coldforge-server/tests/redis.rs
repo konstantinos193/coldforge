@@ -1,0 +1,274 @@
+//! The `redis` feature against a real Redis: sessions, pages and values shared by instances,
+//! and revalidations that reach every one. Another instance is played by a plain Redis client
+//! writing what an instance would.
+//!
+//! Needs `redis-server` on `PATH`; without it the test says so and passes, unless
+//! `COLDFORGE_REQUIRE_REDIS` is set, as in CI.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Tests: panics are failures.
+
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::routing::get;
+use coldforge_server::cache::{self, PageCache, PageCacheLayer};
+use coldforge_server::{RedisStore, SessionStore};
+use tower::ServiceExt;
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A throwaway Redis on a free port, or `None` without `redis-server`.
+async fn start() -> Option<(Server, String)> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let child = Command::new("redis-server")
+        .args([
+            "--port",
+            &port.to_string(),
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let server = Server(child);
+    let url = format!("redis://127.0.0.1:{port}");
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return Some((server, url));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("redis-server did not start");
+}
+
+static RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+async fn page(request: Request) -> String {
+    let n = RENDERS.fetch_add(1, Ordering::SeqCst);
+    format!("<p>{} render {n}</p>", request.uri().path())
+}
+
+fn app() -> Router {
+    let cached = PageCacheLayer(Some(PageCache {
+        revalidate: Some(Duration::from_secs(60)),
+        tags: &["rooms"],
+    }));
+    coldforge_server::http_layers(
+        Router::new()
+            .route("/rooms", get(page).layer(cached))
+            .route("/other", get(page).layer(cached)),
+    )
+}
+
+async fn visit(path: &str) -> (String, String) {
+    let response = app()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let how = response.headers()[cache::CACHE_HEADER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (how, String::from_utf8(body.to_vec()).unwrap())
+}
+
+/// Wait for `check` to hold: messages between instances take a moment.
+async fn eventually(mut check: impl AsyncFnMut() -> bool) {
+    for _ in 0..100 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never happened");
+}
+
+// One test: the cache connects once per process.
+#[tokio::test(flavor = "multi_thread")]
+async fn instances_share_sessions_pages_values_and_revalidations() {
+    let Some((_server, url)) = start().await else {
+        // CI installs it, and must not pass without it.
+        assert!(
+            std::env::var_os("COLDFORGE_REQUIRE_REDIS").is_none(),
+            "redis-server is not installed"
+        );
+        eprintln!("redis-server is not installed: skipping the Redis test");
+        return;
+    };
+    let other = redis::Client::open(url.as_str()).unwrap();
+    let mut other = other.get_multiplexed_async_connection().await.unwrap();
+
+    // Sessions: kept, expired and deleted in Redis.
+    let store = RedisStore::connect(&url).await.unwrap();
+    store
+        .save("abc", "{\"n\":1}".to_owned(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.load("abc").await.unwrap().as_deref(),
+        Some("{\"n\":1}")
+    );
+    let raw: Option<String> = redis::cmd("GET")
+        .arg("cf:session:abc")
+        .query_async(&mut other)
+        .await
+        .unwrap();
+    assert_eq!(raw.as_deref(), Some("{\"n\":1}"));
+    store.delete("abc").await.unwrap();
+    assert_eq!(store.load("abc").await.unwrap(), None);
+    store
+        .save("brief", "x".to_owned(), Duration::from_millis(50))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(store.load("brief").await.unwrap(), None);
+    assert!(RedisStore::connect("not a url").await.is_err());
+
+    cache::connect_redis(&url).await.unwrap();
+    assert!(cache::connect_redis(&url).await.is_err(), "connects once");
+
+    // A page rendered here is kept in Redis for the others.
+    let (how, body) = visit("/rooms").await;
+    assert_eq!(
+        (how.as_str(), body.as_str()),
+        ("miss", "<p>/rooms render 0</p>")
+    );
+    let kept: Option<String> = redis::cmd("GET")
+        .arg("cf:page:/rooms")
+        .query_async(&mut other)
+        .await
+        .unwrap();
+    assert!(kept.unwrap().contains("/rooms render 0"));
+    assert_eq!(visit("/rooms").await.0, "hit");
+
+    // A page another instance rendered is served without rendering here.
+    let record = serde_json::json!({
+        "status": 200,
+        "headers": [["content-type", "text/html; charset=utf-8"]],
+        "body": "<p>rendered elsewhere</p>",
+        "anonymous_only": false,
+    });
+    let envelope = |versions: Vec<u64>| {
+        serde_json::json!({ "versions": versions, "at": 0, "value": record.to_string() })
+            .to_string()
+    };
+    redis::cmd("SET")
+        .arg("cf:page:/other")
+        .arg(envelope(vec![0]))
+        .query_async::<()>(&mut other)
+        .await
+        .unwrap();
+    let renders = RENDERS.load(Ordering::SeqCst);
+    // Stored a long time ago: served stale while it renders again here.
+    let (how, body) = visit("/other").await;
+    assert_eq!(
+        (how.as_str(), body.as_str()),
+        ("stale", "<p>rendered elsewhere</p>")
+    );
+    eventually(async || RENDERS.load(Ordering::SeqCst) == renders + 1).await;
+
+    // Another instance revalidates `rooms`: this one drops its copy, and the copy in Redis,
+    // stored with the old version, is not served either.
+    redis::pipe()
+        .cmd("INCR")
+        .arg("cf:tag:rooms")
+        .ignore()
+        .cmd("PUBLISH")
+        .arg("cf:revalidate")
+        .arg("rooms")
+        .ignore()
+        .query_async::<()>(&mut other)
+        .await
+        .unwrap();
+    eventually(async || visit("/rooms").await.0 == "miss").await;
+    assert_eq!(visit("/rooms").await.0, "hit");
+    // A copy stored before that revalidation is never served.
+    redis::cmd("SET")
+        .arg("cf:page:/other")
+        .arg(envelope(vec![0]))
+        .query_async::<()>(&mut other)
+        .await
+        .unwrap();
+    cache::revalidate_tag("rooms");
+    eventually(async || {
+        let version: Option<u64> = redis::cmd("GET")
+            .arg("cf:tag:rooms")
+            .query_async(&mut other)
+            .await
+            .unwrap();
+        version == Some(2)
+    })
+    .await;
+    let (how, body) = visit("/other").await;
+    assert_eq!(how, "miss");
+    assert!(body.contains("render"), "{body}");
+
+    // Values: computed once for every instance, dropped with their tag.
+    let loads = AtomicUsize::new(0);
+    let load = || async {
+        loads.fetch_add(1, Ordering::SeqCst);
+        vec![1_u32, 2, 3]
+    };
+    let minute = Duration::from_secs(60);
+    assert_eq!(
+        cache::shared_cached("beds", &["rooms"], minute, load).await,
+        [1, 2, 3]
+    );
+    assert_eq!(
+        cache::shared_cached("beds", &["rooms"], minute, load).await,
+        [1, 2, 3]
+    );
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    let kept: Option<String> = redis::cmd("GET")
+        .arg("cf:data:beds")
+        .query_async(&mut other)
+        .await
+        .unwrap();
+    assert!(kept.unwrap().contains("[1,2,3]"));
+    redis::cmd("SET")
+        .arg("cf:data:beds")
+        .arg(serde_json::json!({ "versions": [2], "at": 0, "value": "[7]" }).to_string())
+        .query_async::<()>(&mut other)
+        .await
+        .unwrap();
+    assert_eq!(
+        cache::shared_cached("beds", &["rooms"], minute, load).await,
+        [7]
+    );
+    cache::revalidate_tag("rooms");
+    eventually(async || cache::shared_cached("beds", &["rooms"], minute, load).await == [1, 2, 3])
+        .await;
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    let failed: Result<u8, &str> =
+        cache::try_shared_cached("flaky", &[], minute, || async { Err("down") }).await;
+    assert_eq!(failed, Err("down"));
+    let worked: Result<u8, &str> =
+        cache::try_shared_cached("flaky", &[], minute, || async { Ok(4) }).await;
+    assert_eq!(worked, Ok(4));
+}

@@ -10,7 +10,9 @@
 //!   that changed the data.
 //!
 //! The cache lives in the process. Every instance of the app has its own, and a restart empties
-//! it. It holds at most [`MAX_ENTRIES`] entries and [`MAX_PAGE_BYTES_TOTAL`] bytes of pages; when
+//! it, unless the app connects Redis (the `redis` feature and `COLDFORGE_REDIS_URL`): then
+//! pages and [`shared_cached`] values are shared by every instance, and [`revalidate_tag`]
+//! reaches all of them. It holds at most [`MAX_ENTRIES`] entries and [`MAX_PAGE_BYTES_TOTAL`] bytes of pages; when
 //! full, expired entries go first, then the oldest.
 
 use std::any::Any;
@@ -301,8 +303,108 @@ fn cached_value<T: Clone + 'static>(store: &Store, key: &str) -> Option<T> {
 /// ```
 ///
 /// A computation already running when it is called is not kept.
+///
+/// With Redis connected, it also drops the copies there and tells the other instances, which
+/// drop theirs.
 pub fn revalidate_tag(tag: &str) {
     STORE.revalidate(tag);
+    #[cfg(feature = "redis")]
+    if let Some(shared) = crate::shared::get() {
+        shared.revalidate(tag);
+    }
+}
+
+/// Drop this instance's copies tagged `tag`: another instance revalidated it.
+#[cfg(feature = "redis")]
+pub(crate) fn revalidate_here(tag: &str) {
+    STORE.revalidate(tag);
+}
+
+/// Drop everything this instance keeps: it may have missed revalidations.
+#[cfg(feature = "redis")]
+pub(crate) fn forget_all() {
+    let store = &*STORE;
+    store.epoch.fetch_add(1, Ordering::SeqCst);
+    lock(&store.entries).retain(|_| false);
+}
+
+/// Share the page cache and [`shared_cached`] values with every instance through the Redis at
+/// `url`, and have [`revalidate_tag`] reach them all. `serve` calls it when
+/// `COLDFORGE_REDIS_URL` is set; call it yourself only to serve the router another way.
+///
+/// # Errors
+///
+/// When the URL is not valid, Redis does not answer, or the cache is already connected.
+#[cfg(feature = "redis")]
+pub async fn connect_redis(url: &str) -> std::io::Result<()> {
+    crate::shared::connect(url).await
+}
+
+/// Like [`cached`], for values every instance of the app shares when Redis is connected (the
+/// `redis` feature and `COLDFORGE_REDIS_URL`): one instance computes the value, and the others
+/// read it from Redis until `ttl` runs out or a tag is revalidated. Without Redis it is
+/// [`cached`].
+///
+/// The value goes to Redis as JSON, so it must be `Serialize` and `Deserialize`.
+pub async fn shared_cached<T, F, Fut>(key: &str, tags: &[&str], ttl: Duration, load: F) -> T
+where
+    T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    match try_shared_cached(key, tags, ttl, || async move {
+        Ok::<T, Infallible>(load().await)
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
+}
+
+/// Like [`shared_cached`], for a `load` that can fail: only `Ok` values are kept.
+pub async fn try_shared_cached<T, E, F, Fut>(
+    key: &str,
+    tags: &[&str],
+    ttl: Duration,
+    load: F,
+) -> Result<T, E>
+where
+    T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    #[cfg(feature = "redis")]
+    if let Some(shared) = crate::shared::get() {
+        let key = format!("data:{key}");
+        let read = || async {
+            let (value, _) = shared.load(&key, tags).await?;
+            serde_json::from_str::<T>(&value).ok()
+        };
+        if let Some(value) = read().await {
+            return Ok(value);
+        }
+        let flight = STORE.flight(&key);
+        let result = {
+            let _guard = flight.lock().await;
+            match read().await {
+                Some(value) => Ok(value),
+                None => {
+                    let versions = shared.versions(tags).await;
+                    let result = load().await;
+                    if let (Ok(value), Some(versions)) = (&result, versions)
+                        && let Ok(json) = serde_json::to_string(value)
+                    {
+                        shared.save(&key, json, versions, ttl).await;
+                    }
+                    result
+                }
+            }
+        };
+        STORE.land(&key, flight);
+        return result;
+    }
+    try_cached(key, tags, ttl, load).await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -323,6 +425,40 @@ pub struct PageCache {
 /// request's own fields, and the response is not marked private for them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Capture;
+
+/// When a render began: the epoch of this instance's cache, and with Redis the versions of the
+/// page's tags there. What it renders is kept only if no tag was revalidated since.
+struct Started {
+    epoch: u64,
+    #[cfg(feature = "redis")]
+    versions: Option<Vec<u64>>,
+}
+
+async fn begin(store: &Store, config: PageCache) -> Started {
+    let epoch = store.now();
+    #[cfg(feature = "redis")]
+    let versions = match crate::shared::get() {
+        Some(shared) => shared.versions(config.tags).await,
+        None => None,
+    };
+    #[cfg(not(feature = "redis"))]
+    let _ = config;
+    Started {
+        epoch,
+        #[cfg(feature = "redis")]
+        versions,
+    }
+}
+
+/// A page as Redis keeps it.
+#[cfg(feature = "redis")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PageRecord {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+    anonymous_only: bool,
+}
 
 /// A page as stored: everything but what belongs to one request.
 #[derive(Debug)]
@@ -464,7 +600,7 @@ where
         .is_some_and(|session| !session.is_anonymous());
     let store = &*STORE;
 
-    if let Some(stored) = stored_page(store, &key) {
+    if let Some(stored) = find_page(store, &key, config).await {
         let (page, fresh) = stored;
         if !(page.anonymous_only && signed_in) {
             if !fresh {
@@ -479,12 +615,12 @@ where
     // A visitor with a session renders on their own: their page may well be theirs alone, and
     // others should not queue behind it.
     if signed_in {
-        let started = store.now();
+        let started = begin(store, config).await;
         return match render(inner, parts).await {
             Rendered::Page(page) => {
                 let response = page.respond(&visitor, nonce, "miss");
                 if !page.anonymous_only {
-                    store_page(store, key, page, config, started);
+                    store_page(store, key, page, config, started).await;
                 }
                 response
             }
@@ -499,11 +635,11 @@ where
         match stored_page(store, &key) {
             Some((page, _)) => page.respond(&visitor, nonce, "hit"),
             None => {
-                let started = store.now();
+                let started = begin(store, config).await;
                 match render(inner, parts).await {
                     Rendered::Page(page) => {
                         let response = page.respond(&visitor, nonce, "miss");
-                        store_page(store, key.clone(), page, config, started);
+                        store_page(store, key.clone(), page, config, started).await;
                         response
                     }
                     Rendered::Once(page) => page.respond(&visitor, nonce, "miss"),
@@ -522,7 +658,77 @@ fn stored_page(store: &Store, key: &str) -> Option<(Arc<StoredPage>, bool)> {
     Some((Arc::clone(&page), fresh))
 }
 
-fn store_page(store: &Store, key: String, page: StoredPage, config: PageCache, started: u64) {
+/// The page under `key`, and whether it is fresh: from this instance's cache, or with Redis
+/// connected from there, then kept here too.
+async fn find_page(store: &Store, key: &str, config: PageCache) -> Option<(Arc<StoredPage>, bool)> {
+    if let Some(found) = stored_page(store, key) {
+        return Some(found);
+    }
+    #[cfg(feature = "redis")]
+    if let Some(shared) = crate::shared::get() {
+        let epoch = store.now();
+        let (record, age) = shared.load(key, config.tags).await?;
+        let record: PageRecord = serde_json::from_str(&record).ok()?;
+        let mut headers = HeaderMap::new();
+        for (name, value) in record.headers {
+            if let (Ok(name), Ok(value)) = (
+                header::HeaderName::try_from(name),
+                HeaderValue::try_from(value),
+            ) {
+                headers.append(name, value);
+            }
+        }
+        let page = Arc::new(StoredPage {
+            status: StatusCode::from_u16(record.status).ok()?,
+            headers,
+            body: record.body,
+            anonymous_only: record.anonymous_only,
+        });
+        let now = Instant::now();
+        let stored = now.checked_sub(age).unwrap_or(now);
+        let entry = Entry {
+            value: Arc::new(Arc::clone(&page)),
+            stored,
+            fresh_for: config.revalidate,
+            expires: None,
+            tags: tags(config.tags),
+            bytes: page.body.len(),
+        };
+        let fresh = entry.is_fresh(now);
+        store.insert(key.to_owned(), entry, epoch);
+        return Some((page, fresh));
+    }
+    #[cfg(not(feature = "redis"))]
+    let _ = config;
+    None
+}
+
+async fn store_page(
+    store: &Store,
+    key: String,
+    page: StoredPage,
+    config: PageCache,
+    started: Started,
+) {
+    #[cfg(feature = "redis")]
+    if let (Some(shared), Some(versions)) = (crate::shared::get(), started.versions) {
+        let record = PageRecord {
+            status: page.status.as_u16(),
+            headers: page
+                .headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+                })
+                .collect(),
+            body: page.body.clone(),
+            anonymous_only: page.anonymous_only,
+        };
+        if let Ok(record) = serde_json::to_string(&record) {
+            shared.save_page(&key, record, versions).await;
+        }
+    }
+    let started = started.epoch;
     let bytes = page.body.len();
     store.insert(
         key,
@@ -553,9 +759,9 @@ where
     parts.headers.remove(header::COOKIE);
     parts.extensions.insert(Session::anonymous(&parts));
     tokio::spawn(async move {
-        let started = store.now();
+        let started = begin(store, config).await;
         if let Rendered::Page(page) = render(inner, parts).await {
-            store_page(store, key.clone(), page, config, started);
+            store_page(store, key.clone(), page, config, started).await;
         }
         drop(guard);
         store.land(&key, flight);
@@ -618,47 +824,227 @@ where
     }
 }
 
-/// The static pages without parameters, by URL: `serve` renders them before it takes requests.
-static PRERENDER: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
-/// Note which of the app's pages `serve` renders when it starts: the static ones among `pages`,
-/// each a URL without parameters with its settings. The generated `router()` calls it.
+/// What a static page's `params` function becomes: a list of its URLs.
 #[doc(hidden)]
-pub fn prerender_on_start(pages: &[(&'static str, Option<PageCache>)]) {
-    *lock(&PRERENDER) = pages
+pub type ParamsFuture = std::pin::Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
+
+/// `#[page(static(params = f))]`'s `f`, wrapped by [`static_params`].
+#[doc(hidden)]
+pub type ParamsFn = fn() -> ParamsFuture;
+
+/// Call a static page's `params` function: an `async fn` returning any list of URLs, such as
+/// `Vec<Route>`.
+#[doc(hidden)]
+pub fn static_params<F, Fut, I>(list: F) -> ParamsFuture
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = I> + Send + 'static,
+    I: IntoIterator,
+    I::Item: std::fmt::Display,
+{
+    let urls = list();
+    Box::pin(async move { urls.await.into_iter().map(|url| url.to_string()).collect() })
+}
+
+/// A static page `serve` renders at start: a URL, or a function listing them.
+#[derive(Clone, Copy)]
+enum Prerender {
+    Url(&'static str),
+    Params(&'static str, ParamsFn),
+}
+
+/// What `serve` renders when it starts, and the app's embedded files, which an export copies.
+static PRERENDER: Mutex<(Vec<Prerender>, &'static [crate::StaticAsset])> =
+    Mutex::new((Vec::new(), &[]));
+
+/// Note which of the app's pages `serve` renders when it starts, from every page's route,
+/// cache settings and `params` function: the static ones without parameters, and those with
+/// parameters whose `params` lists their URLs. The generated `router()` calls it.
+#[doc(hidden)]
+pub fn prerender_on_start(
+    pages: &[(&'static str, Option<PageCache>, Option<ParamsFn>)],
+    assets: &'static [crate::StaticAsset],
+) {
+    let pages = pages
         .iter()
-        .filter(|(_, settings)| settings.is_some_and(|settings| settings.revalidate.is_none()))
-        .map(|(path, _)| *path)
+        .filter(|(_, settings, _)| settings.is_some_and(|settings| settings.revalidate.is_none()))
+        .filter_map(|&(path, _, params)| {
+            if !path.contains('{') {
+                Some(Prerender::Url(path))
+            } else {
+                params.map(|params| Prerender::Params(path, params))
+            }
+        })
         .collect();
+    *lock(&PRERENDER) = (pages, assets);
+}
+
+/// The URLs of the static pages to render: those without parameters, then every one the
+/// `params` functions list.
+async fn prerender_urls() -> Vec<String> {
+    let pages = lock(&PRERENDER).0.clone();
+    let mut urls = Vec::new();
+    for page in pages {
+        match page {
+            Prerender::Url(path) => urls.push(path.to_owned()),
+            Prerender::Params(route, params) => {
+                let listed = params().await;
+                if listed.is_empty() {
+                    tracing::warn!(route, "`params` listed no URLs for this static page");
+                }
+                urls.extend(listed);
+            }
+        }
+    }
+    urls
 }
 
 /// Render every page [`prerender_on_start`] noted through `router`, which keeps them: its first
 /// visitors get the copy. A page that fails is only logged, and renders on its first visit.
-pub(crate) async fn prerender(router: &axum::Router) {
+/// Returns the URLs kept, then those that were not.
+pub(crate) async fn prerender(router: &axum::Router) -> (Vec<String>, Vec<String>) {
     use tower::ServiceExt;
-    let paths = lock(&PRERENDER).clone();
-    let renders = paths.into_iter().map(|path| {
+    let urls = prerender_urls().await;
+    let renders = urls.into_iter().map(|url| {
         let router = router.clone();
         async move {
-            let request = Request::get(path).body(Body::empty());
+            let request = Request::get(url.as_str()).body(Body::empty());
             let Ok(request) = request else {
-                tracing::warn!(path, "static page has a URL that is not valid");
-                return;
+                tracing::warn!(url, "static page has a URL that is not valid");
+                return Err(url);
             };
             let Ok(response) = router.oneshot(request).await;
             let status = response.status();
-            if stored_page(&STORE, &format!("page:{path}")).is_some() {
-                tracing::info!(path, "static page rendered");
+            if stored_page(&STORE, &format!("page:{url}")).is_some() {
+                tracing::info!(url, "static page rendered");
+                Ok(url)
             } else {
                 tracing::warn!(
-                    path,
+                    url,
                     status = status.as_u16(),
                     "static page not kept: it renders on its first visit"
                 );
+                Err(url)
             }
         }
     });
-    futures_util::future::join_all(renders).await;
+    let mut kept = Vec::new();
+    let mut failed = Vec::new();
+    for result in futures_util::future::join_all(renders).await {
+        match result {
+            Ok(url) => kept.push(url),
+            Err(url) => failed.push(url),
+        }
+    }
+    (kept, failed)
+}
+
+/// Render the app's static pages through `router` and write them under `dir` as plain files,
+/// with every embedded file of the app beside them: a folder a CDN or any static host can
+/// serve. `serve` does this when `COLDFORGE_PRERENDER` names a folder, which `coldforge build
+/// --prerender <dir>` sets; tests can call it directly.
+///
+/// Static pages are those with `#[page(static)]`: without parameters, or at the URLs their
+/// `params` function lists. `/` becomes `index.html` and `/blog/first`
+/// `blog/first/index.html`. A page with a form is left out, since its CSRF token belongs to one
+/// visitor and its action to the server.
+///
+/// # Errors
+///
+/// When a page does not render (or is not kept), a URL cannot be a file name, or a file
+/// cannot be written.
+pub async fn export_static(router: axum::Router, dir: &std::path::Path) -> std::io::Result<()> {
+    export(&router, dir).await
+}
+
+/// Render the static pages and write them under `dir` as plain files, with every embedded file
+/// of the app beside them: a folder a CDN or any static host can serve.
+///
+/// `/` becomes `index.html` and `/blog/first` `blog/first/index.html`. A page with a form is
+/// left out, since its CSRF token belongs to one visitor and its action to the server.
+///
+/// # Errors
+///
+/// When a page does not render (or is not kept), a URL cannot be a file name, or a file
+/// cannot be written.
+pub(crate) async fn export(router: &axum::Router, dir: &std::path::Path) -> std::io::Result<()> {
+    use std::io;
+    let (kept, failed) = prerender(router).await;
+    if !failed.is_empty() {
+        return Err(io::Error::other(format!(
+            "these static pages did not render: {}",
+            failed.join(", ")
+        )));
+    }
+    let write = |url: &str, file: &str, bytes: &[u8]| -> io::Result<()> {
+        let path = dir.join(export_path(url, file).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{url} cannot be written as a file"),
+            )
+        })?);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, bytes)
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    };
+    let mut pages = 0;
+    for url in &kept {
+        let Some((page, _)) = stored_page(&STORE, &format!("page:{url}")) else {
+            continue;
+        };
+        if page.body.contains(FIELDS_MARK) {
+            tracing::warn!(
+                url,
+                "not exported: the page has a form, which needs the server"
+            );
+            println!("coldforge: {url} not exported: it has a form, which needs the server");
+            continue;
+        }
+        write(
+            url,
+            "index.html",
+            page.body.replace(NONCE_MARK, "").as_bytes(),
+        )?;
+        pages += 1;
+    }
+    let assets = lock(&PRERENDER).1;
+    for asset in assets {
+        write(asset.path, "", asset.bytes)?;
+        if let Some(hashed) = asset.hashed {
+            write(hashed, "", asset.bytes)?;
+        }
+    }
+    println!(
+        "coldforge: exported {pages} pages and {} files to {}",
+        assets.len(),
+        dir.display()
+    );
+    Ok(())
+}
+
+/// The relative file for `url`: `index` appended to a page's folder, or the asset's own path.
+/// `None` for a URL with a query, a parent or hidden segment that a file name cannot hold.
+fn export_path(url: &str, index: &str) -> Option<std::path::PathBuf> {
+    let path = url.strip_prefix('/')?;
+    if path.contains(['?', '#', '\\']) {
+        return None;
+    }
+    let mut file = std::path::PathBuf::new();
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        let segment = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .ok()?;
+        if segment == ".." || segment == "." || segment.contains(['/', '\\', '\0']) {
+            return None;
+        }
+        file.push(&*segment);
+    }
+    if !index.is_empty() {
+        file.push(index);
+    }
+    (!file.as_os_str().is_empty()).then_some(file)
 }
 
 /// Whether the cache may keep `response`: a `200` that sets no cookie and is not private.
@@ -874,6 +1260,8 @@ mod tests {
                 .route("/awaiting", get(awaiting).layer(cache))
                 .route("/static", get(counted).layer(STATIC))
                 .route("/prerendered", get(counted).layer(STATIC))
+                .route("/prerendered/{id}", get(counted).layer(STATIC))
+                .route("/prerendered-form", get(counted).layer(STATIC))
                 .route("/sign-in", get(sign_in)),
         )
     }
@@ -997,21 +1385,89 @@ mod tests {
         assert_eq!(how(&get_page(&app, "/static").await), "hit");
     }
 
+    fn listed_rooms() -> ParamsFuture {
+        static_params(|| async { ["/prerendered/1", "/prerendered/b%20c"] })
+    }
+
+    fn listed_nothing() -> ParamsFuture {
+        static_params(|| async { Vec::<String>::new() })
+    }
+
+    // One test, since what `serve` renders is noted once per process.
     #[tokio::test]
-    async fn static_pages_without_parameters_are_rendered_before_their_first_visit() {
+    async fn static_pages_are_rendered_before_their_first_visit_and_can_be_exported() {
         let app = app(&[]);
-        prerender_on_start(&[
-            ("/prerendered", STATIC.0),
-            ("/uncached", None),
-            ("/counted", app_settings()),
-        ]);
-        assert_eq!(*lock(&PRERENDER), ["/prerendered"]);
-        prerender(&app).await;
-        let first = get_page(&app, "/prerendered").await;
-        assert_eq!(how(&first), "hit");
-        // Rendered at start, answered with this visitor's nonce.
-        assert!(first.body.contains(&csp_nonce(&first)), "{}", first.body);
-        assert!(!first.body.contains(NONCE_MARK));
+        static ASSETS: &[crate::StaticAsset] = &[crate::StaticAsset {
+            path: "/images/logo.svg",
+            bytes: b"<svg/>",
+            etag: "W/\"1\"",
+            immutable: false,
+            hashed: Some("/images/logo.0123456789abcdef.svg"),
+        }];
+        prerender_on_start(
+            &[
+                ("/prerendered", STATIC.0, None),
+                ("/prerendered/{id}", STATIC.0, Some(listed_rooms)),
+                ("/prerendered-form", STATIC.0, None),
+                // Not static, or no list: rendered on their first visit.
+                ("/uncached", None, None),
+                ("/counted", app_settings(), None),
+                ("/static/{id}", STATIC.0, None),
+                ("/counted/{id}", app_settings(), Some(listed_nothing)),
+            ],
+            ASSETS,
+        );
+        assert_eq!(
+            prerender_urls().await,
+            [
+                "/prerendered",
+                "/prerendered/1",
+                "/prerendered/b%20c",
+                "/prerendered-form"
+            ]
+        );
+        let (kept, failed) = prerender(&app).await;
+        assert_eq!(kept.len(), 4, "{kept:?}");
+        assert!(failed.is_empty(), "{failed:?}");
+        for url in ["/prerendered", "/prerendered/1"] {
+            let first = get_page(&app, url).await;
+            assert_eq!(how(&first), "hit", "{url}");
+            // Rendered at start, answered with this visitor's nonce.
+            assert!(first.body.contains(&csp_nonce(&first)), "{}", first.body);
+            assert!(!first.body.contains(NONCE_MARK));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        export(&app, dir.path()).await.unwrap();
+        let read = |file: &str| std::fs::read_to_string(dir.path().join(file)).unwrap();
+        assert!(read("prerendered/index.html").contains("<p>render"));
+        assert!(read("prerendered/1/index.html").contains("<p>render"));
+        assert!(read("prerendered/b c/index.html").contains("<p>render"));
+        // No nonce or mark is left in the files, and the page with a form stays on the server.
+        assert!(!read("prerendered/index.html").contains(NONCE_MARK));
+        assert!(!dir.path().join("prerendered-form").exists());
+        assert_eq!(read("images/logo.svg"), "<svg/>");
+        assert_eq!(read("images/logo.0123456789abcdef.svg"), "<svg/>");
+    }
+
+    #[test]
+    fn urls_become_files_inside_the_folder_only() {
+        let path =
+            |url: &str, index: &str| export_path(url, index).map(|p| p.display().to_string());
+        assert_eq!(path("/", "index.html").as_deref(), Some("index.html"));
+        assert_eq!(
+            path("/a/b", "index.html").as_deref(),
+            Some("a/b/index.html")
+        );
+        assert_eq!(
+            path("/a/b/", "index.html").as_deref(),
+            Some("a/b/index.html")
+        );
+        assert_eq!(path("/_cf/x.js", "").as_deref(), Some("_cf/x.js"));
+        assert_eq!(path("/caf%C3%A9", "").as_deref(), Some("café"));
+        for bad in ["a", "/a?b=1", "/../etc", "/%2e%2e/x", "/a%2Fb", "/"] {
+            assert_eq!(path(bad, ""), None, "{bad}");
+        }
     }
 
     fn app_settings() -> Option<PageCache> {

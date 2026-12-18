@@ -90,7 +90,9 @@ async fn page(user: User) -> View {
 
 const STORE: &str = r#"use coldforge::{MemoryStore, Sessions};
 
-let sessions = Sessions::new(MemoryStore::new()); // or RedisStore, with the redis feature
+let sessions = Sessions::new(MemoryStore::new());
+// Or, with the redis feature, shared by every instance:
+// let sessions = Sessions::new(coldforge::RedisStore::connect(&redis_url).await?);
 let state = AppState { sessions: sessions.clone(), db };
 coldforge::serve(app::router().with_state(state).layer(Extension(sessions))).await
 

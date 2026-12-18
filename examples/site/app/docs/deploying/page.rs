@@ -133,6 +133,12 @@ fn page() -> View {
                 <li>"Set " <code>"HOST"</code> " and " <code>"PORT"</code> " for your setup."</li>
                 <li>"Terminate TLS in front and configure a liveness probe."</li>
                 <li>"Install a tracing subscriber so errors reach your logs."</li>
+                <li>
+                    "Running several instances: enable the " <code>"redis"</code> " feature, set "
+                    <code>"COLDFORGE_REDIS_URL"</code> " and keep sessions in a "
+                    <code>"RedisStore"</code> ", so caches and sessions are shared. See "
+                    <a href={Route::DocsCaching}>"Caching and static pages"</a> "."
+                </li>
             </ul>
         </DocPage>
     }

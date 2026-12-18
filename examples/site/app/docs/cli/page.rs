@@ -35,8 +35,13 @@ coldforge dev: app/page.rs changed
 coldforge dev: building...
 coldforge dev: ready on http://127.0.0.1:3000 in 5.5s";
 
-const BUILD: &str = "coldforge build
-coldforge: built /home/me/my-app/target/release/my-app";
+const BUILD: &str = "coldforge build --prerender dist
+npm chunk                 size     gzipped
+./js/Chart.jsx        451.6 KB    134.4 KB
+framework              13.0 KB      5.5 KB
+loader                  1.7 KB      1.0 KB
+coldforge: built /home/me/my-app/target/release/my-app
+coldforge: exported 3 pages and 9 files to /home/me/my-app/dist";
 
 const START: &str = "PORT=8080 coldforge start";
 
@@ -96,7 +101,10 @@ fn page() -> View {
             <h2 id="build">"coldforge build"</h2>
             <p>
                 "Builds the release binary and prints its path. Pages, styles and public/ files "
-                "are all inside it. See " <a href={Route::DocsDeploying}>"Deploying"</a> "."
+                "are all inside it. See " <a href={Route::DocsDeploying}>"Deploying"</a> ". "
+                "With npm components, it prints what each costs a page, gzipped. "
+                <code>"--prerender <dir>"</code> " also writes the static pages and files to a "
+                "folder; see " <a href={Route::DocsCaching}>"Caching and static pages"</a> "."
             </p>
             <Code lang={Lang::Plain} file="Terminal" code={BUILD} />
 

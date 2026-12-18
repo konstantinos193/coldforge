@@ -26,7 +26,10 @@ Commands:
                                        pool in application state.
   dev [dir] [--bin <name>]             Run the app, rebuild when a file changes, and reload the
                                        browser.
-  build [dir] [--bin <name>]           Build the release binary, with every asset inside.
+  build [dir] [--bin <name>] [--prerender <out>]
+                                       Build the release binary, with every asset inside.
+                                       --prerender also writes the static pages and files to
+                                       <out>, for a CDN.
   start [dir] [--bin <name>]           Build the release binary, then run it.
   routes [dir]                         Print the pages, handlers and actions found in app/.
 
@@ -49,10 +52,12 @@ const DEV_USAGE: &str = "Usage: coldforge dev [dir] [--bin <name>]
 Run the app in [dir] (by default the current folder), rebuild when a file changes, and reload
 the browser. --bin names the server binary when the package has several.";
 
-const BUILD_USAGE: &str = "Usage: coldforge build [dir] [--bin <name>]
+const BUILD_USAGE: &str = "Usage: coldforge build [dir] [--bin <name>] [--prerender <out>]
 
 Build the release binary of the app in [dir], with every asset inside. --bin names the server
-binary when the package has several.";
+binary when the package has several. --prerender runs it once to render the static pages
+(#[page(static)], and the URLs a static page's params lists) and write them to <out> as HTML
+files, with every embedded file, for a CDN or any static host.";
 
 const START_USAGE: &str = "Usage: coldforge start [dir] [--bin <name>]
 
@@ -105,6 +110,7 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "build" => {
+            let (rest, prerender) = prerender_dir(&rest, BUILD_USAGE)?;
             let target = target(&rest, BUILD_USAGE)?;
             let project = absolute(&target.dir)?;
             let (executable, sizes) =
@@ -115,6 +121,23 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode, String> {
                 print!("{}", cargo::sizes_table(&sizes));
             }
             println!("coldforge: built {}", executable.display());
+            if let Some(out) = prerender {
+                let out = if out.is_absolute() {
+                    out
+                } else {
+                    std::env::current_dir()
+                        .map_err(|error| format!("cannot read the current folder: {error}"))?
+                        .join(out)
+                };
+                let status = std::process::Command::new(&executable)
+                    .current_dir(&project)
+                    .env("COLDFORGE_PRERENDER", &out)
+                    .status()
+                    .map_err(|error| format!("cannot run {}: {error}", executable.display()))?;
+                if !status.success() {
+                    return Err(format!("prerendering into {} failed", out.display()));
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "start" => {
@@ -143,6 +166,30 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode, String> {
         }
         other => Err(format!("unknown command `{other}`; run `coldforge --help`")),
     }
+}
+
+/// Take `--prerender <out>` out of `build`'s arguments.
+fn prerender_dir(
+    args: &[OsString],
+    usage: &str,
+) -> Result<(Vec<OsString>, Option<PathBuf>), String> {
+    let mut rest = Vec::new();
+    let mut out = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--prerender" {
+            let dir = args
+                .next()
+                .filter(|dir| !dir.to_string_lossy().starts_with('-'));
+            match (dir, &out) {
+                (Some(dir), None) => out = Some(PathBuf::from(dir)),
+                _ => return Err(usage.to_owned()),
+            }
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok((rest, out))
 }
 
 /// The arguments of `dev`, `build` and `start`: the project folder and the binary to run.
@@ -270,6 +317,26 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_takes_a_prerender_folder() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        let (rest, out) = prerender_dir(
+            &args(&["app", "--prerender", "dist", "--bin", "web"]),
+            "usage",
+        )
+        .unwrap();
+        assert_eq!(rest, args(&["app", "--bin", "web"]));
+        assert_eq!(out, Some(PathBuf::from("dist")));
+        assert_eq!(prerender_dir(&args(&["app"]), "usage").unwrap().1, None);
+        for bad in [
+            &["--prerender"][..],
+            &["--prerender", "--bin"],
+            &["--prerender", "a", "--prerender", "b"],
+        ] {
+            assert_eq!(prerender_dir(&args(bad), "usage").unwrap_err(), "usage");
+        }
+    }
 
     #[test]
     fn verbatim_drive_paths_lose_their_prefix() {

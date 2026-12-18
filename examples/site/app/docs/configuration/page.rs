@@ -29,6 +29,9 @@ const VARIABLES: &[(&str, &str, &str)] = &[
     ("COLDFORGE_ACTION_PER_SECOND", "1.0", "Action posts per second a visitor gets back."),
     ("COLDFORGE_HANDLER_BURST", "0", "Requests to route.rs handlers a visitor may send at once. 0, the default, is no limit."),
     ("COLDFORGE_HANDLER_PER_SECOND", "1.0", "Handler requests per second a visitor gets back."),
+    ("COLDFORGE_REDIS_URL", "unset", "With the redis feature: share the page cache, shared_cached values and revalidate_tag across instances."),
+    ("COLDFORGE_REDIS_PREFIX", "cf:", "What every Redis key starts with, so apps can share one Redis."),
+    ("COLDFORGE_PRERENDER", "unset", "A folder: render the static pages into it as HTML files, with every embedded file, then exit."),
     ("COLDFORGE_SECRET", "random in development", "Signs CSRF tokens and encrypts sessions. At least 32 bytes."),
 ];
 

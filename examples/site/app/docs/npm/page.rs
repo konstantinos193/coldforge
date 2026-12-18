@@ -92,7 +92,7 @@ fn page() -> View {
     view! {
         <DocPage section="Building your app" title="npm components" toc={TOC}
             prev={Some((Route::DocsSessions, "Sessions"))}
-            next={Some((Route::DocsTesting, "Testing"))}>
+            next={Some((Route::DocsCaching, "Caching and static pages"))}>
             <p class="lede">
                 "Some things are better taken from npm than written again: charts, rich text "
                 "editors, date pickers. " <code>"<JsIsland>"</code> " mounts a React or Preact "

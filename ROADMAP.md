@@ -13,7 +13,7 @@ Last updated: 18/12/2026
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
 | M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
 | M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
-| M7 | Caching and static | In progress: page and data cache, tags, static pages done |
+| M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
 | M8 | Ship v0.1 | Planned |
 
 ## Done
@@ -325,13 +325,20 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
   - Forms survive caching: the copy keeps a mark where the hidden fields go, and each visitor gets their own CSRF token and page field, the cookie on a first visit, and `private, no-store`. The CSP nonce is swapped per response too, so no copy repeats a nonce.
   - `examples/hello`: `/rooms` is cached with the `rooms` tag; the room page's availability is `cached` data, so after the first visit it is written in place instead of streamed. Tests: `crates/coldforge-server/src/cache.rs` (data, pages, nonces, forms, sessions, stale renders), `crates/coldforge-macros/src/segment.rs` (settings), `examples/hello/tests/cache.rs`.
 - [x] `revalidate_tag` from actions drops every page and value with the tag; a load already running when it is called is not kept. hello's booking action revalidates `rooms`.
-- [ ] Revalidate across instances (each process has its own cache today), and a Redis store for apps that run several.
+- [x] Revalidate across instances, with Redis (feature `redis`, `redis` crate `=1.8.5`, off by default; `COLDFORGE_REDIS_URL` connects it in `serve`).
+  - Each instance keeps its in-memory cache in front of Redis. Pages one instance renders are kept in Redis (7 days at most, since every query string is its own page) and served by all; `shared_cached` and `try_shared_cached` keep `Serialize` values there (`cached` values stay per instance, since they need not serialize).
+  - `revalidate_tag` bumps the tag's version in Redis and publishes it; every instance drops its copies. Every copy in Redis is stored with the versions of its tags when its render began, and one with an older version is never served, so a lost message or a render racing a revalidation cannot bring back a stale page. Until its own bump lands, an instance does not read copies with that tag from Redis. After the channel reconnects, an instance drops its whole in-memory cache.
+  - `RedisStore` is a `SessionStore` in Redis, so a revoked session ends on every instance.
+  - Tested against a real `redis-server` (`crates/coldforge-server/tests/redis.rs`, in CI on Linux), with a plain client playing another instance.
 - [x] Prerendered pages with `#[page(static)]`, or `#[page(static(tags = ["docs"]))]`.
   - Kept in the page cache until a tag drops it, never stale. Every visitor gets the copy, with their own nonce and form fields, as for `cache(...)`.
   - Pages without parameters are rendered by `serve()` once the port is bound, before the first request; a page that fails is logged and renders on its first visit. Pages with parameters are rendered on each URL's first visit, then kept.
   - The same limits as `cache(...)`: a page that is not a `200`, is private, or shows a visitor's session is not kept; when the cache is full, static pages may go too and render again on their next visit.
   - `examples/hello`: `/about`. Tests: `crates/coldforge-server/src/cache.rs`, `crates/coldforge-macros/src/segment.rs`, `tests/pipeline/tests/loading.rs`, `examples/hello/tests/cache.rs`.
-- [ ] Prerender at build time (a folder of HTML for a CDN), and a `params()` list so pages with parameters can be rendered at start too.
+- [x] Prerender at build time, and `params` for pages with parameters.
+  - `#[page(static(params = guides))]` names an async function returning any list of URLs (`Vec<Route>`); `serve` renders them at start with the static pages without parameters. `examples/hello`: `/docs/guide/getting-started` and `/docs/guide/deploying`.
+  - `coldforge build --prerender <dir>` runs the binary once with `COLDFORGE_PRERENDER`: every static page is written as `index.html` in its folder, with every embedded file (styles, `public/`, islands, npm chunks) at its URL, and the binary exits. A page with a form is left out, since its token and action need the server; a page that does not render fails the export. `coldforge::cache::export_static` does the same from a test.
+  - Tests: `crates/coldforge-server/src/cache.rs` (params, export, file names), `crates/coldforge-macros/src/segment.rs`, `examples/hello/tests/prerender.rs`, the CLI's arguments.
 
 ### M8: Ship v0.1
 
@@ -344,6 +351,9 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
 ## Decided against
 
 - **moka for the cache store (PLAN 5.8).** It brings a large dependency tree for what a mutex-guarded map with tags, TTLs and a single-flight lock per key does in a few hundred lines; revisit if contention shows up in profiles.
+- **Keeping `cached` values in Redis too (M7).** They need only `Clone`, and requiring `Serialize` would break every existing call; `shared_cached` is the explicit opt-in for values worth computing once for all instances.
+- **Redis key sets per tag, deleted on revalidation.** A render racing the delete could write a stale copy back; versions stored with each copy rule that out without scanning keys.
+- **Pages with forms in the prerendered folder.** A static host cannot issue each visitor's CSRF token or run the action, so they stay on the server instead of shipping broken forms.
 
 - **Leptos's `reactive_graph` for signals.** Built for multi-threaded server rendering, which islands do not need, at a cost in wasm size, and its API follows Leptos's releases. Our own core is a few hundred lines (M3).
 - **A separate CLI build step for islands (as cargo-leptos and Trunk do).** The app's build script builds them, so `cargo build` and `cargo test` alone produce a working binary.

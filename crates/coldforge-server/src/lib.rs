@@ -45,6 +45,8 @@ mod rate_limit;
 mod redirect;
 mod serve;
 mod session;
+#[cfg(feature = "redis")]
+mod shared;
 mod stream;
 mod submit;
 #[cfg(feature = "tls")]
@@ -53,7 +55,8 @@ pub mod tls;
 pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use cache::{
-    PageCache, PageCacheLayer, cached, prerender_on_start, revalidate_tag, try_cached,
+    PageCache, PageCacheLayer, ParamsFn, ParamsFuture, cached, export_static, prerender_on_start,
+    revalidate_tag, static_params, try_cached,
 };
 pub use client_ip::ClientIp;
 pub use config::ServerConfig;
@@ -66,6 +69,8 @@ pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
 pub use serve::serve;
 pub use session::{MemoryStore, Session, SessionStore, Sessions, StoreFuture};
+#[cfg(feature = "redis")]
+pub use shared::RedisStore;
 pub use submit::{FormContext, run_action};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
