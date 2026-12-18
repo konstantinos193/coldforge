@@ -119,7 +119,7 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 
 **Islands** ([islands](https://coldforge.app/docs/islands))
 
-- `signal`, `memo` and `effect`; `{move || ...}` for text, attributes or whole views that follow signals; `each(...)` for keyed lists that keep each row's state.
+- `signal`, `memo` and `effect`; `{move || ...}` for text, attributes or whole views that follow signals; `each(...)` for keyed lists that keep each row's state, and `each_item(...)` when items change under the same key.
 - Load on page load, `"visible"`, `"idle"` or `"interaction"` (a click before the island is ready is replayed).
 - JavaScript through wasm-bindgen, with `inline_js` or `module = "/js/file.js"`, served under content hashes. No bundler and no Node.
 

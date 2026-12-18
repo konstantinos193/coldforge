@@ -374,6 +374,20 @@ enum Rendered {
     Other(Response),
 }
 
+impl Rendered {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Page(page) | Self::Once(page) => page.status,
+            Self::Other(response) => response.status(),
+        }
+    }
+}
+
+/// Whether a page answered that it no longer exists.
+fn gone(status: StatusCode) -> bool {
+    matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE)
+}
+
 /// The layer `#[page(cache(...))]` puts on its route. Without settings it passes requests on.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
@@ -540,6 +554,10 @@ fn store_page(store: &Store, key: String, page: StoredPage, config: PageCache, s
 
 /// Render the page again in the background, as a visitor without cookies, unless a render of
 /// it is already running.
+///
+/// A page that is gone (404 or 410) is dropped, so the next visitor gets that answer instead
+/// of the old copy. Any other answer that cannot be kept (a 500, a redirect, a timeout) is
+/// taken as passing: the stale copy stays, and the next visitor's request tries again.
 fn refresh<S>(store: &'static Store, key: String, config: PageCache, inner: S, parts: &Parts)
 where
     S: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -554,8 +572,12 @@ where
     parts.extensions.insert(Session::anonymous(&parts));
     tokio::spawn(async move {
         let started = store.now();
-        if let Rendered::Page(page) = render(inner, parts).await {
-            store_page(store, key.clone(), page, config, started);
+        match render(inner, parts).await {
+            Rendered::Page(page) => store_page(store, key.clone(), page, config, started),
+            rendered if gone(rendered.status()) => {
+                lock(&store.entries).remove(&key);
+            }
+            _ => {}
         }
         drop(guard);
         store.land(&key, flight);
@@ -682,7 +704,7 @@ fn storable(response: &Response) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicU16, AtomicUsize};
 
     use axum::Router;
     use axum::routing::get;
@@ -848,6 +870,17 @@ mod tests {
         crate::respond(Vec::new(), page, &FormContext::from_parts(&parts))
     }
 
+    /// What `/vanishing` and `/flaky` answer: 0 the page, otherwise that status.
+    static VANISHING: AtomicU16 = AtomicU16::new(0);
+    static FLAKY: AtomicU16 = AtomicU16::new(0);
+
+    async fn switchable(status: &AtomicU16, request: Request) -> Response {
+        match status.load(Ordering::SeqCst) {
+            0 => counted(request).await,
+            code => StatusCode::from_u16(code).unwrap().into_response(),
+        }
+    }
+
     async fn cookie_page() -> Response {
         ([(header::SET_COOKIE, "theme=dark")], "<p>dark</p>").into_response()
     }
@@ -874,11 +907,20 @@ mod tests {
                 .route("/awaiting", get(awaiting).layer(cache))
                 .route("/static", get(counted).layer(STATIC))
                 .route("/prerendered", get(counted).layer(STATIC))
+                .route(
+                    "/vanishing",
+                    get(|request| switchable(&VANISHING, request)).layer(cache),
+                )
+                .route(
+                    "/flaky",
+                    get(|request| switchable(&FLAKY, request)).layer(cache),
+                )
                 .route("/sign-in", get(sign_in)),
         )
     }
 
     struct Reply {
+        status: StatusCode,
         headers: HeaderMap,
         body: String,
     }
@@ -893,11 +935,13 @@ mod tests {
             .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();
+        let status = response.status();
         let headers = response.headers().clone();
         let body = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .unwrap();
         Reply {
+            status,
             headers,
             body: String::from_utf8(body.to_vec()).unwrap(),
         }
@@ -974,6 +1018,69 @@ mod tests {
             first.body.split("<p>").nth(1),
             "rendered again"
         );
+    }
+
+    /// Which render a page is: `render <n>`.
+    fn rendered(reply: &Reply) -> &str {
+        let after = reply.body.split("<p>").nth(1).unwrap();
+        after.split("</p>").next().unwrap()
+    }
+
+    async fn settle() {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_is_gone_when_it_renders_again_is_dropped() {
+        tokio::time::pause();
+        let app = app(&[]);
+        assert_eq!(how(&get_page(&app, "/vanishing").await), "miss");
+        VANISHING.store(404, Ordering::SeqCst);
+        tokio::time::advance(MINUTE + Duration::from_secs(1)).await;
+        // The visitor who finds it stale still gets the old copy, and the refresh finds a 404.
+        assert_eq!(how(&get_page(&app, "/vanishing").await), "stale");
+        settle().await;
+        let after = get_page(&app, "/vanishing").await;
+        assert_eq!(
+            after.status,
+            StatusCode::NOT_FOUND,
+            "the old copy is still served"
+        );
+        assert_ne!(how(&after), "stale");
+        // 410 Gone does the same.
+        VANISHING.store(0, Ordering::SeqCst);
+        assert_eq!(how(&get_page(&app, "/vanishing").await), "miss");
+        VANISHING.store(410, Ordering::SeqCst);
+        tokio::time::advance(MINUTE + Duration::from_secs(1)).await;
+        assert_eq!(how(&get_page(&app, "/vanishing").await), "stale");
+        settle().await;
+        assert_eq!(get_page(&app, "/vanishing").await.status, StatusCode::GONE);
+    }
+
+    #[tokio::test]
+    async fn a_failed_render_keeps_the_stale_copy_and_tries_again() {
+        tokio::time::pause();
+        let app = app(&[]);
+        let first = get_page(&app, "/flaky").await;
+        assert_eq!(how(&first), "miss");
+        FLAKY.store(503, Ordering::SeqCst);
+        tokio::time::advance(MINUTE + Duration::from_secs(1)).await;
+        assert_eq!(how(&get_page(&app, "/flaky").await), "stale");
+        settle().await;
+        // Still the old page, still stale: the next request renders again.
+        let kept = get_page(&app, "/flaky").await;
+        assert_eq!(how(&kept), "stale");
+        assert_eq!(kept.status, StatusCode::OK);
+        assert_eq!(rendered(&kept), rendered(&first));
+        settle().await;
+        FLAKY.store(0, Ordering::SeqCst);
+        assert_eq!(how(&get_page(&app, "/flaky").await), "stale");
+        settle().await;
+        let fresh = get_page(&app, "/flaky").await;
+        assert_eq!(how(&fresh), "hit");
+        assert_ne!(rendered(&fresh), rendered(&first));
     }
 
     #[tokio::test]

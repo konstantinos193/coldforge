@@ -8,6 +8,7 @@
 //! The swap script needs the response's CSP nonce. Without one (the system had no randomness),
 //! the page is sent whole once every block has resolved.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::panic::AssertUnwindSafe;
 
@@ -18,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 
 use coldforge_view::{Pending, View, ViewFuture, escape};
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
+use futures_util::future::{AbortHandle, Abortable, BoxFuture};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 
@@ -122,7 +123,8 @@ struct Streaming {
     deadline: Option<Instant>,
 }
 
-type Block = BoxFuture<'static, (u32, Option<View>)>;
+/// A running block: its id and view (`None` if it panicked), or `None` once it was cancelled.
+type Block = BoxFuture<'static, Option<(u32, Option<View>)>>;
 
 enum Step {
     Shell(String),
@@ -134,6 +136,8 @@ enum Step {
 struct State {
     step: Step,
     running: FuturesUnordered<Block>,
+    /// Each running block's handle, and the block whose fallback holds it.
+    handles: HashMap<u32, (AbortHandle, Option<u32>)>,
     next_id: u32,
     needs_script: bool,
     /// The closing `</body></html>`, sent last.
@@ -147,22 +151,26 @@ fn blocks(
 ) -> impl futures_util::Stream<Item = Result<String, Infallible>> + Send + 'static {
     let mut pending = Vec::new();
     let mut next_id = 0;
+    let mut islands_ready = false;
     let mut shell =
-        view.into_streaming_html_with(&page.fields, &mut next_id, &mut pending, &mut ready_now);
+        view.into_streaming_html_with(&page.fields, &mut next_id, &mut pending, &mut |future| {
+            ready_now(future, &mut islands_ready)
+        });
     if page.dev {
         crate::dev::inject(&mut shell, Some(&page.nonce));
     }
     let tail = split_tail(&mut shell);
     shell.push_str(&script(&page.nonce, SWAP.trim_end()));
-    let running = pending.into_iter().map(run).collect();
-    let state = State {
+    let mut state = State {
         step: Step::Shell(shell),
-        running,
+        running: FuturesUnordered::new(),
+        handles: HashMap::new(),
         next_id,
-        needs_script: page.islands.in_page && !page.islands.in_head,
+        needs_script: (page.islands.in_page || islands_ready) && !page.islands.in_head,
         tail,
         page,
     };
+    state.start(pending);
     futures_util::stream::unfold(state, |mut state| async move {
         loop {
             match std::mem::replace(&mut state.step, Step::Done) {
@@ -178,10 +186,15 @@ fn blocks(
                         None => Ok(state.running.next().await),
                     };
                     match next {
-                        Ok(Some((id, view))) => {
+                        Ok(Some(Some((id, view)))) => {
                             state.step = Step::Blocks;
                             let chunk = state.block(id, view);
                             return Some((Ok(chunk), state));
+                        }
+                        // A block in a fallback that was replaced: nothing to send.
+                        Ok(Some(None)) => {
+                            state.step = Step::Blocks;
+                            continue;
                         }
                         Ok(None) => {}
                         Err(_) => {
@@ -213,22 +226,56 @@ fn blocks(
 }
 
 impl State {
+    /// Run `pending` blocks, each cancellable.
+    fn start(&mut self, pending: Vec<Pending>) {
+        for Pending { id, future, inside } in pending {
+            let (handle, registration) = AbortHandle::new_pair();
+            self.handles.insert(id, (handle, inside));
+            self.running.push(Box::pin(
+                Abortable::new(run(id, future), registration).map(Result::ok),
+            ));
+        }
+    }
+
+    /// Block `id` replaced its fallback: the blocks inside that fallback, and inside theirs, are
+    /// gone from the page, so stop them rather than wait for them.
+    fn replaced(&mut self, id: u32) {
+        self.handles.remove(&id);
+        let mut gone = vec![id];
+        while let Some(parent) = gone.pop() {
+            let inside: Vec<u32> = self
+                .handles
+                .iter()
+                .filter(|(_, (_, inside))| *inside == Some(parent))
+                .map(|(&child, _)| child)
+                .collect();
+            for child in inside {
+                if let Some((handle, _)) = self.handles.remove(&child) {
+                    handle.abort();
+                }
+                gone.push(child);
+            }
+        }
+    }
+
     /// The chunk for block `id`: its HTML in a `<template>` and the call that swaps it in. A
     /// block that panicked is swapped for nothing.
     fn block(&mut self, id: u32, view: Option<View>) -> String {
+        self.replaced(id);
         let mut html = String::new();
         if let Some(view) = view {
-            if view.has_islands() && !self.page.islands.in_head {
-                self.needs_script = true;
-            }
+            let mut islands = view.has_islands();
             let mut pending = Vec::new();
             html = view.into_streaming_html_with(
                 &self.page.fields,
                 &mut self.next_id,
                 &mut pending,
-                &mut ready_now,
+                &mut |future| ready_now(future, &mut islands),
             );
-            self.running.extend(pending.into_iter().map(run));
+            if islands && !self.page.islands.in_head {
+                self.needs_script = true;
+            }
+            self.start(pending);
         }
         format!(
             r#"<template id="cf-r{id}">{html}</template>{}"#,
@@ -239,10 +286,14 @@ impl State {
 
 /// A block whose future is already done (its data was cached, say) is written in place, so the
 /// visitor never sees its fallback. A future that panics on this first try renders nothing.
-fn ready_now(future: &mut ViewFuture) -> Option<View> {
+/// `islands` is set when the view written in place renders an island, which needs the script.
+fn ready_now(future: &mut ViewFuture, islands: &mut bool) -> Option<View> {
     let mut cx = Context::from_waker(Waker::noop());
     match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut cx))) {
-        Ok(Poll::Ready(view)) => Some(view),
+        Ok(Poll::Ready(view)) => {
+            *islands |= view.has_islands();
+            Some(view)
+        }
         Ok(Poll::Pending) => None,
         Err(_) => {
             tracing::error!("an <Await> block panicked; it renders nothing");
@@ -252,17 +303,14 @@ fn ready_now(future: &mut ViewFuture) -> Option<View> {
 }
 
 /// Run a block, catching a panic so the rest of the page still arrives.
-fn run(pending: Pending) -> Block {
-    let Pending { id, future } = pending;
-    Box::pin(async move {
-        match AssertUnwindSafe(future).catch_unwind().await {
-            Ok(view) => (id, Some(view)),
-            Err(_) => {
-                tracing::error!(block = id, "an <Await> block panicked; it renders nothing");
-                (id, None)
-            }
+async fn run(id: u32, future: ViewFuture) -> (u32, Option<View>) {
+    match AssertUnwindSafe(future).catch_unwind().await {
+        Ok(view) => (id, Some(view)),
+        Err(_) => {
+            tracing::error!(block = id, "an <Await> block panicked; it renders nothing");
+            (id, None)
         }
-    })
+    }
 }
 
 /// Take the closing `</body>` (and whatever follows it) off `html`, to send last.
@@ -562,5 +610,125 @@ mod tests {
         ))
         .await;
         assert_eq!(chunks.last().unwrap(), "</body></html>");
+    }
+
+    fn island_view() -> View {
+        let mut out = HtmlWriter::new();
+        out.islands();
+        out.raw("<cf-island></cf-island>");
+        out.finish()
+    }
+
+    #[tokio::test]
+    async fn an_island_in_a_block_loads_the_script_whether_or_not_the_block_waited() {
+        let islands = Islands {
+            script: Some("/_cf/islands.js"),
+            in_head: false,
+            in_page: false,
+        };
+        // Ready on the first poll (its data was cached), or after a wait: the same page.
+        for waits in [false, true] {
+            let (form, _) = streaming();
+            let block = if waits {
+                awaiting(after(0, island_view()), "wait")
+            } else {
+                awaiting(async { island_view() }, "wait")
+            };
+            let sent = chunks(respond(document(vec![block]), &form, islands)).await;
+            assert!(
+                sent.concat().contains("<cf-island></cf-island>"),
+                "waits: {waits}: {sent:#?}"
+            );
+            assert_eq!(
+                sent.last().unwrap(),
+                r#"<script type="module" src="/_cf/islands.js"></script></body></html>"#,
+                "waits: {waits}"
+            );
+        }
+        // A ready block inside a block that waited counts too.
+        let (form, _) = streaming();
+        let inner = awaiting(async { island_view() }, "inner");
+        let outer = awaiting(after(0, document(vec![inner])), "outer");
+        let sent = chunks(respond(document(vec![outer]), &form, islands)).await;
+        assert!(sent.last().unwrap().starts_with("<script type=\"module\""));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_block_in_a_replaced_fallback_is_stopped() {
+        let (form, nonce) = streaming();
+        // The outer block's fallback is a spinner with a block of its own that never ends; the
+        // outer block's own result holds a block that does.
+        let spinner = awaiting(std::future::pending::<View>(), "<i>spinner</i>");
+        let real = awaiting(after(20, html("<p>details</p>")), "<i>details soon</i>");
+        let outer = coldforge_view::Await(
+            AwaitProps::__cf_builder()
+                .future(after(10, document(vec![real])))
+                .children(spinner)
+                .__cf_build(),
+        );
+        let sent = tokio::time::timeout(
+            Duration::from_secs(5),
+            chunks(respond(document(vec![outer]), &form, NO_ISLANDS)),
+        )
+        .await
+        .expect("the response waited for a block whose placeholder is gone");
+        assert_eq!(sent.len(), 4, "{sent:#?}");
+        assert!(sent[0].contains("<i>spinner</i>"));
+        assert!(
+            sent[1].starts_with(r#"<template id="cf-r0">"#),
+            "{}",
+            sent[1]
+        );
+        assert!(
+            sent[2].starts_with(r#"<template id="cf-r2"><p>details</p></template>"#),
+            "{}",
+            sent[2]
+        );
+        assert!(!sent.concat().contains(&format!("{nonce}\">__cf_swap(1)")));
+        assert_eq!(sent[3], "</body></html>");
+    }
+
+    fn panicking_page() -> View {
+        document(vec![
+            html("<h1>page</h1>"),
+            awaiting(
+                async {
+                    tokio::task::yield_now().await;
+                    if true {
+                        panic!("a block failed on purpose");
+                    }
+                    html("never")
+                },
+                "1",
+            ),
+            awaiting(after(1, html("<p>sibling</p>")), "2"),
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_panicking_block_renders_nothing_when_the_page_is_sent_whole() {
+        // Without a nonce, and for the page cache: both render the page whole.
+        let (no_nonce, _) = context(Request_ {
+            nonce: None,
+            deadline: None,
+            islands: false,
+        });
+        let sent = chunks(respond(panicking_page(), &no_nonce, NO_ISLANDS)).await;
+        assert_eq!(
+            sent,
+            ["<html><body><main><h1>page</h1><p>sibling</p></main></body></html>"]
+        );
+
+        let mut builder = Request::get("/rooms");
+        builder = builder.extension(crate::cache::Capture);
+        let (parts, ()) = builder.body(()).unwrap().into_parts();
+        let capturing = FormContext::from_parts(&parts);
+        let response = respond(panicking_page(), &capturing, NO_ISLANDS);
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let sent = chunks(response).await;
+        assert_eq!(
+            sent,
+            ["<html><body><main><h1>page</h1><p>sibling</p></main></body></html>"]
+        );
     }
 }

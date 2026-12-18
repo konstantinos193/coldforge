@@ -202,6 +202,7 @@ jobs:
           node list.mjs http://127.0.0.1:3000
           node fields.mjs http://127.0.0.1:3000
           node notes.mjs http://127.0.0.1:3000
+          node boot.mjs
       - name: A project from coldforge new --islands hydrates
         run: |
           # rust-cache restores target/, which can hold the app from an earlier run, and
