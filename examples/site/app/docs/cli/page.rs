@@ -54,7 +54,7 @@ GET  /api/health  app/api/health/route.rs
 error  /rooms/*  app/rooms/error.rs
 GET, HEAD  /rooms/{id}  app/rooms/[id]/page.rs";
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Reference" title="CLI" toc={TOC}

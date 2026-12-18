@@ -70,12 +70,12 @@ async fn main() -> std::io::Result<()> {
     coldforge::serve(my_app::router().with_state(state)).await
 }"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Going to production" title="Configuration" toc={TOC}
             prev={Some((Route::DocsTesting, "Testing"))}
-            next={Some((Route::DocsDeploying, "Deploying"))}>
+            next={Some((Route::DocsEncryption, "Security and HTTPS"))}>
             <p class="lede">
                 "Configure the HTTP server with a file or environment variables. Your application "
                 "settings go in application state."

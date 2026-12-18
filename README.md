@@ -92,7 +92,7 @@ pub fn Counter(start: i32) -> View {
 }
 ```
 
-A page uses it as `<Counter start={3} />`. The server renders it, and the browser hydrates that HTML from a small WebAssembly bundle: all of `examples/hello`'s islands are 49.9 KB gzipped, script included, under a 60 KB budget that CI enforces (release builds run `wasm-opt` when it is installed). Pages without an island load none of it. [Islands guide](https://coldforge.app/docs/islands).
+A page uses it as `<Counter start={3} />`. The server renders it, and the browser hydrates that HTML from a small WebAssembly bundle: all of `examples/hello`'s islands are 58.5 KB gzipped, script included, under a 60 KB budget that CI enforces (release builds run `wasm-opt` when it is installed). Pages without an island load none of it. [Islands guide](https://coldforge.app/docs/islands).
 
 ## npm components, where Rust has none
 

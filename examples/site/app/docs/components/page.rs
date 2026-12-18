@@ -62,12 +62,12 @@ const FOLDER: &[TreeRow] = &[
     (2, "page.rs", false, false),
 ];
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Components" toc={TOC}
             prev={Some((Route::DocsRouteHandlers, "Route handlers"))}
-            next={Some((Route::DocsActions, "Actions and forms"))}>
+            next={Some((Route::DocsStreaming, "Streaming and loading"))}>
             <p class="lede">
                 "Markup is written with the " <code>"view!"</code> " macro and checked by the "
                 "compiler. Components are plain functions with typed props."

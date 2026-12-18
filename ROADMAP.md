@@ -349,7 +349,7 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
 ### M8: Ship v0.1
 
 - [x] One binary with every asset embedded, and a generated distroless Dockerfile.
-- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, twelve docs pages and this roadmap, with no JavaScript.
+- [x] Docs site built with Coldforge itself, in `examples/site` (`cargo run -p site`): home, sixteen docs pages and this roadmap, with no JavaScript. Every page is `#[page(static)]`, so `coldforge build --prerender dist` writes the whole site as a folder for a static host (`examples/site/tests/export.rs`). New pages: Streaming and loading, Islands, Caching and static pages, Security and HTTPS (the README's islands and encryption links pointed nowhere before). Hosting it at coldforge.app is the owner's step.
 - [ ] Published crates and `cargo install coldforge-cli`.
   - From 0.0.4, every published crate links the website as its homepage and its docs.rs page (the CLI: its guide page) as documentation on crates.io. `tests/pipeline/tests/manifests.rs` checks each one.
 - [ ] Final name check: GitHub org, domains, trademark.

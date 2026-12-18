@@ -65,7 +65,7 @@ const LAYOUT_TREE: &[TreeRow] = &[
 
 const PAGE: &str = r#"use coldforge::prelude::*;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! { <h1>"Hello, Coldforge"</h1> }
 }"#;
@@ -125,7 +125,7 @@ pub async fn middleware(request: Request, next: Next) -> Response {
     next.run(request).await
 }"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Routing" toc={TOC}

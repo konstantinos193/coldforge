@@ -46,7 +46,7 @@ async fn main() -> std::io::Result<()> {
 
 const PAGE: &str = r#"use coldforge::prelude::*;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <h1>"Hello"</h1>
@@ -58,7 +58,7 @@ const EXAMPLE: &str = "git clone https://github.com/konstantinos193/coldforge
 cd coldforge
 cargo run -p hello";
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Getting started" title="Installation" toc={TOC}

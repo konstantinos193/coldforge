@@ -38,7 +38,7 @@ struct Week {
     percent: u32,
 }
 
-#[page]
+#[page(static)]
 async fn page() -> View {
     let weeks: Vec<Week> = occupancy().await;
     view! {
@@ -87,11 +87,11 @@ COPY . .
 COPY --from=js /src/node_modules node_modules
 RUN cargo build --locked --release"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="npm components" toc={TOC}
-            prev={Some((Route::DocsSessions, "Sessions"))}
+            prev={Some((Route::DocsIslands, "Islands"))}
             next={Some((Route::DocsCaching, "Caching and static pages"))}>
             <p class="lede">
                 "Some things are better taken from npm than written again: charts, rich text "

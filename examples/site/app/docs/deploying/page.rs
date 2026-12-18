@@ -43,11 +43,11 @@ async fn main() -> std::io::Result<()> {
     coldforge::serve(my_app::router()).await
 }"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Going to production" title="Deploying" toc={TOC}
-            prev={Some((Route::DocsConfiguration, "Configuration"))}
+            prev={Some((Route::DocsEncryption, "Security and HTTPS"))}
             next={Some((Route::DocsCli, "CLI"))}>
             <p class="lede">
                 "A Coldforge app builds into a single executable. There is no Node and no asset "

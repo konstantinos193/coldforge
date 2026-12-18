@@ -44,7 +44,7 @@ impl Status {
     }
 }
 
-#[page]
+#[page(static)]
 fn page() -> View {
     let done = MILESTONES.iter().filter(|(_, _, status, _)| *status == Status::Done).count();
     view! {

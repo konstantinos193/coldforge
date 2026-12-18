@@ -63,7 +63,7 @@ assert_eq!(reply.status, StatusCode::SEE_OTHER);"#;
 
 const RUN: &str = "cargo test -p my_app";
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Testing" toc={TOC}

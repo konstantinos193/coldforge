@@ -21,7 +21,7 @@ async fn choose_currency(session: Session, Form(input): Form<Currency>) -> Resul
     Ok(Redirect::back())
 }
 
-#[page]
+#[page(static)]
 async fn page(session: Session) -> View {
     let currency: String = session.get("currency").unwrap_or_else(|| "EUR".to_owned());
     view! { <p>"Prices in " {currency}</p> }
@@ -83,7 +83,7 @@ async fn sign_out(session: Session) -> Redirect {
     Redirect::to(Route::Home)
 }
 
-#[page]
+#[page(static)]
 async fn page(user: User) -> View {
     view! { <p>"Signed in as user " {user.id}</p> }
 }"#;
@@ -99,12 +99,12 @@ coldforge::serve(app::router().with_state(state).layer(Extension(sessions))).awa
 // After sign-in, keep session.id() with the user. To end it from anywhere:
 state.sessions.revoke(&id).await?;"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Sessions" toc={TOC}
             prev={Some((Route::DocsActions, "Actions and forms"))}
-            next={Some((Route::DocsNpm, "npm components"))}>
+            next={Some((Route::DocsIslands, "Islands"))}>
             <p class="lede">
                 "A session keeps a little data per visitor across requests: who signed in, a "
                 "chosen currency, a message for the next page. Take " <code>"Session"</code>

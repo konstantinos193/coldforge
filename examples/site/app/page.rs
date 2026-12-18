@@ -7,7 +7,7 @@ const PAGE: &str = r#"use coldforge::prelude::*;
 
 use crate::{AppState, Route};
 
-#[page]
+#[page(static)]
 async fn page(
     Path(id): Path<u32>,
     State(state): State<AppState>,
@@ -80,7 +80,7 @@ const FOUNDATION: [(&str, &str, &str, &str); 3] = [
     ),
 ];
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <main class="home">

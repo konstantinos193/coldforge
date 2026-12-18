@@ -69,11 +69,11 @@ async fn upload(mut form: Multipart) -> Result<Redirect> {
     Ok(Redirect::back())
 }"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Actions and forms" toc={TOC}
-            prev={Some((Route::DocsComponents, "Components"))}
+            prev={Some((Route::DocsStreaming, "Streaming and loading"))}
             next={Some((Route::DocsSessions, "Sessions"))}>
             <p class="lede">
                 "An action is a server function that a form posts to. It works with JavaScript "

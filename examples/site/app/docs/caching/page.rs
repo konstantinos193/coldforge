@@ -62,7 +62,7 @@ const SHARED: &str = r#"let report = shared_cached("report", &["bookings"], Dura
 })
 .await;"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Caching and static pages" toc={TOC}
