@@ -211,9 +211,11 @@ document.addEventListener("submit", async (event) => {
   if (turn !== __cf_latest) return;
   const tidy = await __cf_head(doc);
   if (turn !== __cf_latest) return;
-  // A redirect is a new page: its address, from the top. Otherwise this is the form again at
-  // `/_cf/action/<hash>`, and the address stays.
-  if (res.redirected) {
+  // A redirect elsewhere is a new page: its address, from the top. A `422` is the form again
+  // (sent back to its page, or rendered at `/_cf/action/<hash>`): the address stays, and the
+  // first field with an error gets the focus.
+  const again = res.status === 422;
+  if (res.redirected && !again) {
     history.replaceState({ cf: 1 }, "");
     history.pushState({ cf: 1 }, "", res.url);
   }
@@ -224,8 +226,8 @@ document.addEventListener("submit", async (event) => {
   const modules = [...doc.querySelectorAll('script[type="module"][src]')].map((s) => s.src);
   document.body.replaceWith(document.adoptNode(doc.body));
   tidy();
-  if (res.redirected) scrollTo(0, 0);
-  else document.querySelector('[aria-invalid="true"]')?.focus();
+  if (again) document.querySelector('[aria-invalid="true"]')?.focus();
+  else if (res.redirected) scrollTo(0, 0);
   __cf_scan();
   for (const src of modules) import(src).catch(() => {});
   document.dispatchEvent(new Event("cf:swap"));

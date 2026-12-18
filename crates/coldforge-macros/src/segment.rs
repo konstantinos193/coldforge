@@ -175,6 +175,21 @@ fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<T
         }
     }
 
+    if let Some(ty) = types
+        .iter()
+        .find(|ty| crate::action::body_extractor(ty).is_some())
+    {
+        let name = crate::action::body_extractor(ty).unwrap_or_default();
+        return Err(syn::Error::new(
+            ty.span(),
+            format!(
+                "`{name}` reads the request body, and a {} answers GET: take it in an \
+                 #[action], which forms post to",
+                kind.attribute()
+            ),
+        ));
+    }
+
     if kind == Kind::Layout && !types.iter().any(|ty| is_children(ty)) {
         return Err(syn::Error::new(
             signature.ident.span(),

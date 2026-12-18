@@ -216,6 +216,26 @@ impl Session {
         self.lock_quiet().stored.sid.clone()
     }
 
+    /// The session's size as JSON, for deciding what more fits in its cookie.
+    pub(crate) fn approximate_len(&self) -> usize {
+        serde_json::to_string(&self.lock_quiet().stored).map_or(usize::MAX, |json| json.len())
+    }
+
+    /// The failed post kept for `page` (see `submit::back_with`), taken out of the session.
+    /// Looking does not count as using the session; taking does.
+    pub(crate) fn take_submission(&self, page: &str) -> Option<crate::invalid::Submission> {
+        let mut inner = self.lock_quiet();
+        let value = inner.stored.data.get(crate::invalid::SUBMISSION_KEY)?;
+        let flashed = crate::invalid::Flashed::deserialize(value).ok();
+        if flashed.as_ref().is_some_and(|flashed| flashed.page != page) {
+            return None;
+        }
+        inner.stored.data.remove(crate::invalid::SUBMISSION_KEY);
+        inner.used = true;
+        inner.changed = true;
+        flashed.map(crate::invalid::Flashed::into_submission)
+    }
+
     /// The CSRF token [`renew`](Self::renew) minted, which forms rendered after it carry.
     pub(crate) fn renewed_csrf(&self) -> Option<String> {
         self.lock_quiet().csrf.clone()
@@ -619,7 +639,23 @@ pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
         },
     };
     request.extensions_mut().insert(session.clone());
+    // The page a failed post was sent back to: it shows the post's errors and input, as `422`.
+    let restored = if request.method() == axum::http::Method::GET
+        && let Some(page) = request
+            .uri()
+            .path_and_query()
+            .map(|page| page.as_str().to_owned())
+        && let Some(submission) = session.take_submission(&page)
+    {
+        request.extensions_mut().insert(Arc::new(submission));
+        true
+    } else {
+        false
+    };
     let mut response = next.run(request).await;
+    if restored && response.status() == axum::http::StatusCode::OK {
+        *response.status_mut() = axum::http::StatusCode::UNPROCESSABLE_ENTITY;
+    }
     let saved = match &store {
         None => session.save(&mut response, now),
         Some(store) => session.save_stored(&mut response, now, store).await,
@@ -1034,6 +1070,36 @@ mod tests {
             .await
             .unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_kept_post_is_taken_only_by_its_page() {
+        let submission = crate::invalid::Submission {
+            action: "sign".into(),
+            old: vec![("name".into(), "Ada".into())],
+            invalid: crate::Invalid::field("name", "Too short"),
+        };
+        let session = Session::load(&HeaderMap::new(), false, NOW);
+        session
+            .insert(
+                crate::invalid::SUBMISSION_KEY,
+                crate::invalid::Flashed::new("/guestbook", &submission),
+            )
+            .unwrap();
+        let cookie = pair(&set_cookie(&written(&session, NOW)).unwrap());
+
+        let other = Session::load(&headers(&cookie), false, NOW);
+        assert!(other.take_submission("/elsewhere").is_none());
+        assert!(
+            !other.was_used(),
+            "looking must not make every page private"
+        );
+
+        let page = Session::load(&headers(&cookie), false, NOW);
+        let taken = page.take_submission("/guestbook").unwrap();
+        assert_eq!(taken.old, submission.old);
+        assert_eq!(taken.invalid, submission.invalid);
+        assert!(page.take_submission("/guestbook").is_none(), "shown once");
     }
 
     #[test]

@@ -92,7 +92,15 @@ async fn booking_form_validates_redirects_and_is_csrf_protected() {
     );
 
     // Bad input: the same page again, 422, an error per field, what was typed kept.
+    // Sent back to the page with a redirect, so the address bar shows the room, not the action.
     let reply = ask(&state, &page, &cookie, " ", "forty <2>").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.html);
+    assert_eq!(reply.location.as_deref(), Some("/rooms/1"));
+    let session = reply
+        .set_cookie
+        .expect("the session cookie, holding the post");
+    let session = session.split(';').next().unwrap();
+    let reply = get(&state, "/rooms/1", Some(&format!("{cookie}; {session}"))).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.html.starts_with("<!DOCTYPE html>"), "{}", reply.html);
     assert!(

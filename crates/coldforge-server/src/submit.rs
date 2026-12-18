@@ -7,7 +7,9 @@
 //! 1. refuses it if the browser says it came from another site, or the token does not match,
 //! 2. strips the `_cf_` fields, so the action's `Form<T>` sees only its own,
 //! 3. runs the action,
-//! 4. on [`Invalid`], renders the page the form came from again with the errors and old input,
+//! 4. on [`Invalid`], keeps the errors and old input in the session and redirects to the page
+//!    the form came from, which shows them (or renders that page in this response, when there is
+//!    no session or the post is too large to keep),
 //! 5. on [`Redirect::back`](crate::Redirect::back), sends the browser back to that page.
 //!
 //! An island calling the action (`ServerAction::call`, which sends [`CALL_HEADER`]) posts the
@@ -15,6 +17,7 @@
 //! with `422`, or where the form would have gone and the flash messages the action left, with
 //! `200`. See [`call_reply`].
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -275,6 +278,54 @@ async fn text_fields(
     Ok(fields)
 }
 
+/// The largest failed post kept in a cookie session, as JSON, with the rest of the session: the
+/// sealed cookie must stay under the 4 KB browsers keep.
+const COOKIE_SUBMISSION_LIMIT: usize = 2600;
+/// The largest failed post kept with a session store.
+const STORED_SUBMISSION_LIMIT: usize = 64 * 1024;
+
+/// Post, redirect, get: keep the failed post in the session and send the browser back to its
+/// page with `303`, which shows it with its errors (see `session::layer`). The address bar then
+/// shows the page, not the action's URL. `None` (render the page in this response instead)
+/// without a session, or when the post is too large to keep.
+fn back_with(
+    page: &str,
+    submission: &Submission,
+    extensions: &axum::http::Extensions,
+    carried: &Carried,
+) -> Option<Response> {
+    let session = carried.session.as_ref()?;
+    let flashed = crate::invalid::Flashed::new(page, submission);
+    let size = serde_json::to_string(&flashed).ok()?.len();
+    let fits = if extensions.get::<crate::Sessions>().is_some() {
+        size <= STORED_SUBMISSION_LIMIT
+    } else {
+        size + session.approximate_len() <= COOKIE_SUBMISSION_LIMIT
+    };
+    if !fits {
+        return None;
+    }
+    session
+        .insert(crate::invalid::SUBMISSION_KEY, flashed)
+        .ok()?;
+    let location = HeaderValue::try_from(page).ok()?;
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    response.headers_mut().insert(header::LOCATION, location);
+    Some(response)
+}
+
+/// The message on a form sent with a stale token (see [`run_action`]).
+pub(crate) const STALE: &str =
+    "This form was opened in another tab first. Check it and send it again.";
+
+/// The browser says the request came from a page of this origin. Unlike
+/// [`csrf::is_foreign_site`], a missing header does not pass.
+fn is_same_origin(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"same-origin"))
+}
+
 fn refused() -> Response {
     Error::new(
         StatusCode::FORBIDDEN,
@@ -375,7 +426,39 @@ where
     };
 
     let secure = secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
+    let carried = Carried {
+        session: parts.extensions.get::<Session>().cloned(),
+        stylesheets: parts.extensions.get::<Stylesheets>().copied(),
+        mode: parts.extensions.get::<Mode>().copied(),
+        islands: parts.extensions.get::<IslandsScript>().copied(),
+        js_islands: parts.extensions.get::<JsIslandsScript>().copied(),
+    };
     if !csrf::verify(&parts.headers, secure, submitted.as_deref()) {
+        // A form this server made, posted from this origin, whose token is no longer the
+        // browser's: two tabs opened at once on a first visit each got a token, and the other
+        // tab's cookie won. Nothing runs; the page comes back with what was typed and the
+        // browser's current token, so sending it again works.
+        if !call
+            && is_same_origin(&parts.headers)
+            && submitted.as_deref().is_some_and(csrf::is_signed)
+            && csrf::cookie_token(&parts.headers, secure).is_some()
+            && let Some(page) = &page
+        {
+            tracing::debug!(action = A::NAME, "a post with a stale CSRF token");
+            let submission = Submission {
+                action: Cow::Borrowed(A::NAME),
+                old,
+                invalid: Invalid::message(STALE),
+            };
+            if let Some(redirect) = back_with(page, &submission, &parts.extensions, &carried) {
+                return redirect;
+            }
+            if let Some(rendered) =
+                render_again(page, parts.headers, carried, submission, state, pages).await
+            {
+                return rendered;
+            }
+        }
         tracing::debug!(
             action = A::NAME,
             "refused a post without a valid CSRF token"
@@ -384,13 +467,7 @@ where
     }
 
     let headers = parts.headers.clone();
-    let carried = Carried {
-        session: parts.extensions.get::<Session>().cloned(),
-        stylesheets: parts.extensions.get::<Stylesheets>().copied(),
-        mode: parts.extensions.get::<Mode>().copied(),
-        islands: parts.extensions.get::<IslandsScript>().copied(),
-        js_islands: parts.extensions.get::<JsIslandsScript>().copied(),
-    };
+    let extensions = parts.extensions.clone();
     let mut response = handle(Request::from_parts(parts, body)).await;
 
     if call {
@@ -402,10 +479,13 @@ where
             return response;
         };
         let submission = Submission {
-            action: A::NAME,
+            action: Cow::Borrowed(A::NAME),
             old,
             invalid,
         };
+        if let Some(redirect) = back_with(&page, &submission, &extensions, &carried) {
+            return redirect;
+        }
         return match render_again(&page, headers, carried, submission, state, pages).await {
             Some(rendered) => rendered,
             None => response,
@@ -628,7 +708,7 @@ Content-Disposition: form-data; name=\"photo\";                     filename=\"a
             js_islands: None,
         };
         let submission = Submission {
-            action: "test",
+            action: "test".into(),
             old: Vec::new(),
             invalid: Invalid::default(),
         };

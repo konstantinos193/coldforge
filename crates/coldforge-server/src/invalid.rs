@@ -16,7 +16,8 @@ use crate::Action;
 /// The form was not valid: field errors, and messages about the form as a whole.
 ///
 /// Return it from an action (directly, or with `?` through [`Error`](crate::Error)) and the page
-/// the form came from renders again with status `422`, showing the errors next to the fields and
+/// the form came from renders again with status `422` (after a redirect to it, so the address bar
+/// shows the page; the post waits in the session), showing the errors next to the fields and
 /// the old input in them. The page reads both with [`FormState`].
 ///
 /// ```ignore
@@ -148,9 +149,54 @@ impl IntoResponse for Invalid {
 /// and what was wrong.
 #[derive(Debug)]
 pub(crate) struct Submission {
-    pub(crate) action: &'static str,
+    pub(crate) action: Cow<'static, str>,
     pub(crate) old: Vec<(String, String)>,
     pub(crate) invalid: Invalid,
+}
+
+/// The session key a failed post waits under, between the action's redirect and its page.
+pub(crate) const SUBMISSION_KEY: &str = "_cf_submission";
+
+/// A [`Submission`] as the session keeps it, with the page it belongs to.
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+pub(crate) struct Flashed {
+    pub(crate) page: String,
+    pub(crate) action: String,
+    pub(crate) old: Vec<(String, String)>,
+    pub(crate) fields: Vec<(String, String)>,
+    pub(crate) messages: Vec<String>,
+}
+
+impl Flashed {
+    pub(crate) fn new(page: &str, submission: &Submission) -> Self {
+        Self {
+            page: page.to_owned(),
+            action: submission.action.clone().into_owned(),
+            old: submission.old.clone(),
+            fields: submission
+                .invalid
+                .fields
+                .iter()
+                .map(|(field, message)| (field.to_string(), message.to_string()))
+                .collect(),
+            messages: submission.invalid.messages().map(str::to_owned).collect(),
+        }
+    }
+
+    pub(crate) fn into_submission(self) -> Submission {
+        Submission {
+            action: Cow::Owned(self.action),
+            old: self.old,
+            invalid: Invalid {
+                fields: self
+                    .fields
+                    .into_iter()
+                    .map(|(field, message)| (Cow::Owned(field), Cow::Owned(message)))
+                    .collect(),
+                messages: self.messages.into_iter().map(Cow::Owned).collect(),
+            },
+        }
+    }
 }
 
 /// The state of `A`'s form on this page: the errors and old input after a failed post, or nothing.
@@ -296,7 +342,7 @@ mod tests {
     #[tokio::test]
     async fn form_state_belongs_to_one_action() {
         let submission = || Submission {
-            action: "sign",
+            action: "sign".into(),
             old: vec![("name".into(), "<Ada>".into())],
             invalid: Invalid::field("name", "Taken"),
         };

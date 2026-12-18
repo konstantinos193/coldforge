@@ -73,7 +73,7 @@ try {
     await context.close();
   }
 
-  // JavaScript off: a plain form, as before.
+  // JavaScript off: a plain form, sent back to its page when invalid.
   {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
@@ -82,7 +82,9 @@ try {
     await page.fill("input[name=nights]", "forty");
     await Promise.all([page.waitForNavigation(), page.click("form button")]);
     assert.deepEqual(await shown(page, "p.error"), ["Tell us your name", "Choose from 1 to 14 nights"]);
-    assert.match(page.url(), /\/_cf\/action\//);
+    // Sent back to the page (post, redirect, get): the address is the page, not the action.
+    assert.equal(page.url(), `${base}/rooms/1`);
+    assert.equal(await page.inputValue("input[name=nights]"), "forty");
     await page.fill("input[name=name]", "Grace");
     await page.fill("input[name=nights]", "2");
     await Promise.all([page.waitForNavigation(), page.click("form button")]);

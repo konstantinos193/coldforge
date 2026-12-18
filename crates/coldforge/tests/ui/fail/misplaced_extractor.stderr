@@ -1,0 +1,19 @@
+error: `Form` reads the request body, so it must be the action's last argument: move it after the others
+  --> tests/ui/fail/misplaced_extractor.rs:10:28
+   |
+10 | async fn sign(Form(entry): Form<Entry>, session: Session) -> coldforge::Redirect {
+   |                            ^^^^
+
+error: `Form` reads the request body, and a #[page] answers GET: take it in an #[action], which forms post to
+  --> tests/ui/fail/misplaced_extractor.rs:16:28
+   |
+16 | async fn page(Form(entry): Form<Entry>) -> View {
+   |                            ^^^^
+
+warning: unused imports: `Form` and `Session`
+ --> tests/ui/fail/misplaced_extractor.rs:2:17
+  |
+2 | use coldforge::{Form, Session};
+  |                 ^^^^  ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

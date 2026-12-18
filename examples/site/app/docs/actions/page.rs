@@ -104,9 +104,11 @@ fn page() -> View {
             <h2 id="validation">"Validation"</h2>
             <p>
                 "Return " <code>"Invalid"</code> " from the action to show the form again. The page "
-                "renders in the same request with status 422, and " <code>"FormState"</code>
+                "comes back with status 422, and " <code>"FormState"</code>
                 " gives it the field errors and what was typed. FormState is typed by the action, "
-                "so two forms on one page never mix their errors."
+                "so two forms on one page never mix their errors. Without JavaScript the post is "
+                "kept in the session and the browser is sent back to the page, so the address bar "
+                "shows the page, not the action."
             </p>
             <Code code={VALIDATE} />
             <p>
