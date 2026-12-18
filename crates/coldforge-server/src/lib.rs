@@ -65,7 +65,7 @@ pub use loading::{Rendering, Shell, finish_loading_page};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
 pub use serve::serve;
-pub use session::Session;
+pub use session::{MemoryStore, Session, SessionStore, Sessions, StoreFuture};
 pub use submit::{FormContext, run_action};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.

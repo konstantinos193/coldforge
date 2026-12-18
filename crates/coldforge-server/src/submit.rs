@@ -93,7 +93,13 @@ impl FormContext {
     #[must_use]
     pub fn from_parts(parts: &Parts) -> Self {
         let secure = secure_cookies(&parts.extensions, &parts.uri, &parts.headers);
-        let existing = csrf::cookie_token(&parts.headers, secure).map(str::to_owned);
+        // A session renewed earlier in this request sends its new token itself.
+        let renewed = parts
+            .extensions
+            .get::<crate::Session>()
+            .and_then(crate::Session::renewed_csrf);
+        let existing =
+            renewed.or_else(|| csrf::cookie_token(&parts.headers, secure).map(str::to_owned));
         let minted = existing.is_none();
         Self {
             token: existing.or_else(csrf::mint),

@@ -12,6 +12,7 @@ const TOC: &[(&str, &str)] = &[
     ("flash", "Flash messages"),
     ("signing-in", "Signing in"),
     ("how", "How it is stored"),
+    ("store", "Revocable sessions"),
 ];
 
 const VALUES: &str = r#"#[action]
@@ -71,6 +72,8 @@ async fn sign_in(
         return Err(Invalid::message("Wrong email or password").into());
     };
     session.insert("user_id", user.id)?;
+    // A new CSRF token (and, with a store, a new session id) for the signed-in visitor.
+    session.renew();
     Ok(Redirect::to(Route::Account))
 }
 
@@ -84,6 +87,15 @@ async fn sign_out(session: Session) -> Redirect {
 async fn page(user: User) -> View {
     view! { <p>"Signed in as user " {user.id}</p> }
 }"#;
+
+const STORE: &str = r#"use coldforge::{MemoryStore, Sessions};
+
+let sessions = Sessions::new(MemoryStore::new()); // or RedisStore, with the redis feature
+let state = AppState { sessions: sessions.clone(), db };
+coldforge::serve(app::router().with_state(state).layer(Extension(sessions))).await
+
+// After sign-in, keep session.id() with the user. To end it from anywhere:
+state.sessions.revoke(&id).await?;"#;
 
 #[page]
 fn page() -> View {
@@ -121,7 +133,9 @@ fn page() -> View {
             <Code file="src/lib.rs" code={USER} />
             <Code file="app/account/page.rs" code={SIGN_IN} />
             <p>
-                <code>"clear"</code> " signs out: it forgets everything and deletes the cookie. "
+                <code>"renew"</code> " on sign-in sends a new CSRF token, so a token seen "
+                "before signing in is worthless after it, and with a store moves the session to "
+                "a new id. " <code>"clear"</code> " signs out: it forgets everything and deletes the cookie. "
                 "Hash passwords with a slow hash such as Argon2, never store them as they are."
             </p>
 
@@ -149,6 +163,16 @@ fn page() -> View {
                     "that use the session receive " <code>"Cache-Control: private, no-store"</code> "."
                 </li>
             </ul>
+
+            <h2 id="store">"Revocable sessions"</h2>
+            <p>
+                "Install a " <code>"SessionStore"</code> " and the data moves to it: the cookie "
+                "then carries only a sealed random id. A session can be ended from the server, "
+                "say when a password changes, and may grow past 4 KB. "
+                <code>"MemoryStore"</code> " is for one instance; the " <code>"redis"</code>
+                " feature's " <code>"RedisStore"</code> " is shared by all of them."
+            </p>
+            <Code file="src/main.rs" code={STORE} />
         </DocPage>
     }
 }

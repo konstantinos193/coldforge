@@ -134,7 +134,7 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 
 - `#[action]` functions with CSRF, field errors, redirects and flash messages.
 - File uploads with `Multipart`, up to 10 MiB by default; `max_upload_bytes` in `coldforge.toml` or `COLDFORGE_MAX_UPLOAD_BYTES` changes it.
-- `Session`: typed values and flash messages in an encrypted cookie (XChaCha20-Poly1305), no store to run.
+- `Session`: typed values and flash messages in an encrypted cookie (XChaCha20-Poly1305), no store to run. `session.renew()` on sign-in rotates the CSRF token; a `SessionStore` (`MemoryStore`, or `RedisStore` with the `redis` feature) keeps the data server-side so `Sessions::revoke` ends a session at once.
 - Islands call actions through a typed `ServerAction<T>` stub, checked at compile time against the action's form.
 
 **Islands** ([islands](https://coldforge.app/docs/islands))
