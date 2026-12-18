@@ -16,7 +16,10 @@ use tower::ServiceExt;
 struct Reply {
     status: StatusCode,
     location: Option<String>,
+    /// The CSRF cookie set, if one was.
     set_cookie: Option<String>,
+    /// Every `name=value` the response set.
+    cookies: Vec<String>,
     body: String,
 }
 
@@ -31,12 +34,26 @@ async fn send(state: &AppState, request: Request<Body>) -> Reply {
             .map(|value: &header::HeaderValue| value.to_str().unwrap().to_owned())
     };
     let location = header(header::LOCATION);
-    let set_cookie = header(header::SET_COOKIE);
+    let cookies: Vec<String> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap().to_owned())
+        .collect();
+    let set_cookie = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("cf_csrf="))
+        .cloned();
+    let cookies = cookies
+        .iter()
+        .map(|cookie| cookie.split(';').next().unwrap().to_owned())
+        .collect();
     let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     Reply {
         status,
         location,
         set_cookie,
+        cookies,
         body: String::from_utf8(body.to_vec()).unwrap(),
     }
 }
@@ -92,7 +109,10 @@ fn forms(html: &str) -> Vec<HtmlForm> {
 /// A browser with scripts off: it keeps the cookie it is given and fills in forms.
 struct Browser {
     state: AppState,
+    /// The CSRF cookie, `cf_csrf=...`.
     cookie: Option<String>,
+    /// The session cookie, `cf_session=...`.
+    session: Option<String>,
 }
 
 impl Browser {
@@ -100,20 +120,38 @@ impl Browser {
         Self {
             state: state.clone(),
             cookie: None,
+            session: None,
         }
     }
 
     async fn send(&mut self, mut request: Request<Body>) -> Reply {
-        if let Some(cookie) = &self.cookie {
+        let jar: Vec<&str> = [&self.cookie, &self.session]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if !jar.is_empty() && !request.headers().contains_key(header::COOKIE) {
             request
                 .headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
+                .insert(header::COOKIE, jar.join("; ").parse().unwrap());
         }
         let reply = send(&self.state, request).await;
-        if let Some(set_cookie) = &reply.set_cookie {
-            self.cookie = Some(set_cookie.split(';').next().unwrap().to_owned());
+        for cookie in &reply.cookies {
+            if cookie.starts_with("cf_csrf=") {
+                self.cookie = Some(cookie.clone());
+            } else if cookie.starts_with("cf_session=") {
+                self.session = (cookie != "cf_session=").then(|| cookie.clone());
+            }
         }
         reply
+    }
+
+    /// A failed post sends the browser back to its page (`303`); go there, as a browser does.
+    async fn follow(&mut self, reply: Reply) -> Reply {
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        let location = reply.location.unwrap();
+        assert!(!location.starts_with("/_cf/"), "{location}");
+        self.get(&location).await
     }
 
     async fn get(&mut self, path: &str) -> Reply {
@@ -285,6 +323,76 @@ async fn posts_without_a_matching_token_are_refused() {
     assert_eq!(state.entries(), ["Ada", "Lin"]);
 }
 
+/// Two tabs opened at once on a first visit each get a token; the second cookie wins. The first
+/// tab's post runs nothing, and comes back as its page with what was typed and the token that
+/// works now.
+#[tokio::test]
+async fn a_post_from_a_tab_whose_token_lost_comes_back_ready_to_send_again() {
+    let state = AppState::new();
+    let (_, first_tab) = on_guestbook(&state).await;
+    let stale = forms(&first_tab.body)[0].hidden[0].1.clone();
+    let (browser, _) = on_guestbook(&state).await;
+    let current = token(&browser);
+    assert_ne!(stale, current);
+
+    let post = |token: &str, fetch_site: Option<&str>| {
+        let mut request = Request::post(sign::PATH)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("cf_csrf={current}"));
+        if let Some(site) = fetch_site {
+            request = request.header("sec-fetch-site", site);
+        }
+        request
+            .body(Body::from(format!(
+                "_cf_csrf={token}&_cf_page=%2Fguestbook&name=Lin"
+            )))
+            .unwrap()
+    };
+    let reply = send(&state, post(&stale, Some("same-origin"))).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.location.as_deref(), Some("/guestbook"));
+    let session = reply
+        .cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("cf_session="))
+        .unwrap();
+    let reply = send(
+        &state,
+        Request::get("/guestbook")
+            .header(header::COOKIE, format!("cf_csrf={current}; {session}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert!(state.entries().is_empty(), "the action ran");
+    assert!(reply.body.contains(r#"value="Lin""#), "{}", reply.body);
+    let form = &forms(&reply.body)[0];
+    assert_eq!(
+        form.hidden[0].1, current,
+        "the form carries the browser's token"
+    );
+
+    // Without the browser saying it is this origin, it stays a plain refusal.
+    for site in [None, Some("cross-site"), Some("none")] {
+        let reply = send(&state, post(&stale, site)).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{site:?}");
+    }
+    // A token this server did not make is refused too.
+    let planted = format!("{}.{}", "ab".repeat(32), "cd".repeat(32));
+    let reply = send(&state, post(&planted, Some("same-origin"))).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+
+    let reply = send(&state, post(&current, Some("same-origin"))).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(state.entries(), ["Lin"]);
+}
+
 #[tokio::test]
 async fn invalid_input_renders_the_page_again_with_errors_and_old_input() {
     let state = AppState::new();
@@ -292,6 +400,7 @@ async fn invalid_input_renders_the_page_again_with_errors_and_old_input() {
     let long = format!("<{}>", "x".repeat(45));
 
     let reply = browser.submit(&page, sign::PATH, &[("name", &long)]).await;
+    let reply = browser.follow(reply).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(state.entries().is_empty());
     // The whole page, layout included, with the error and the old value (escaped).
@@ -316,6 +425,7 @@ async fn invalid_input_renders_the_page_again_with_errors_and_old_input() {
     // A message about the whole form, and the other form on the page shows nothing.
     let page = browser.get("/guestbook").await;
     let reply = browser.submit(&page, sign::PATH, &[("name", "Ada")]).await;
+    let reply = browser.follow(reply).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         reply
@@ -336,6 +446,7 @@ async fn a_form_that_does_not_fit_its_type_renders_the_page_again() {
     let reply = browser
         .submit(&page, sign::PATH, &[("nickname", "Ada")])
         .await;
+    let reply = browser.follow(reply).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         reply
@@ -347,6 +458,7 @@ async fn a_form_that_does_not_fit_its_type_renders_the_page_again() {
 
     // No `name` field at all: `Form<Entry>` cannot be built, so the action never runs.
     let reply = browser.submit(&reply, sign::PATH, &[]).await;
+    let reply = browser.follow(reply).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.starts_with("<body>"), "{}", reply.body);
     assert!(
@@ -545,6 +657,7 @@ async fn upload_forms_post_multipart_with_the_token_in_the_body() {
     // Invalid: the page again, with the error and the caption that was typed.
     let page = browser.get("/uploads").await;
     let reply = browser.upload(&page, "   ", None).await;
+    let reply = browser.follow(reply).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.starts_with("<body>"), "{}", reply.body);
     assert!(

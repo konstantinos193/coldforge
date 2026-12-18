@@ -15,6 +15,7 @@ tokio.workspace = true
 coldforge = { path = "../../crates/coldforge", default-features = false, features = ["build"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

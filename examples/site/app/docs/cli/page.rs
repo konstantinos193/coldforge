@@ -35,8 +35,13 @@ coldforge dev: app/page.rs changed
 coldforge dev: building...
 coldforge dev: ready on http://127.0.0.1:3000 in 5.5s";
 
-const BUILD: &str = "coldforge build
-coldforge: built /home/me/my-app/target/release/my-app";
+const BUILD: &str = "coldforge build --prerender dist
+npm chunk                 size     gzipped
+./js/Chart.jsx        451.6 KB    134.4 KB
+framework              13.0 KB      5.5 KB
+loader                  1.7 KB      1.0 KB
+coldforge: built /home/me/my-app/target/release/my-app
+coldforge: exported 3 pages and 9 files to /home/me/my-app/dist";
 
 const START: &str = "PORT=8080 coldforge start";
 
@@ -49,7 +54,7 @@ GET  /api/health  app/api/health/route.rs
 error  /rooms/*  app/rooms/error.rs
 GET, HEAD  /rooms/{id}  app/rooms/[id]/page.rs";
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Reference" title="CLI" toc={TOC}
@@ -86,6 +91,12 @@ fn page() -> View {
                 "Builds and runs the app, then watches app/, src/, public/, Cargo.toml and "
                 "build.rs. On save it rebuilds, restarts the server and reloads every open tab."
             </p>
+            <p>
+                "When a save changes only the HTML inside " <code>"view!"</code> "s of app/ or "
+                "src/ (text, tags, static attributes, a component's children), the running app "
+                "takes the new HTML without a rebuild and the tab reloads, in a fraction of a "
+                "second. Any change to Rust code, a new file, or islands/ rebuilds as before."
+            </p>
             <Code lang={Lang::Plain} file="Terminal" code={DEV} />
             <ul>
                 <li>"A failed build shows the compiler's errors over the page and keeps the last good version running."</li>
@@ -96,7 +107,10 @@ fn page() -> View {
             <h2 id="build">"coldforge build"</h2>
             <p>
                 "Builds the release binary and prints its path. Pages, styles and public/ files "
-                "are all inside it. See " <a href={Route::DocsDeploying}>"Deploying"</a> "."
+                "are all inside it. See " <a href={Route::DocsDeploying}>"Deploying"</a> ". "
+                "With npm components, it prints what each costs a page, gzipped. "
+                <code>"--prerender <dir>"</code> " also writes the static pages and files to a "
+                "folder; see " <a href={Route::DocsCaching}>"Caching and static pages"</a> "."
             </p>
             <Code lang={Lang::Plain} file="Terminal" code={BUILD} />
 

@@ -99,9 +99,14 @@ async fn a_missing_room_shows_the_nearest_not_found_inside_the_layouts_above_it(
 
 #[tokio::test]
 async fn an_unknown_url_shows_the_not_found_of_its_deepest_folder() {
-    let (status, html) = get("/nope/deeper").await;
+    let (status, html) = get("/nope/deeper?x=1&y=2").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(html.contains("<main><h1>Page not found</h1>"), "{html}");
+    // The address that was asked for, not the folder's (`/`), escaped.
+    assert!(
+        html.contains(r#"<code class="url">/nope/deeper?x=1&amp;y=2</code>"#),
+        "{html}"
+    );
     assert!(html.contains("<title>Not found</title>"), "{html}");
     assert!(!html.contains("class=\"rooms\""), "{html}");
 

@@ -76,6 +76,20 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             FnArg::Typed(typed) => types.push(&*typed.ty),
         }
     }
+    // Axum reads the body once, so a body extractor that is not last would fail in the generated
+    // routes file, far from the cause. Say it here, on the argument.
+    if let Some((_, misplaced)) = types.split_last()
+        && let Some(ty) = misplaced.iter().find(|ty| body_extractor(ty).is_some())
+    {
+        let name = body_extractor(ty).unwrap_or_default();
+        return Err(syn::Error::new(
+            ty.span(),
+            format!(
+                "`{name}` reads the request body, so it must be the action's last argument: \
+                 move it after the others"
+            ),
+        ));
+    }
 
     let name = sig.ident.clone();
     let plain_name = name.unraw().to_string();
@@ -284,6 +298,26 @@ fn hash(name: &str) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+/// The name of a type that reads the request body (`Form<T>`, `Json<T>`, `Multipart`...), which
+/// only the last argument of a handler may be.
+pub(crate) fn body_extractor(ty: &syn::Type) -> Option<String> {
+    const BODY: &[&str] = &[
+        "Form",
+        "Json",
+        "Multipart",
+        "Bytes",
+        "String",
+        "Request",
+        "RawForm",
+        "Body",
+    ];
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?.ident.to_string();
+    BODY.contains(&last.as_str()).then_some(last)
 }
 
 #[cfg(test)]

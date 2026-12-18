@@ -262,3 +262,30 @@ fn move_up(list: &mut [Task], id: u32) {
         list.swap(at - 1, at);
     }
 }
+
+/// A week of the occupancy chart, as the npm component emits it when a bar is clicked.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PickedWeek {
+    /// The week's label, like `W1`.
+    pub week: String,
+    /// How booked it is, in percent.
+    pub percent: u32,
+}
+
+/// Under the Recharts chart on `/rooms/{id}`: a Rust island told, as a typed `PickedWeek`, which
+/// bar the JavaScript component's visitor clicked.
+#[island]
+pub fn WeekPicked() -> View {
+    let picked = signal(None::<PickedWeek>);
+    on_js_event("occupancy-week", move |week: PickedWeek| {
+        picked.set(Some(week))
+    });
+    view! {
+        <p class="week-picked">
+            {move || picked.with(|picked| match picked {
+                Some(week) => format!("{}: {}% booked.", week.week, week.percent),
+                None => "Click a bar for its week.".to_owned(),
+            })}
+        </p>
+    }
+}

@@ -27,6 +27,8 @@ cargo clippy -p coldforge-island -p hello-islands --target wasm32-unknown-unknow
 cargo test -p hello --release --test islands  # islands budget (release only)
 ```
 
+`examples/hello` renders an npm component (`<JsIsland>`, a Recharts chart), which its build script bundles with esbuild from its `node_modules`: run `npm ci` in `examples/hello` once, and again when its `package.json` changes. The bridge's tests and `coldforge new --js`'s test bundle with that install too. `COLDFORGE_SKIP_JS=1` builds without it (CI's clippy, docs and MSRV jobs do).
+
 HTTPS locally, with the test certificate (trusted by nothing):
 
 ```sh
@@ -46,9 +48,12 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Current state
 
-- Version 0.0.8 on crates.io. M0 to M2 done; M3, M4, M5 and M7 in progress; "Ready for a first app" items being worked through.
-- Latest: the issue sweep #84 to #99 (#102): enhanced forms, islands disposed on page swaps, `each_item`, streaming and cache fixes. Before that, `loading.rs` (M5) and `#[page(static)]` (M7): `examples/hello` shows them at `/report` and `/about`; static pages without parameters are rendered by `serve()` at start. Before that, islands call server actions (M3): `ServerAction<T>` stubs in the islands crate, `#[action(client = ...)]` on the server, `GET /_cf/csrf` for the token. `examples/hello` shows it at `/rooms/{id}/book`. Browser checks: run hello, then `node counter.mjs`, `lazy.mjs` and `booking.mjs` in `examples/hello/tests/browser` with `http://127.0.0.1:3000`, after `npm ci` there. `node boot.mjs` there tests the islands script alone and needs no server. `examples/hello/islands` is a crate of its own; hello's build script compiles it to wasm (needs `rustup target add wasm32-unknown-unknown`; `COLDFORGE_SKIP_ISLANDS=1` skips it). The islands bundle is 45.5 KB of the 60 KB budget (38.8 KB with `wasm-opt` installed, which release builds run when they find it).
+- Version 0.0.8 on crates.io. M0 to M2 and M4 done; M3 and M5 to M8 in progress; "Ready for a first app" items being worked through.
+- Latest (the "make them all" pull request): view! markup hot reload (M4): the generator lives in the new `coldforge-markup` crate; `coldforge dev` sends markup-only edits to the running app through the JSON file named by `COLDFORGE_DEV_TEMPLATES` (160 ms instead of a 1.6 s rebuild). M7: `#[page(static(params = fn))]`, `coldforge build --prerender <dir>` (or `COLDFORGE_PRERENDER`) exports static pages, and the `redis` feature shares the page cache, `revalidate_tag` and sessions between instances (`COLDFORGE_REDIS_URL`; its test needs `redis-server` and `COLDFORGE_REQUIRE_REDIS=1`). M6: typed events from JS to Rust islands (`on_js_event`) and a size report in `coldforge build`. Also: configurable rate limits, hashed `public/` files and `asset!`, `Session::renew()` and session stores, TLS certificate reload, in-order streaming, and docs site pages for islands, streaming and HTTPS (every site page is `#[page(static)]`).
+- Before that: the issue sweep #84 to #99 (#102): enhanced forms, islands disposed on page swaps, `each_item`, streaming and cache fixes; npm components (`<JsIsland src="./js/Occupancy.jsx" props={...}>`, bundled by `coldforge-bridge` with esbuild under `/_cf/js/`), `loading.rs`, `#[page(static)]`, and islands calling server actions.
+- Browser checks: run hello, then the `.mjs` files in `examples/hello/tests/browser` with `http://127.0.0.1:3000`, after `npm ci` there; `new-islands.mjs` and `new-js.mjs` run against an app made by `coldforge new --islands --js`; `node boot.mjs` tests the islands script alone and needs no server. `examples/hello/islands` is a crate of its own; hello's build script compiles it to wasm (needs `rustup target add wasm32-unknown-unknown`; `COLDFORGE_SKIP_ISLANDS=1` skips it).
+- The islands bundle is 58.0 KB of the 60 KB budget (57.2 KB with `wasm-opt`, which release builds run when they find version 116 or later): the next island in hello needs room made first.
 
 ## Next
 
-See ROADMAP.md: M3's open items (reactive structure; `<ActionForm>` over fetch), Tailwind and hashed `public/` files, a SQLite pattern.
+See ROADMAP.md: publish 0.0.9 (`coldforge-bridge` and `coldforge-markup` are new: publish them before `coldforge-macros` and `coldforge`), the islands budget headroom, and the open items left in M3 to M8.

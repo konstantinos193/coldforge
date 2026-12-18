@@ -199,6 +199,11 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
         project.display()
     );
 
+    // Markup edits reach the running app through this file, without a rebuild.
+    let mut hot = crate::hot::Hot::new(
+        &project,
+        std::env::temp_dir().join(format!("coldforge-dev-{}.json", std::process::id())),
+    );
     let mut running: Option<Running> = None;
     let mut generation = 0_u32;
     // What the next build is for, as the log names it. `None` for the first one.
@@ -208,6 +213,7 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
         let started = Instant::now();
         println!("coldforge dev: building...");
         hub.send(Event::Building(changed.clone()));
+        hot.build_started();
         let built = {
             let project = project.clone();
             let bin = bin.map(str::to_owned);
@@ -252,7 +258,13 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = next;
                 }
-                match Running::start(&executable, &project, generation, events_port).await {
+                // The new app has every edit compiled in.
+                if let Err(message) = hot.app_started() {
+                    eprintln!("coldforge dev: {message}");
+                }
+                match Running::start(&executable, &project, generation, events_port, hot.file())
+                    .await
+                {
                     Ok(mut new) => match new.wait_until_listening(&address).await {
                         Ok(()) => {
                             println!(
@@ -285,6 +297,21 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
             }
         }
 
+        // Files saved during the build may not be in it: build again, without hot reload,
+        // which compares with what the build read.
+        let mut saved = Vec::new();
+        while let Ok(path) = changes.try_recv() {
+            saved.push(path);
+        }
+        if !saved.is_empty() {
+            saved.extend(settle(&mut changes).await);
+            watch.refresh()?;
+            let names = describe(&saved, &project);
+            println!("coldforge dev: {names} changed during the build");
+            changed = Some(names);
+            continue;
+        }
+
         // Wait for a change, Ctrl+C, or the app stopping by itself.
         loop {
             let exited = async {
@@ -303,6 +330,19 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
                     // A folder that was just created is watched from now on.
                     watch.refresh()?;
                     let names = describe(&paths, &project);
+                    // Only HTML in `view!`s changed: the running app takes it as it is.
+                    let started = Instant::now();
+                    if running.is_some()
+                        && let Some(views) = hot.apply(&paths)
+                    {
+                        println!(
+                            "coldforge dev: {names} changed: markup updated without a rebuild \
+                             ({views} views differ from the build, {} ms)",
+                            started.elapsed().as_millis()
+                        );
+                        hub.send(Event::Reload(Build::finished(started, Some(names))));
+                        continue;
+                    }
                     println!("coldforge dev: {names} changed");
                     changed = Some(names);
                     break;
@@ -311,6 +351,7 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
                     if let Some(app) = running.take() {
                         app.stop().await;
                     }
+                    let _ = std::fs::remove_file(hot.file());
                     println!("coldforge dev: stopped");
                     return Ok(());
                 }
@@ -389,6 +430,7 @@ impl Running {
         project: &Path,
         generation: u32,
         events_port: u16,
+        templates: &Path,
     ) -> Result<Self, String> {
         let folder = executable
             .parent()
@@ -412,6 +454,7 @@ impl Running {
         let child = Command::new(&copy)
             .current_dir(project)
             .env(RELOAD_ENV, events_port.to_string())
+            .env(crate::hot::TEMPLATES_ENV, templates)
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| format!("cannot start the app: {error}"))?;
@@ -468,7 +511,7 @@ async fn answers(address: SocketAddr) -> bool {
 }
 
 /// Folders a rebuild depends on, watched with everything in them.
-const WATCHED_FOLDERS: [&str; 6] = [
+const WATCHED_FOLDERS: [&str; 7] = [
     "app",
     "src",
     "public",
@@ -477,14 +520,20 @@ const WATCHED_FOLDERS: [&str; 6] = [
     "islands",
     // `sqlx::migrate!()` embeds these in a project made with `--db sqlite`.
     "migrations",
+    // The app's own `<JsIsland>` components; esbuild bundles them in the build script.
+    "js",
 ];
 
 /// Files at the top of the project a rebuild depends on.
-const WATCHED_FILES: [&str; 3] = [
+const WATCHED_FILES: [&str; 6] = [
     "Cargo.toml",
     "build.rs",
     // `[server]` sets the address and `[styles] tailwind` names the Tailwind CLI.
     "coldforge.toml",
+    // npm packages for `<JsIsland>`: an install changes the lockfile, which rebuilds the bundle.
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
 ];
 
 /// Watches the files a rebuild depends on. Editor scratch files are ignored.
@@ -861,6 +910,9 @@ mod tests {
             "Cargo.toml",
             "build.rs",
             "islands/src/lib.rs",
+            "js/Chart.jsx",
+            "package.json",
+            "package-lock.json",
         ] {
             assert!(is_input(&project.join(input), project), "{input}");
         }
@@ -872,6 +924,8 @@ mod tests {
             "data/app.db",
             "app/.page.rs.swp",
             "notes/coldforge.toml",
+            "node_modules/recharts/index.js",
+            "js/.Chart.jsx.swp",
         ] {
             assert!(!is_input(&project.join(other), project), "{other}");
         }

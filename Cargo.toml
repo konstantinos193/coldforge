@@ -19,6 +19,8 @@ coldforge-macros = { path = "crates/coldforge-macros", version = "0.0.8" }
 coldforge-view = { path = "crates/coldforge-view", version = "0.0.8" }
 coldforge-server = { path = "crates/coldforge-server", version = "0.0.8" }
 coldforge-island = { path = "crates/coldforge-island", version = "0.0.8" }
+coldforge-bridge = { path = "crates/coldforge-bridge", version = "0.0.8" }
+coldforge-markup = { path = "crates/coldforge-markup", version = "0.0.8" }
 
 # Runtime
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "tokio", "query", "matched-path"] }
@@ -48,7 +50,7 @@ wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["st
 wasm-bindgen-cli-support = "=0.2.130"
 js-sys = "=0.3.107"
 wasm-bindgen-futures = { version = "=0.4.80", default-features = false, features = ["std"] }
-web-sys = { version = "=0.3.107", features = ["Comment", "Document", "DocumentFragment", "Element", "Event", "EventTarget", "Headers", "HtmlTemplateElement", "Location", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
+web-sys = { version = "=0.3.107", features = ["Comment", "CustomEvent", "Document", "DocumentFragment", "Element", "Event", "EventTarget", "Headers", "HtmlTemplateElement", "Location", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
 
 # Build time and macros
 proc-macro2 = "1.0.107"

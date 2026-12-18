@@ -65,7 +65,7 @@ const LAYOUT_TREE: &[TreeRow] = &[
 
 const PAGE: &str = r#"use coldforge::prelude::*;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! { <h1>"Hello, Coldforge"</h1> }
 }"#;
@@ -116,13 +116,16 @@ const METADATA: &str = r#"pub fn metadata() -> Metadata {
         .canonical("/rooms")
 }"#;
 
+const ASSET: &str = r#"<img src={coldforge::asset!("/images/card.png")} alt="" />
+// src="/images/card.3f9a0c41d2b87e65.png""#;
+
 const MIDDLEWARE: &str = r#"use coldforge::axum::{extract::Request, middleware::Next, response::Response};
 
 pub async fn middleware(request: Request, next: Next) -> Response {
     next.run(request).await
 }"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Routing" toc={TOC}
@@ -237,6 +240,13 @@ fn page() -> View {
                 "Files in public/ get content types, ETags and conditional requests. Routes win "
                 "over files with the same path. Hidden files are skipped and symlinks rejected."
             </p>
+            <p>
+                <code>"asset!"</code> " gives a file's URL with a hash of its contents in the "
+                "name. Browsers keep that URL for a year without asking again, and a changed file "
+                "gets a new one. The plain URL stays served and revalidates. A missing file is a "
+                "compile error."
+            </p>
+            <Code code={ASSET} />
             <Note>
                 <p>
                     <strong>"Good to know: "</strong>

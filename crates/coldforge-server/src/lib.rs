@@ -29,6 +29,7 @@ mod form;
 mod headers;
 mod http;
 mod invalid;
+mod js_island;
 mod loading;
 mod metadata;
 pub mod multipart;
@@ -36,12 +37,16 @@ pub use metadata::{IntoMetadata, extract_metadata};
 
 pub use http::{StaticAsset, http_layers, static_response, trace_routes};
 #[doc(hidden)]
+pub use rate_limit::handler_layer as limit_handler;
+#[doc(hidden)]
 pub use tower;
 pub mod path;
 mod rate_limit;
 mod redirect;
 mod serve;
 mod session;
+#[cfg(feature = "redis")]
+mod shared;
 mod stream;
 mod submit;
 #[cfg(feature = "tls")]
@@ -50,18 +55,22 @@ pub mod tls;
 pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
 pub use cache::{
-    PageCache, PageCacheLayer, cached, prerender_on_start, revalidate_tag, try_cached,
+    PageCache, PageCacheLayer, ParamsFn, ParamsFuture, cached, export_static, prerender_on_start,
+    revalidate_tag, static_params, try_cached,
 };
 pub use client_ip::ClientIp;
 pub use config::ServerConfig;
 pub use form::{ActionForm, ActionFormProps};
 pub use headers::CspNonce;
 pub use invalid::{FormState, Invalid};
+pub use js_island::{JsIsland, JsIslandProps, JsIslandPropsBuilder};
 pub use loading::{Rendering, Shell, finish_loading_page};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
 pub use serve::serve;
-pub use session::Session;
+pub use session::{MemoryStore, Session, SessionStore, Sessions, StoreFuture};
+#[cfg(feature = "redis")]
+pub use shared::RedisStore;
 pub use submit::{FormContext, run_action};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
@@ -279,6 +288,12 @@ pub struct Stylesheets(pub &'static [&'static str]);
 #[derive(Clone, Copy, Debug)]
 pub struct IslandsScript(pub &'static str);
 
+/// The URL of the app's npm components loader, loaded by every page that renders a
+/// [`JsIsland`]. The generated router attaches it to each request when the app uses one.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct JsIslandsScript(pub &'static str);
+
 /// Compose `layouts` (outermost first) around `page` and answer with the HTML.
 ///
 /// When the page renders a form, its hidden fields are filled in from `form`, the CSRF cookie is
@@ -307,20 +322,32 @@ pub fn respond_with_metadata(
         .into_iter()
         .rev()
         .fold(page, |child, layout| layout.fill_slot(child));
-    // Only pages that render an island load the islands script.
-    let islands = form.islands_script().filter(|_| view.has_islands());
-    let (metadata, script_without_head) = match islands {
-        Some(src) if view.has_head() => (metadata.module_script(src), None),
-        Some(src) => (metadata, Some(src)),
-        None => (metadata, None),
-    };
+    // Only pages that render an island load the islands script, and only pages that render an
+    // npm component load its loader.
+    let wasm = form.islands_script().filter(|_| view.has_islands());
+    let js = form.js_islands_script().filter(|_| view.has_js_islands());
+    let has_head = view.has_head();
+    let mut metadata = metadata;
+    let mut scripts_without_head = Vec::new();
+    for src in [wasm, js].into_iter().flatten() {
+        if has_head {
+            metadata = metadata.module_script(src);
+        } else {
+            scripts_without_head.push(src);
+        }
+    }
     let view = view.fill_head(metadata);
     if view.has_awaits() {
-        let islands = stream::Islands {
-            script: form.islands_script(),
-            in_head: islands.is_some() && script_without_head.is_none(),
-            in_page: islands.is_some(),
+        let kind = |script: Option<&'static str>, used: Option<&'static str>, js| stream::Islands {
+            script,
+            in_head: used.is_some() && has_head,
+            in_page: used.is_some(),
+            js,
         };
+        let islands = [
+            kind(form.islands_script(), wasm, false),
+            kind(form.js_islands_script(), js, true),
+        ];
         return stream::respond(view, form, islands);
     }
     let has_form = view.has_form_fields();
@@ -335,7 +362,7 @@ pub fn respond_with_metadata(
         view.into_html()
     };
     // A layout without `<Head />` still gets its islands hydrated.
-    if let Some(src) = script_without_head {
+    for src in scripts_without_head {
         html.push_str(&format!(
             r#"<script type="module" src="{}"></script>"#,
             coldforge_view::escape(src)
@@ -405,6 +432,100 @@ mod tests {
             response.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, no-store"
         );
+    }
+
+    fn with_scripts() -> FormContext {
+        let (parts, ()) = axum::http::Request::get("/")
+            .extension(IslandsScript("/_cf/islands.js"))
+            .extension(JsIslandsScript("/_cf/js/stdin.ABC.js"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        FormContext::from_parts(&parts)
+    }
+
+    async fn body(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    fn page(js: bool, wasm: bool) -> View {
+        let mut out = HtmlWriter::new();
+        if js {
+            out.js_islands();
+            out.raw("<cf-js-island></cf-js-island>");
+        }
+        if wasm {
+            out.islands();
+            out.raw("<cf-island></cf-island>");
+        }
+        out.finish()
+    }
+
+    fn layout_with_head() -> View {
+        let mut out = HtmlWriter::new();
+        out.raw("<html><head>");
+        out.head();
+        out.raw("</head><body>");
+        Children.render(&mut out);
+        out.raw("</body></html>");
+        out.finish()
+    }
+
+    #[tokio::test]
+    async fn only_pages_with_npm_components_load_their_loader() {
+        let js = r#"<script type="module" src="/_cf/js/stdin.ABC.js"></script>"#;
+        let wasm = r#"<script type="module" src="/_cf/islands.js"></script>"#;
+
+        let html = body(respond(
+            vec![layout_with_head()],
+            page(true, false),
+            &with_scripts(),
+        ))
+        .await;
+        assert!(html.contains(js), "{html}");
+        assert!(!html.contains(wasm), "{html}");
+        assert!(html.find(js) < html.find("</head>"), "{html}");
+
+        let html = body(respond(
+            vec![layout_with_head()],
+            page(false, true),
+            &with_scripts(),
+        ))
+        .await;
+        assert!(!html.contains(js), "{html}");
+        assert!(html.contains(wasm), "{html}");
+
+        let html = body(respond(
+            vec![layout_with_head()],
+            page(true, true),
+            &with_scripts(),
+        ))
+        .await;
+        assert!(html.contains(js) && html.contains(wasm), "{html}");
+
+        let html = body(respond(
+            vec![layout_with_head()],
+            page(false, false),
+            &with_scripts(),
+        ))
+        .await;
+        assert!(!html.contains("<script"), "{html}");
+
+        // A layout without `<Head />`: at the end of the page.
+        let html = body(respond(
+            vec![layout("body")],
+            page(true, false),
+            &with_scripts(),
+        ))
+        .await;
+        assert!(html.ends_with(js), "{html}");
+
+        // An app without npm components has no loader to load.
+        let html = body(respond(vec![layout("body")], page(true, false), &context())).await;
+        assert!(!html.contains("<script"), "{html}");
     }
 
     #[test]

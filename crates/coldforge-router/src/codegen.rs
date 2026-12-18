@@ -14,6 +14,7 @@ pub(crate) fn generate(
     assets: TokenStream,
     stylesheet: Option<&str>,
     islands_script: Option<&str>,
+    js_islands_script: Option<&str>,
 ) -> Result<TokenStream, crate::RouterError> {
     let stylesheets = stylesheet.into_iter();
     // Pages that render an island load the islands script.
@@ -21,6 +22,14 @@ pub(crate) fn generate(
         quote! {
             let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
                 ::coldforge::__private::IslandsScript(#script),
+            ));
+        }
+    });
+    // Pages that render a `<JsIsland>` load the npm components' loader.
+    let js_islands = js_islands_script.map(|script| {
+        quote! {
+            let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
+                ::coldforge::__private::JsIslandsScript(#script),
             ));
         }
     });
@@ -75,13 +84,13 @@ pub(crate) fn generate(
                 }
             })
     });
-    // Pages without parameters, which `serve` renders at start when they are static.
+    // Every page's route and settings: `serve` renders the static ones at start, those with
+    // parameters at the URLs their `params` lists.
     let fixed_pages = app.pages.iter().flat_map(|page| {
         let module = module_name(page.module);
         App::axum_paths(&page.segments)
             .into_iter()
-            .filter(|path| !path.contains('{'))
-            .map(move |path| quote! { (#path, #module::__CF_CACHE) })
+            .map(move |path| quote! { (#path, #module::__CF_CACHE, #module::__CF_PARAMS) })
     });
     let handler_routes = app
         .handlers
@@ -129,7 +138,15 @@ pub(crate) fn generate(
             };
             let routes: Vec<TokenStream> = App::axum_paths(&handler.segments)
                 .into_iter()
-                .map(|path| quote! { .route(#path, #router) })
+                .map(|path| {
+                    quote! {
+                        .route(#path, (#router).route_layer(
+                            ::coldforge::__private::axum::middleware::from_fn(
+                                ::coldforge::__private::limit_handler,
+                            ),
+                        ))
+                    }
+                })
                 .collect();
             Ok(routes)
         })
@@ -236,7 +253,7 @@ pub(crate) fn generate(
         /// The Axum router for every page, `route.rs` handler and action in `app/`.
         #[allow(clippy::clone_on_copy, clippy::let_unit_value, clippy::unit_arg)]
         pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
-            ::coldforge::__private::prerender_on_start(&[#(#fixed_pages),*]);
+            ::coldforge::__private::prerender_on_start(&[#(#fixed_pages),*], #assets);
             let routes = __cf_page_router()
                 #(#handler_routes)*
                 #(#action_routes)*
@@ -260,6 +277,7 @@ pub(crate) fn generate(
                 ::coldforge::__private::Stylesheets(&[#(#stylesheets),*]),
             ));
             #islands
+            #js_islands
             ::coldforge::__private::http_layers(dispatch)
         }
     })

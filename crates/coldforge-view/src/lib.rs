@@ -26,10 +26,14 @@ use std::sync::Arc;
 
 mod attributes;
 mod deferred;
+#[doc(hidden)]
+pub mod hot;
 mod metadata;
 pub use attributes::{Attributes, SpreadAttributes};
 use deferred::Deferred;
-pub use deferred::{Await, AwaitProps, AwaitPropsBuilder, Awaitable, Pending, ViewFuture};
+pub use deferred::{
+    Await, AwaitProps, AwaitPropsBuilder, Awaitable, InOrderPart, Pending, ViewFuture,
+};
 pub use metadata::{Head, HeadProps, Metadata};
 
 #[doc(hidden)]
@@ -83,6 +87,15 @@ impl Drop for IslandGuard {
     }
 }
 
+/// Which script starts an island: the wasm islands script, or the npm components' loader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IslandKind {
+    /// An `#[island]` from the app's `islands/` crate.
+    Wasm,
+    /// A `<JsIsland>`: a component from npm or the app's own JavaScript.
+    Js,
+}
+
 /// Rendered HTML, possibly with a slot for children.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct View {
@@ -95,9 +108,9 @@ enum Segment {
     Slot,
     FormFields,
     Head,
-    /// Renders nothing: records that the view contains an island, so the page loads the
-    /// islands script.
-    Islands,
+    /// Renders nothing: records that the view contains an island of this kind, so the page
+    /// loads the script that starts it.
+    Islands(IslandKind),
     /// An `<Await>` block.
     Await(Deferred),
 }
@@ -136,7 +149,17 @@ impl View {
     /// Whether this view contains an island, which needs the islands script to hydrate.
     #[must_use]
     pub fn has_islands(&self) -> bool {
-        self.segments.iter().any(|s| matches!(s, Segment::Islands))
+        self.segments
+            .iter()
+            .any(|s| matches!(s, Segment::Islands(IslandKind::Wasm)))
+    }
+
+    /// Whether this view contains a `<JsIsland>`, which needs the npm components' loader.
+    #[must_use]
+    pub fn has_js_islands(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|s| matches!(s, Segment::Islands(IslandKind::Js)))
     }
 
     /// Whether this view contains a `<Head />` placeholder.
@@ -198,7 +221,7 @@ impl View {
     pub fn into_html_with_form_fields(self, fields: &str) -> String {
         match <[Segment; 1]>::try_from(self.segments) {
             Ok([Segment::Html(html)]) => html,
-            Ok([Segment::Slot | Segment::Head | Segment::Islands]) => String::new(),
+            Ok([Segment::Slot | Segment::Head | Segment::Islands(_)]) => String::new(),
             Ok([Segment::FormFields]) => fields.to_owned(),
             Ok([Segment::Await(deferred)]) => deferred.fallback.into_html_with_form_fields(fields),
             Err(segments) => {
@@ -207,7 +230,7 @@ impl View {
                     match segment {
                         Segment::Html(part) => html.push_str(&part),
                         Segment::FormFields => html.push_str(fields),
-                        Segment::Slot | Segment::Head | Segment::Islands => {}
+                        Segment::Slot | Segment::Head | Segment::Islands(_) => {}
                         Segment::Await(deferred) => {
                             html.push_str(&deferred.fallback.into_html_with_form_fields(fields));
                         }
@@ -228,7 +251,8 @@ impl fmt::Debug for View {
                 Segment::Slot => list.entry(&format_args!("<slot>")),
                 Segment::FormFields => list.entry(&format_args!("<form fields>")),
                 Segment::Head => list.entry(&format_args!("<head>")),
-                Segment::Islands => list.entry(&format_args!("<islands>")),
+                Segment::Islands(IslandKind::Wasm) => list.entry(&format_args!("<islands>")),
+                Segment::Islands(IslandKind::Js) => list.entry(&format_args!("<js islands>")),
                 Segment::Await(deferred) => {
                     list.entry(&format_args!("<await fallback={:?}>", deferred.fallback))
                 }
@@ -320,9 +344,19 @@ impl HtmlWriter {
     /// Record that this view contains an island. Renders nothing.
     #[doc(hidden)]
     pub fn islands(&mut self) {
-        if !self.done.contains(&Segment::Islands) {
+        self.island_kind(IslandKind::Wasm);
+    }
+
+    /// Record that this view contains a `<JsIsland>`. Renders nothing.
+    #[doc(hidden)]
+    pub fn js_islands(&mut self) {
+        self.island_kind(IslandKind::Js);
+    }
+
+    fn island_kind(&mut self, kind: IslandKind) {
+        if !self.done.contains(&Segment::Islands(kind)) {
             self.flush();
-            self.done.push(Segment::Islands);
+            self.done.push(Segment::Islands(kind));
         }
     }
 
@@ -355,7 +389,7 @@ impl HtmlWriter {
             Segment::Slot => self.slot(),
             Segment::FormFields => self.form_fields(),
             Segment::Head => self.head(),
-            Segment::Islands => self.islands(),
+            Segment::Islands(kind) => self.island_kind(kind),
             Segment::Await(deferred) => {
                 self.flush();
                 self.done.push(Segment::Await(deferred));
@@ -900,6 +934,34 @@ mod tests {
         assert!(page.has_islands());
         assert!(!page.has_head());
         assert_eq!(page.into_html(), "<body><cf-island></cf-island></body>");
+    }
+
+    #[test]
+    fn js_islands_are_recorded_apart_from_wasm_islands() {
+        let mut js = HtmlWriter::new();
+        js.js_islands();
+        js.raw("<cf-js-island></cf-js-island>");
+        js.js_islands();
+        let js = js.finish();
+        assert!(js.has_js_islands());
+        assert!(!js.has_islands());
+
+        let mut both = HtmlWriter::new();
+        both.raw("<main>");
+        both.view(js);
+        both.islands();
+        both.raw("</main>");
+        let both = both.finish();
+        assert!(both.has_js_islands());
+        assert!(both.has_islands());
+        assert_eq!(
+            format!("{both:?}"),
+            r#"["<main>", <js islands>, "<cf-js-island></cf-js-island>", <islands>, "</main>"]"#
+        );
+        assert_eq!(
+            both.into_html(),
+            "<main><cf-js-island></cf-js-island></main>"
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ categories = ["web-programming"]
 islands = ["dep:serde_json", "dep:wasm-bindgen-cli-support"]
 
 [dependencies]
+coldforge-bridge = { workspace = true, features = ["build"] }
 proc-macro2.workspace = true
 quote.workspace = true
 sha2.workspace = true

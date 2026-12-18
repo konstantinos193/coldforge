@@ -17,10 +17,10 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use std::task::{Context, Poll, Waker};
 
-use coldforge_view::{Pending, View, ViewFuture, escape};
+use coldforge_view::{InOrderPart, Pending, View, ViewFuture, escape};
 use futures_util::FutureExt;
 use futures_util::future::{AbortHandle, Abortable, BoxFuture};
-use futures_util::stream::{FuturesUnordered, StreamExt};
+use futures_util::stream::{FuturesOrdered, FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 
 use crate::FormContext;
@@ -28,19 +28,36 @@ use crate::FormContext;
 /// The swap function, defined once per streamed page.
 const SWAP: &str = include_str!("swap.js");
 
-/// The islands that a page needs, and whether its `<head>` already loads their script.
+/// One kind of island a page may need (wasm islands or npm components), and whether its
+/// `<head>` already loads their script.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Islands {
-    /// The islands script, when the app has islands.
+    /// The script that starts them, when the app has islands of this kind.
     pub(crate) script: Option<&'static str>,
     /// The page's `<head>` loads the script.
     pub(crate) in_head: bool,
-    /// The page outside its blocks renders an island.
+    /// The page outside its blocks renders an island of this kind.
     pub(crate) in_page: bool,
+    /// npm components (`<JsIsland>`) rather than wasm islands.
+    pub(crate) js: bool,
 }
 
+impl Islands {
+    /// Whether `view` renders an island of this kind.
+    fn rendered_by(&self, view: &View) -> bool {
+        if self.js {
+            view.has_js_islands()
+        } else {
+            view.has_islands()
+        }
+    }
+}
+
+/// Both kinds: the wasm islands, then the npm components.
+pub(crate) type PageIslands = [Islands; 2];
+
 /// Answer with `view`, whose `<Await>` blocks follow as they resolve.
-pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Response {
+pub(crate) fn respond(view: View, form: &FormContext, islands: PageIslands) -> Response {
     let dev = cfg!(debug_assertions) && !form.is_production();
     // The page cache keeps the page whole, with a mark where each visitor's form fields go.
     if form.capturing() {
@@ -62,6 +79,16 @@ pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Respo
         String::new()
     };
     let body = match form.nonce() {
+        _ if form.in_order() => Body::from_stream(in_order(
+            view,
+            InOrder {
+                fields,
+                nonce: form.nonce().map(str::to_owned),
+                islands,
+                dev,
+                deadline: form.deadline(),
+            },
+        )),
         Some(nonce) => Body::from_stream(blocks(
             view,
             Streaming {
@@ -97,16 +124,18 @@ pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Respo
 async fn whole(
     view: View,
     fields: String,
-    islands: Islands,
+    islands: PageIslands,
     dev: bool,
     nonce: Option<String>,
 ) -> Result<String, Infallible> {
     let view = view.resolve().await;
-    let needs_script = view.has_islands() && !islands.in_head;
+    let needed = islands.map(|kind| kind.rendered_by(&view) && !kind.in_head);
     let mut html = view.into_html_with_form_fields(&fields);
     let tail = split_tail(&mut html);
-    if needs_script && let Some(src) = islands.script {
-        html.push_str(&module_script(src));
+    for (kind, needed) in islands.iter().zip(needed) {
+        if needed && let Some(src) = kind.script {
+            html.push_str(&module_script(src));
+        }
     }
     html.push_str(&tail);
     if dev {
@@ -118,7 +147,7 @@ async fn whole(
 struct Streaming {
     fields: String,
     nonce: String,
-    islands: Islands,
+    islands: PageIslands,
     dev: bool,
     deadline: Option<Instant>,
 }
@@ -139,7 +168,9 @@ struct State {
     /// Each running block's handle, and the block whose fallback holds it.
     handles: HashMap<u32, (AbortHandle, Option<u32>)>,
     next_id: u32,
-    needs_script: bool,
+    /// For each kind of island: a block rendered one and the page's `<head>` does not load
+    /// its script, so the tail must.
+    needs_script: [bool; 2],
     /// The closing `</body></html>`, sent last.
     tail: String,
     page: Streaming,
@@ -151,10 +182,11 @@ fn blocks(
 ) -> impl futures_util::Stream<Item = Result<String, Infallible>> + Send + 'static {
     let mut pending = Vec::new();
     let mut next_id = 0;
-    let mut islands_ready = false;
+    let kinds = page.islands;
+    let mut needs_script = kinds.map(|kind| kind.in_page && !kind.in_head);
     let mut shell =
         view.into_streaming_html_with(&page.fields, &mut next_id, &mut pending, &mut |future| {
-            ready_now(future, &mut islands_ready)
+            ready_now(future, &kinds, &mut needs_script)
         });
     if page.dev {
         crate::dev::inject(&mut shell, Some(&page.nonce));
@@ -166,7 +198,7 @@ fn blocks(
         running: FuturesUnordered::new(),
         handles: HashMap::new(),
         next_id,
-        needs_script: (page.islands.in_page || islands_ready) && !page.islands.in_head,
+        needs_script,
         tail,
         page,
     };
@@ -210,10 +242,10 @@ fn blocks(
                 }
                 Step::Tail(end) => {
                     let mut chunk = String::new();
-                    if state.needs_script
-                        && let Some(src) = state.page.islands.script
-                    {
-                        chunk.push_str(&module_script(src));
+                    for (kind, needed) in state.page.islands.iter().zip(state.needs_script) {
+                        if needed && let Some(src) = kind.script {
+                            chunk.push_str(&module_script(src));
+                        }
                     }
                     chunk.push_str(&end);
                     state.step = Step::Done;
@@ -264,17 +296,17 @@ impl State {
         self.replaced(id);
         let mut html = String::new();
         if let Some(view) = view {
-            let mut islands = view.has_islands();
+            let kinds = self.page.islands;
+            mark(&kinds, &view, &mut self.needs_script);
+            let mut needs = self.needs_script;
             let mut pending = Vec::new();
             html = view.into_streaming_html_with(
                 &self.page.fields,
                 &mut self.next_id,
                 &mut pending,
-                &mut |future| ready_now(future, &mut islands),
+                &mut |future| ready_now(future, &kinds, &mut needs),
             );
-            if islands && !self.page.islands.in_head {
-                self.needs_script = true;
-            }
+            self.needs_script = needs;
             self.start(pending);
         }
         format!(
@@ -284,20 +316,149 @@ impl State {
     }
 }
 
+struct InOrder {
+    fields: String,
+    nonce: Option<String>,
+    islands: PageIslands,
+    dev: bool,
+    deadline: Option<Instant>,
+}
+
+/// What is left to send of a page streamed in order.
+enum Item {
+    Html(String),
+    /// The next block from `InOrderState::blocks`; the fallback stands in if it is not waited for.
+    Block(View),
+}
+
+struct InOrderState {
+    items: std::collections::VecDeque<Item>,
+    /// Every block's future, all running, yielding in document order.
+    blocks: FuturesOrdered<BoxFuture<'static, (u32, Option<View>)>>,
+    /// The deadline passed: the remaining blocks keep their fallbacks.
+    late: bool,
+    needs_script: [bool; 2],
+    tail: Option<String>,
+    page: InOrder,
+}
+
+/// The page in document order, each `<Await>` block written where it stands once it resolves.
+/// Every block starts at once, so the page takes as long as its slowest block, not the sum. No
+/// script is needed, so readers without JavaScript see every block.
+///
+/// Blocks inside a block are waited for with it. In production, blocks still running at the
+/// deadline keep their fallbacks.
+fn in_order(
+    view: View,
+    page: InOrder,
+) -> impl futures_util::Stream<Item = Result<String, Infallible>> + Send + 'static {
+    let mut items = std::collections::VecDeque::new();
+    let mut blocks: FuturesOrdered<BoxFuture<'static, _>> = FuturesOrdered::new();
+    let mut id = 0;
+    for part in view.into_in_order_parts(&page.fields) {
+        match part {
+            InOrderPart::Html(html) => items.push_back(Item::Html(html)),
+            InOrderPart::Block { future, fallback } => {
+                // Blocks inside the block resolve as soon as it does, not when it is reached.
+                let future: ViewFuture = Box::pin(async move { future.await.resolve().await });
+                blocks.push_back(run(id, future).boxed());
+                id += 1;
+                items.push_back(Item::Block(fallback));
+            }
+        }
+    }
+    // The closing `</body>` is in the last piece of markup; the islands' scripts go before it.
+    let mut tail = None;
+    if let Some(Item::Html(last)) = items.back_mut() {
+        tail = Some(split_tail(last));
+    }
+    let state = InOrderState {
+        items,
+        blocks,
+        late: false,
+        needs_script: page.islands.map(|kind| kind.in_page && !kind.in_head),
+        tail,
+        page,
+    };
+    futures_util::stream::unfold(state, |mut state| async move {
+        let chunk = match state.items.pop_front() {
+            Some(Item::Html(html)) => html,
+            Some(Item::Block(fallback)) => state.next_block(fallback).await,
+            None => {
+                let mut chunk = String::new();
+                for (kind, needed) in state.page.islands.iter().zip(state.needs_script) {
+                    if needed && let Some(src) = kind.script {
+                        chunk.push_str(&module_script(src));
+                    }
+                }
+                let mut end = state.tail.take()?;
+                if state.page.dev {
+                    crate::dev::inject(&mut end, state.page.nonce.as_deref());
+                }
+                chunk.push_str(&end);
+                chunk
+            }
+        };
+        Some((Ok(chunk), state))
+    })
+}
+
+impl InOrderState {
+    /// The next block's HTML, or `fallback`'s when the deadline passes first.
+    async fn next_block(&mut self, fallback: View) -> String {
+        if !self.late {
+            let deadline = self.page.deadline;
+            let resolved = async {
+                let (_, view) = self.blocks.next().await?;
+                view
+            };
+            let resolved = match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, resolved).await,
+                None => Ok(resolved.await),
+            };
+            match resolved {
+                Ok(view) => {
+                    let view = view.unwrap_or_else(View::empty);
+                    mark(&self.page.islands, &view, &mut self.needs_script);
+                    return view.into_html_with_form_fields(&self.page.fields);
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "the request deadline passed before every <Await> block resolved; \
+                         their fallbacks stay"
+                    );
+                    self.late = true;
+                }
+            }
+        }
+        mark(&self.page.islands, &fallback, &mut self.needs_script);
+        fallback.into_html_with_form_fields(&self.page.fields)
+    }
+}
+
 /// A block whose future is already done (its data was cached, say) is written in place, so the
 /// visitor never sees its fallback. A future that panics on this first try renders nothing.
-/// `islands` is set when the view written in place renders an island, which needs the script.
-fn ready_now(future: &mut ViewFuture, islands: &mut bool) -> Option<View> {
+/// `needed` notes the kinds of island the view written in place renders, which need their script.
+fn ready_now(future: &mut ViewFuture, kinds: &PageIslands, needed: &mut [bool; 2]) -> Option<View> {
     let mut cx = Context::from_waker(Waker::noop());
     match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut cx))) {
         Ok(Poll::Ready(view)) => {
-            *islands |= view.has_islands();
+            mark(kinds, &view, needed);
             Some(view)
         }
         Ok(Poll::Pending) => None,
         Err(_) => {
             tracing::error!("an <Await> block panicked; it renders nothing");
             Some(View::empty())
+        }
+    }
+}
+
+/// Note in `needed` each kind of island `view` renders whose script the `<head>` does not load.
+fn mark(kinds: &PageIslands, view: &View, needed: &mut [bool; 2]) {
+    for (kind, needed) in kinds.iter().zip(needed) {
+        if kind.rendered_by(view) && !kind.in_head {
+            *needed = true;
         }
     }
 }
@@ -404,11 +565,20 @@ mod tests {
         (form, nonce.unwrap())
     }
 
-    const NO_ISLANDS: Islands = Islands {
-        script: None,
-        in_head: false,
-        in_page: false,
-    };
+    const NO_ISLANDS: PageIslands = [
+        Islands {
+            script: None,
+            in_head: false,
+            in_page: false,
+            js: false,
+        },
+        Islands {
+            script: None,
+            in_head: false,
+            in_page: false,
+            js: true,
+        },
+    ];
 
     async fn chunks(response: Response) -> Vec<String> {
         let mut stream = response.into_body().into_data_stream();
@@ -446,6 +616,71 @@ mod tests {
         );
         assert!(chunks[2].starts_with(r#"<template id="cf-r0"><p>slow</p></template>"#));
         assert_eq!(chunks[3], "</body></html>");
+    }
+
+    fn in_order_context(deadline: Option<Instant>) -> FormContext {
+        let mut builder = Request::get("/rooms")
+            .extension(crate::config::StreamOrder::InOrder)
+            .extension(CspNonce::generate().unwrap());
+        if let Some(deadline) = deadline {
+            builder = builder.extension(crate::http::Deadline(deadline));
+        }
+        let (parts, ()) = builder.body(()).unwrap().into_parts();
+        FormContext::from_parts(&parts)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn in_order_writes_blocks_in_place_and_runs_them_together() {
+        let form = in_order_context(None);
+        let inner = awaiting(after(10, html("<b>inner</b>")), "wait inner");
+        let mut nested = HtmlWriter::new();
+        nested.raw("<p>");
+        nested.view(inner);
+        nested.raw("</p>");
+        let view = document(vec![
+            awaiting(after(200, html("<p>slow</p>")), "<i>a</i>"),
+            awaiting(after(100, html("<p>fast</p>")), "<i>b</i>"),
+            awaiting(after(50, nested.finish()), "<i>c</i>"),
+        ]);
+        let start = Instant::now();
+        let response = respond(view, &form, NO_ISLANDS);
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        let chunks = chunks(response).await;
+        assert_eq!(
+            chunks,
+            [
+                "<html><body><main>",
+                "<p>slow</p>",
+                "<p>fast</p>",
+                "<p><b>inner</b></p>",
+                "</main>",
+                "</body></html>",
+            ]
+        );
+        // All three ran at once: the slowest decides.
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn in_order_keeps_fallbacks_past_the_deadline() {
+        let form = in_order_context(Some(Instant::now() + Duration::from_millis(150)));
+        let view = document(vec![
+            awaiting(after(100, html("<p>fast</p>")), "<i>a</i>"),
+            awaiting(after(200, html("<p>slow</p>")), "<i>b</i>"),
+            awaiting(after(10, html("<p>quick</p>")), "<i>c</i>"),
+        ]);
+        let chunks = chunks(respond(view, &form, NO_ISLANDS)).await;
+        assert_eq!(
+            chunks,
+            [
+                "<html><body><main>",
+                "<p>fast</p>",
+                "<i>b</i>",
+                "<i>c</i>",
+                "</main>",
+                "</body></html>",
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -575,11 +810,15 @@ mod tests {
             out.raw("<cf-island></cf-island>");
             out.finish()
         };
-        let islands = Islands {
-            script: form.islands_script(),
-            in_head: false,
-            in_page: false,
-        };
+        let islands = [
+            Islands {
+                script: form.islands_script(),
+                in_head: false,
+                in_page: false,
+                js: false,
+            },
+            NO_ISLANDS[1],
+        ];
         let sent = chunks(respond(
             document(vec![awaiting(after(1, island), "wait")]),
             &form,
@@ -593,11 +832,15 @@ mod tests {
 
         // Loaded by the head already: not again.
         let (form, _) = streaming();
-        let loaded = Islands {
-            script: Some("/_cf/islands.js"),
-            in_head: true,
-            in_page: true,
-        };
+        let loaded = [
+            Islands {
+                script: Some("/_cf/islands.js"),
+                in_head: true,
+                in_page: true,
+                js: false,
+            },
+            NO_ISLANDS[1],
+        ];
         let island = {
             let mut out = HtmlWriter::new();
             out.islands();
@@ -612,6 +855,63 @@ mod tests {
         assert_eq!(chunks.last().unwrap(), "</body></html>");
     }
 
+    #[tokio::test]
+    async fn npm_components_in_a_block_load_their_own_script_and_not_the_islands_script() {
+        let (form, _) = streaming();
+        let islands = [
+            Islands {
+                script: Some("/_cf/islands.js"),
+                in_head: false,
+                in_page: false,
+                js: false,
+            },
+            Islands {
+                script: Some("/_cf/js/stdin.ABC.js"),
+                in_head: false,
+                in_page: false,
+                js: true,
+            },
+        ];
+        let chart = {
+            let mut out = HtmlWriter::new();
+            out.js_islands();
+            out.raw("<cf-js-island></cf-js-island>");
+            out.finish()
+        };
+        let sent = chunks(respond(
+            document(vec![awaiting(after(1, chart.clone()), "wait")]),
+            &form,
+            islands,
+        ))
+        .await;
+        assert_eq!(
+            sent.last().unwrap(),
+            r#"<script type="module" src="/_cf/js/stdin.ABC.js"></script></body></html>"#
+        );
+
+        // A page that cannot stream (the page cache keeps it whole) gets it too.
+        let (parts, ()) = Request::get("/rooms")
+            .extension(crate::cache::Capture)
+            .body(())
+            .unwrap()
+            .into_parts();
+        let capturing = FormContext::from_parts(&parts);
+        let whole = chunks(respond(
+            document(vec![awaiting(after(1, chart), "wait")]),
+            &capturing,
+            islands,
+        ))
+        .await
+        .concat();
+        assert!(
+            whole.ends_with(
+                r#"<script type="module" src="/_cf/js/stdin.ABC.js"></script></body></html>"#
+            ),
+            "{whole}"
+        );
+        assert!(!whole.contains("/_cf/islands.js"), "{whole}");
+    }
+
     fn island_view() -> View {
         let mut out = HtmlWriter::new();
         out.islands();
@@ -621,11 +921,15 @@ mod tests {
 
     #[tokio::test]
     async fn an_island_in_a_block_loads_the_script_whether_or_not_the_block_waited() {
-        let islands = Islands {
-            script: Some("/_cf/islands.js"),
-            in_head: false,
-            in_page: false,
-        };
+        let islands = [
+            Islands {
+                script: Some("/_cf/islands.js"),
+                in_head: false,
+                in_page: false,
+                js: false,
+            },
+            NO_ISLANDS[1],
+        ];
         // Ready on the first poll (its data was cached), or after a wait: the same page.
         for waits in [false, true] {
             let (form, _) = streaming();

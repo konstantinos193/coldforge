@@ -2,18 +2,18 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 14/12/2026
+Last updated: 18/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
-| M3 | Islands | In progress: step 1 done |
-| M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
+| M3 | Islands | In progress: step 1 done; actions from islands and typed JS events done; budget headroom open |
+| M4 | Dev loop | Done: rebuild and reload ([#9](https://github.com/konstantinos193/coldforge/pull/9)), markup hot reload without recompiling |
 | M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
-| M6 | npm bridge | Planned |
-| M7 | Caching and static | In progress: page and data cache, tags, static pages done |
+| M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
+| M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
 | M8 | Ship v0.1 | Planned |
 
 ## Done
@@ -99,12 +99,12 @@ These follow-ups are now implemented. Usage and contracts are in README's routin
 
 - [x] `<ActionForm>` accepts optional `class`, `id` and an `attributes` collection. Its method, action and encoding remain reserved, so styling cannot change the POST/CSRF protocol.
 - [x] `<ActionForm action="/x">` with a string literal failed with "type annotations needed" instead of "`&str` is not an action", because `view!` passes literal props through `Into::into`. `view!` now passes a string given to `ActionForm`'s `action` as written, so it gets the same message as `action={url}`, on the literal (`tests/ui/fail/action_form_url.rs`).
-- [ ] A misplaced extractor (a body extractor that is not last) is reported in the generated routes file, not on the argument. Pages likely share this; extend the `trybuild` coverage when improving these diagnostics.
+- [x] A misplaced extractor is reported on the argument: a body extractor (`Form`, `Json`, `Multipart`, `Bytes`, `String`, `Request`...) that is not an action's last argument, and any body extractor in a page or layout, which answer GET (`tests/ui/fail/misplaced_extractor.rs`).
 - [x] An `#[action]` outside `app/` no longer compiles and answers 404 when posted. The generated router implements `Mounted` for every action it finds in `app/`, and `#[action]` asserts it, so an action anywhere else fails the build with an error on its name that says actions belong in `page.rs`, `layout.rs`, `route.rs` or `actions.rs` under `app/`. Tests that define actions outside an app implement `coldforge::__private::Mounted` for them by hand.
 - [x] A form whose body `Form<T>` cannot parse (a missing field) answers Axum's plain `422` text instead of showing the form again. Fixed by Coldforge's own `Form` (see "Ready for a first app").
 - [x] Multipart forms (file uploads) are not read by the CSRF check: they must send the token in the `x-cf-csrf` header for now. Fixed (see "Ready for a first app").
-- [ ] After a failed post the address bar shows `/_cf/action/<hash>`, as with any form re-rendered from a POST. Relative links on such a page resolve against it; use `Route` links. Fixed for forms the islands script upgrades to `fetch` (see M3, "`<ActionForm>` upgraded to `fetch`"); still so without JavaScript or on a page with no island.
-- [ ] Two tabs opened at the same moment on a first visit can each be given a different token; the one whose cookie lost is refused once and works after a reload.
+- [x] After a failed post the address bar no longer shows `/_cf/action/<hash>`: post, redirect, get. The action keeps the post (old input and errors) in the session and answers `303` to the form's page, whose next `GET` takes it out and renders with it, as `422`. A post too large for the session cookie (about 2.6 KB with the rest of the session; 64 KB with a `SessionStore`) is rendered in the response as before.
+- [x] Two tabs opened at the same moment on a first visit each get a token, and the other tab's cookie wins. A post whose token this server signed but is no longer the browser's, sent `Sec-Fetch-Site: same-origin`, runs nothing and comes back as its page with what was typed and the current token, so sending it again works. Without that header it is still a plain `403`.
 
 ## Ready for a first app
 
@@ -156,18 +156,18 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - A signed token proves the server minted it, not for which browser, so a sibling subdomain could plant an attacker's own token as the victim's cookie and post it in the form. Actions and `GET /_cf/csrf` now refuse `Sec-Fetch-Site: same-site` as well as `cross-site`.
   - Over HTTPS the CSRF cookie is `__Host-cf_csrf` and the session cookie `__Host-cf_session` (browsers accept the prefix only with `Secure`, `Path=/` and no `Domain`, so a sibling cannot set or overwrite them). Reading takes only the cookie that matches how the request arrived, never the plain name over HTTPS. Plain HTTP in development keeps `cf_csrf` and `cf_session`. The choice follows `secure_cookies`: production, TLS from `serve()`, or a proxy saying `https`.
   - One-time effect on upgrade over HTTPS: a visitor with the old plain cookies gets a fresh CSRF token on the next page view, a form left open across the deploy is refused once (reload it), and sessions end once (signed out, flash messages lost). Sealed session values are unchanged, so rolling back works.
-- [ ] Rate limits configurable per app in `coldforge.toml` (and for `route.rs` handlers).
+- [x] Rate limits configurable per app: `[rate_limit]` in `coldforge.toml` (`action_burst`, `action_per_second`, `handler_burst`, `handler_per_second`) or `COLDFORGE_ACTION_*` and `COLDFORGE_HANDLER_*`. A burst of 0 is off. `route.rs` handlers get their own bucket, off by default, through a `route_layer` on every handler route.
 - [x] HTTP/2 idle timeout (13/12/2026): a client that sent one request over HTTP/2 and stayed connected kept its slot for as long as it answered keep-alive pings, and the plain port accepted HTTP/2 without TLS (h2c) the same way. The plain port is now HTTP/1.1 only; over TLS, a connection with no request in flight for 10 s (the HTTP/1 idle limit) gets a GOAWAY and closes. Tests: `tls::tests::an_idle_http2_connection_is_closed_but_a_busy_one_is_not`, `conn::tests::the_plain_port_does_not_speak_cleartext_http2`, and the wire suite in `tests/security`.
 - [x] `coldforge dev` reload stream (13/12/2026): with `HOST=0.0.0.0` it accepted an `Origin` from any IP address, public ones included (the CVE-2025-48068 class), so a public page could read compile errors quoting source code. It now accepts loopback, the bound address and, when listening everywhere, private network addresses only (RFC 1918, link-local, unique-local IPv6), never public IPs or other host names.
 - [x] Tailwind through its standalone CLI (#22).
   - A `.css` file in `styles/` that imports Tailwind (`@import "tailwindcss"`, or `@tailwind` directives) is compiled by the `tailwindcss` binary at build time, run from the project root with `--input`, `--output` and, in release builds, `--minify`. Its output takes the file's place in the bundle and is hashed like the rest.
   - The binary is found through `COLDFORGE_TAILWIND`, then `[styles] tailwind` in `coldforge.toml`, then `PATH`. Coldforge never downloads it (supply chain, offline builds); a missing binary fails the build with where to get it. Projects without a Tailwind stylesheet do not need it.
   - `src/` and `coldforge.toml` are build inputs when Tailwind is used, and `coldforge dev` watches `coldforge.toml` too.
-- [ ] Content hashes for files in `public/`.
+- [x] Content hashes for files in `public/`: every file is also served at `/<name>.<hash>.<ext>` (the first 16 hex digits of its SHA-256) with a year-long immutable cache. `asset!("/images/card.png")` gives that URL and refuses missing files, `..` and hidden paths at compile time. The plain URL keeps revalidating.
 - [x] Config and deploy basics: `coldforge.toml` plus environment, production concurrency and handler deadlines, `/_cf/health` liveness, a bounded shutdown wait, and a distroless `Dockerfile` from `coldforge new`.
 - [x] A database pattern: `coldforge new --db sqlite` writes a project with sqlx (`=0.9.1`, runtime-checked queries so no `DATABASE_URL` is needed to build), a `migrations/` folder embedded with `sqlx::migrate!` and run at startup, the pool in `AppState`, a page that reads a table and an `#[action]` that writes it with bound parameters, `data/` ignored by git and Docker, and a `/data` volume in the Dockerfile.
-- [ ] Sessions, later: rotate the CSRF token on sign-in, and a server-side store for sessions that must be revocable.
-- [ ] HTTPS, later: reload certificates without a restart. (`Strict-Transport-Security` shipped with the hardening above.)
+- [x] Sessions: `session.renew()` on sign-in rotates the CSRF token (forms rendered after it use the new one) and, with a store, moves the session to a new id and deletes the old record (session fixation). `SessionStore` with `MemoryStore`: the cookie carries only a sealed random id, `Sessions::revoke(id)` ends a session, and a session can pass 4 KB. A cookie session from before the store moves into it when next written.
+- [x] HTTPS: certificates reload without a restart. `tls::Certificates` resolves every handshake from a swappable pair, read again when the files change (checked every 60 s) and on `SIGHUP`; a half-written renewal (key and certificate that do not fit) is logged and the current pair kept. Open connections keep theirs.
 - [ ] Accept the hybrid `SecP384r1MLKEM1024` (RFC 10024) once rustls offers it, for clients that want ML-KEM's highest level, as the CIRG advises. rustls 0.23.48 has ML-KEM-1024 only without the classical half.
 
 - [x] Issue sweep, #49 to #75 (14/12/2026): 26 issues fixed in one pull request.
@@ -250,7 +250,11 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - `serde_json` was a quarter of the wasm: its reader, error messages, `Value` (built only to turn a form into fields) and float printer. The browser now reads props and action replies with `json.rs`, a small serde `Deserializer` whose errors are fixed strings and whose floats go through `parseFloat`; `form.rs` writes an action's input straight to fields. `serde_json` is a dependency on the server only. The reader is tested against `serde_json` on valid and invalid input, decoding both into `serde_json::Value`.
   - Smaller cuts: reply maps are lists rather than `BTreeMap`s, strings are sliced with `get` (indexing brings a panic message that formats with `char`'s `Debug`), and the error reporting in each island's `mount` is shared rather than copied.
   - In release builds, `wasm-opt -Oz` runs when it is installed (`COLDFORGE_WASM_OPT` names it, `off` skips it). It is optional because it saves only 3%, so nothing needs installing; when it fails, the build warns and keeps wasm-bindgen's output.
-- [ ] Smaller wasm, next: `core` is still 9.5 KB raw, mostly formatting for panic messages, which only a nightly `build-std` with immediate abort removes. dlmalloc is 7 KB, and a smaller allocator is worth measuring.
+  - Binaryen older than 116 is skipped with a warning: 108, which Ubuntu ships, shrank the wasm and broke its function table, so no island loaded in a generated app's release build. 116 and 123 were checked in a browser.
+- [x] A smaller allocator, measured (18/12/2026): `lol_alloc`'s `LockedAllocator<FreeListAllocator>` (safe to construct; the single-threaded one needs `unsafe`, which islands forbid) takes hello's wasm from 49.6 to 47.3 KB gzipped, 2.4 KB of a 58.5 KB download. Not the default: see "Decided against". An app can opt in with three lines in its islands crate (`#[global_allocator]` under `cfg(target_arch = "wasm32")`).
+- [ ] Smaller wasm, next: `core` is still 9.5 KB raw, mostly formatting for panic messages, which only a nightly `build-std` with immediate abort removes.
+- [x] The islands script ships without its comment lines and indentation, which were a third of `boot.js` gzipped: hello's script went from 10.0 to 8.0 KB. Without it, the 0.0.8 fixes (#102) and this branch's islands together left one byte of the 60 KB budget.
+- [ ] Budget headroom: hello's download is 58.0 KB of 60 (57.2 KB with `wasm-opt` 123), up from the 45.5 KB measured above as islands were added (54.7 KB at v0.0.7; `WeekPicked` and `on_js_event` add 2.5 KB; the 0.0.8 fixes add 2.9 KB). The next island in hello needs room made first.
 - [x] JavaScript from islands: `#[wasm_bindgen(inline_js = ...)]` and `#[wasm_bindgen(module = "/js/x.js")]` (a crate-relative file) work.
   - Each snippet or module is embedded as a file of its own at `/_cf/islands/snippets/<hash>.js`, with the same immutable cache headers as the other island files, and the glue's import specifiers are rewritten to those URLs. The browser loads them as the ES modules they are, so no bundler or Node is involved. The hash follows the content, so an edit changes the script's URL as well; identical modules share one file.
   - Editing a `module = "..."` file rebuilds: wasm-bindgen includes it with `include_str!`, so it is in the wasm's dep-info, which the build script already reports to cargo.
@@ -270,8 +274,12 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - `dev` serves the events itself, so the browser stays connected while the app restarts. It sets `COLDFORGE_DEV_RELOAD`, and only then do pages get the reload script. Release builds never carry it.
   - A failed build shows the compiler's errors over the page; the next good build reloads.
   - Only the app's own origin may listen: compile errors can quote source code.
-- [ ] Markup edits inside `view!` hot reload without recompiling (step 2).
-- [ ] Targets on the `rooms` example: a markup edit visible in under 300 ms, a logic edit in under 3 s. Today a logic edit takes 5 to 8 s on Windows, most of it linking.
+- [x] Markup edits inside `view!` hot reload without recompiling (step 2).
+  - The markup compiler moved from `coldforge-macros` into `coldforge-markup`, a plain library, so `coldforge dev` runs the same code as the macro. Each `view!` compiles to pieces of static HTML around parts of Rust code, in blocks: the `view!`, then the children of each component tag.
+  - In debug builds a `view!` asks, by `file!():line!():column!()`, whether it was handed new pieces (one relaxed atomic load until it has been). Release builds never ask.
+  - On save, `coldforge dev` compares each changed `.rs` file in `app/` and `src/` with the copy the running app was built from. When only HTML differs (the code of every part, the number of `view!`s and the rest of the file the same), it writes the new pieces to a file the app reads on its next request (`COLDFORGE_DEV_TEMPLATES`), drops the app's page cache, and reloads the tab. Anything else, `islands/` included (its wasm must match the HTML), rebuilds. Edits are keyed by the built file, so added lines move nothing; a rebuild compiles them in and empties the file; files saved during a build rebuild again.
+  - Tests: `coldforge-markup` (places, blocks, which edits count), `crates/coldforge/tests/hot_reload.rs` (this file edited as a string, then the compiled views write the new HTML: the macro and the parser agree on every place), the registry, the app's reader, and the CLI's state.
+- [x] Targets, measured on Linux (`examples/hello`, `/about`): a markup edit visible 160 ms after the save (150 ms of it the save debounce, 1 ms to compare), a logic edit in 1.6 s. Not measured on Windows here, where linking made a logic edit 5 to 8 s.
 
 ### M5: Streaming and errors
 
@@ -296,15 +304,32 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - The page cache waits for the page, so a cached or static page under a `loading.rs` is kept whole.
   - `coldforge routes` lists `loading.rs` files with the URLs they cover.
   - `examples/hello`: `/report` (500 ms) shows "Adding up the month..." first. Tests: `tests/pipeline/tests/loading.rs` (first chunk, ready pages, early and late failures, redirects, layouts below the folder, static pages), `examples/hello/tests/streaming.rs`, `crates/coldforge-cli/tests/routes.rs`.
-- [ ] Out-of-order streaming needs JavaScript; readers without it see the fallbacks. An in-order mode (blocks written in place as the page streams) could serve them.
-- [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL).
+- [x] In-order streaming, for readers without JavaScript: `streaming = "in-order"` under `[server]` (or `COLDFORGE_STREAMING=in-order`). Every block starts at once; the page is written in document order, each block in place once it resolves (blocks inside it resolve with it), with no placeholder or script. The page takes as long as its slowest block. Blocks still running at the production deadline keep their fallbacks. Out of order stays the default.
+- [x] Left over from step 1: `PageError::url()` gives `not_found.rs` the URL that was requested (path and query), not its folder's, and `error.rs` the page that failed. `examples/hello` shows it.
 - [x] `coldforge routes` lists the `not_found.rs` and `error.rs` boundaries, each with the URLs it covers (`not_found  /rooms/*  app/rooms/not_found.rs`).
 
 ### M6: npm bridge
 
-- [ ] Decide the bundler (esbuild or Rolldown) and the default target (React or Preact).
-- [ ] `<JsIsland src="package:Export" props={...} />`, bundled at build time. Node is needed for the build only, never in production.
-- [ ] Recharts chart rendering in `examples/rooms`.
+The milestone's "done when", a Recharts chart rendering in an example, holds: `examples/hello` draws one at `/rooms/{id}`. Usage is in README's "npm components, where Rust has none".
+
+- [x] Decided (18/12/2026): esbuild, with Preact as the default target. esbuild is one native binary that npm installs, stable, and fast enough to run in every build script (about 10 ms for hello's components). Preact is about 5 KB gzipped against React's 45, and `preact/compat` runs React libraries unchanged; `framework = "react"` under `[js]` in `coldforge.toml` uses React itself. Rolldown is in "Decided against".
+- [x] `<JsIsland src="..." props={...} load="..." class="...">fallback</JsIsland>` (`coldforge-server`): the server renders the children inside `<cf-js-island style="display:block" data-cf-js="src" data-props="json">`, and the browser mounts the component in their place. Readers without JavaScript see the fallback.
+  - `src`: `"package"` (the default export), `"package:Export"` (scoped and subpath packages too), `"./file.jsx"` or `"./file.jsx:Export"`, from the folder of `Cargo.toml`. `coldforge-bridge::spec` parses it; `view!` refuses a `src` or `load` that is not a string literal, a `src` that names nothing bundlable (an absolute path, a URL, an export that is not an identifier) and an unknown `load`, pointing at the value (trybuild `js_island_src.rs`).
+  - `props`: any `Serialize`, as JSON in the attribute (escaped like any attribute). An object's fields become props, `null` none, anything else the `value` prop. Props that fail to serialize leave the fallback, with a warning in the log. The component also gets `emit(name, detail)`: a bubbling, composed `CustomEvent` from the island.
+  - `load`: `"now"`, `"visible"` (200 px ahead), `"idle"` or `"interaction"`, as for `#[island]`, without the click replay.
+- [x] Build (`coldforge-bridge`, feature `build`, called by `coldforge::build()`): the `.rs` files under `app/` and `src/` are read as tokens, so comments and strings never count, and every `<JsIsland ... src="...">` is collected with its file and line. None, and nothing else happens: apps without npm components need no Node, esbuild or `package.json`.
+  - The loader (`loader.js`) gets a table from each `src` to a dynamic `import()` of its module, and the framework's mount code. esbuild bundles it from stdin, from the app's folder, with `--splitting`: each component is a chunk, the framework is a chunk the first component brings, and every file is named by its hash. Release builds are minified with `NODE_ENV=production`.
+  - Output goes to a scratch folder and is copied to `OUT_DIR/coldforge_js` only when it changed, so an unchanged bundle does not recompile the app; files of an earlier bundle are removed. Every file is embedded and served under `/_cf/js/` with the immutable cache headers of the islands files.
+  - Inputs from esbuild's metafile outside `node_modules`, plus `package.json` and the lockfile, are reported to cargo, so an edit to a component or an `npm install` rebuilds. With a `package.json`, `src/` is watched too, and `coldforge dev` watches `js/`, `package.json` and the lockfiles.
+  - esbuild comes from `COLDFORGE_ESBUILD`, `[js] esbuild` in `coldforge.toml`, the nearest `node_modules` (its native binary, also on Windows), then `PATH`. Coldforge never downloads it. A missing esbuild or package fails the build saying to run `npm ci`; `COLDFORGE_SKIP_JS=1` builds without the bundle.
+- [x] Pages: only a page that renders a `<JsIsland>` loads the loader (a module script in `<Head />`, or at the end of the page without one; also from a streamed `<Await>` block and on a page shown again after a failed post). The view records it apart from wasm islands, so a page with only npm components does not load the wasm islands script, and the reverse.
+  - When the islands script swaps in a new body (an `<ActionForm>` posted with `fetch`), it imports the new page's module scripts and sends `cf:swap`; the loader unmounts components that left and mounts the new ones.
+- [x] `examples/hello`: a Recharts bar chart of a room's occupancy on `/rooms/{id}`, over a table, from `js/Occupancy.jsx`, with Preact. The loader is about 1 KB gzipped, Preact 5 KB, and Recharts with its dependencies 132 KB, fetched only on that page when the chart nears the viewport.
+- [x] `coldforge new --js`: `package.json` (Preact and esbuild, exact versions), `js/Hello.jsx` mounted on the home page, `node_modules` ignored, and a Dockerfile stage that runs `npm ci` and hands `node_modules` to the build stage, so the final image has no Node. Combines with `--islands` and `--db sqlite`.
+- [x] Tests: `src` parsing, the scan (lines, comments, strings, hidden folders), the entry, `[js]` config, esbuild lookup order, and real esbuild bundles against hello's `node_modules` (chunks, hashes, untouched files when unchanged, failures naming the package); the component's HTML and escaping; the loader only where needed (head, no head, streamed, failed post); hello's page, loader and every chunk served; `coldforge new --js` bundling for real; and in Chromium (`tests/browser/chart.mjs`, `new-js.mjs`, in CI): no chunk before the chart is near, the chart replaces the table with eight bars and no CSP error, a bar's event reaches the document, the table without JavaScript, and the chart mounting again after a body swap.
+- [x] Typed events from JS to Rust islands: `on_js_event("week", |w: PickedWeek| ...)` in `coldforge-island` listens on the document for a component's `emit`, reads the detail into any `Deserialize` type (a detail that does not fit is logged and skipped), and stops listening when the island goes. `examples/hello` shows the picked week in a `WeekPicked` island under the chart (`chart.mjs` clicks a bar).
+- [x] Size report and budget: the build script writes each component's cost (its chunk and every chunk it imports, raw and gzipped) to `OUT_DIR`, and `coldforge build` prints it, with the loader and the framework apart. `budget_kb` under `[js]` fails the build naming each component over it. Tested with real esbuild bundles and the CLI's parsing of cargo's messages.
+- [ ] Server rendering of npm components (out of scope for v0.1: they mount on the client; it would need Node or a JS engine in production, against "Node only to build").
 
 ### M7: Caching and static
 
@@ -319,18 +344,25 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - Forms survive caching: the copy keeps a mark where the hidden fields go, and each visitor gets their own CSRF token and page field, the cookie on a first visit, and `private, no-store`. The CSP nonce is swapped per response too, so no copy repeats a nonce.
   - `examples/hello`: `/rooms` is cached with the `rooms` tag; the room page's availability is `cached` data, so after the first visit it is written in place instead of streamed. Tests: `crates/coldforge-server/src/cache.rs` (data, pages, nonces, forms, sessions, stale renders), `crates/coldforge-macros/src/segment.rs` (settings), `examples/hello/tests/cache.rs`.
 - [x] `revalidate_tag` from actions drops every page and value with the tag; a load already running when it is called is not kept. hello's booking action revalidates `rooms`.
-- [ ] Revalidate across instances (each process has its own cache today), and a Redis store for apps that run several.
+- [x] Revalidate across instances, with Redis (feature `redis`, `redis` crate `=1.8.5`, off by default; `COLDFORGE_REDIS_URL` connects it in `serve`).
+  - Each instance keeps its in-memory cache in front of Redis. Pages one instance renders are kept in Redis (7 days at most, since every query string is its own page) and served by all; `shared_cached` and `try_shared_cached` keep `Serialize` values there (`cached` values stay per instance, since they need not serialize).
+  - `revalidate_tag` bumps the tag's version in Redis and publishes it; every instance drops its copies. Every copy in Redis is stored with the versions of its tags when its render began, and one with an older version is never served, so a lost message or a render racing a revalidation cannot bring back a stale page. Until its own bump lands, an instance does not read copies with that tag from Redis. After the channel reconnects, an instance drops its whole in-memory cache.
+  - `RedisStore` is a `SessionStore` in Redis, so a revoked session ends on every instance.
+  - Tested against a real `redis-server` (`crates/coldforge-server/tests/redis.rs`, in CI on Linux), with a plain client playing another instance.
 - [x] Prerendered pages with `#[page(static)]`, or `#[page(static(tags = ["docs"]))]`.
   - Kept in the page cache until a tag drops it, never stale. Every visitor gets the copy, with their own nonce and form fields, as for `cache(...)`.
   - Pages without parameters are rendered by `serve()` once the port is bound, before the first request; a page that fails is logged and renders on its first visit. Pages with parameters are rendered on each URL's first visit, then kept.
   - The same limits as `cache(...)`: a page that is not a `200`, is private, or shows a visitor's session is not kept; when the cache is full, static pages may go too and render again on their next visit.
   - `examples/hello`: `/about`. Tests: `crates/coldforge-server/src/cache.rs`, `crates/coldforge-macros/src/segment.rs`, `tests/pipeline/tests/loading.rs`, `examples/hello/tests/cache.rs`.
-- [ ] Prerender at build time (a folder of HTML for a CDN), and a `params()` list so pages with parameters can be rendered at start too.
+- [x] Prerender at build time, and `params` for pages with parameters.
+  - `#[page(static(params = guides))]` names an async function returning any list of URLs (`Vec<Route>`); `serve` renders them at start with the static pages without parameters. `examples/hello`: `/docs/guide/getting-started` and `/docs/guide/deploying`.
+  - `coldforge build --prerender <dir>` runs the binary once with `COLDFORGE_PRERENDER`: every static page is written as `index.html` in its folder, with every embedded file (styles, `public/`, islands, npm chunks) at its URL, and the binary exits. A page with a form is left out, since its token and action need the server; a page that does not render fails the export. `coldforge::cache::export_static` does the same from a test.
+  - Tests: `crates/coldforge-server/src/cache.rs` (params, export, file names), `crates/coldforge-macros/src/segment.rs`, `examples/hello/tests/prerender.rs`, the CLI's arguments.
 
 ### M8: Ship v0.1
 
 - [x] One binary with every asset embedded, and a generated distroless Dockerfile.
-- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
+- [x] Docs site built with Coldforge itself, in `examples/site` (`cargo run -p site`): home, sixteen docs pages and this roadmap, with no JavaScript. Every page is `#[page(static)]`, so `coldforge build --prerender dist` writes the whole site as a folder for a static host (`examples/site/tests/export.rs`). New pages: Streaming and loading, Islands, Caching and static pages, Security and HTTPS (the README's islands and encryption links pointed nowhere before). Hosting it at coldforge.app is the owner's step.
 - [ ] Published crates and `cargo install coldforge-cli`.
   - From 0.0.4, every published crate links the website as its homepage and its docs.rs page (the CLI: its guide page) as documentation on crates.io. `tests/pipeline/tests/manifests.rs` checks each one.
 - [ ] Final name check: GitHub org, domains, trademark.
@@ -338,9 +370,17 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 ## Decided against
 
 - **moka for the cache store (PLAN 5.8).** It brings a large dependency tree for what a mutex-guarded map with tags, TTLs and a single-flight lock per key does in a few hundred lines; revisit if contention shows up in profiles.
+- **A smaller allocator by default (M3).** `lol_alloc` saves 2.4 KB gzipped, but its author calls it a learning project and every allocation and free walks the whole free list, so islands that allocate a lot (long lists, frequent updates) get slower as the page lives; dlmalloc stays, and apps can opt in.
+- **Hot reloading markup by patching the DOM.** Reloading the tab is as fast here and keeps one code path; island state is lost either way, since islands rebuild.
+- **Keeping `cached` values in Redis too (M7).** They need only `Clone`, and requiring `Serialize` would break every existing call; `shared_cached` is the explicit opt-in for values worth computing once for all instances.
+- **Redis key sets per tag, deleted on revalidation.** A render racing the delete could write a stale copy back; versions stored with each copy rule that out without scanning keys.
+- **Pages with forms in the prerendered folder.** A static host cannot issue each visitor's CSRF token or run the action, so they stay on the server instead of shipping broken forms.
 
 - **Leptos's `reactive_graph` for signals.** Built for multi-threaded server rendering, which islands do not need, at a cost in wasm size, and its API follows Leptos's releases. Our own core is a few hundred lines (M3).
 - **A separate CLI build step for islands (as cargo-leptos and Trunk do).** The app's build script builds them, so `cargo build` and `cargo test` alone produce a working binary.
+- **Rolldown for the npm bridge (M6).** Rust, and it could be linked in one day, but it is younger than esbuild and not a single binary npm installs everywhere. esbuild does what the bridge needs (splitting, aliases, JSX, a metafile) today.
+- **Downloading esbuild or Node from the build.** Supply chain and offline builds, as for Tailwind: the app's own `npm ci` installs esbuild, pinned in its lockfile.
+- **React as the default for npm components.** About 45 KB gzipped against Preact's 5, and `preact/compat` runs the React libraries an app reaches for (Recharts in `examples/hello`). React stays one setting away.
 
 - **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.

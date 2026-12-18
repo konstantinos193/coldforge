@@ -309,23 +309,30 @@ document.addEventListener("submit", async (event) => {
   if (turn !== __cf_latest) return;
   const tidy = await __cf_head(doc);
   if (turn !== __cf_latest) return;
-  // A redirect is a new page: its address, from the top. Otherwise this is the form again at
-  // `/_cf/action/<hash>`, and the address stays.
-  if (res.redirected) {
+  // A redirect elsewhere is a new page: its address, from the top. A `422` is the form again
+  // (sent back to its page, or rendered at `/_cf/action/<hash>`): the address stays, and the
+  // first field with an error gets the focus.
+  const again = res.status === 422;
+  if (res.redirected && !again) {
     history.replaceState({ cf: 1 }, "");
     history.pushState({ cf: 1 }, "", res.url);
   }
   // A page with `<Await>` blocks arrived whole, but its swap scripts do not run here.
   for (const block of doc.querySelectorAll('template[id^="cf-r"]')) __cf_swap_in(doc, block);
+  // Nor do its module scripts, such as the npm components' loader: import them (a module the
+  // page has already loaded runs only once), then tell them the body changed.
+  const modules = [...doc.querySelectorAll('script[type="module"][src]')].map((s) => s.src);
   // The new page's language and direction, as a navigation would have them.
   for (const name of ["lang", "dir"])
     __cf_set(document.documentElement, name, doc.documentElement.getAttribute(name));
   document.body.replaceWith(document.adoptNode(doc.body));
   tidy();
   __cf_stop();
-  if (res.redirected) scrollTo(0, 0);
-  else document.querySelector('[aria-invalid="true"]')?.focus();
+  if (again) document.querySelector('[aria-invalid="true"]')?.focus();
+  else if (res.redirected) scrollTo(0, 0);
   __cf_scan();
+  for (const src of modules) import(src).catch(() => {});
+  document.dispatchEvent(new Event("cf:swap"));
 });
 // Back and forward across pages this script swapped in: load the page that belongs there.
 addEventListener("popstate", (event) => event.state?.cf && location.reload());

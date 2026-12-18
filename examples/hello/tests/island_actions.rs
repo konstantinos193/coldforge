@@ -281,7 +281,13 @@ async fn without_javascript_the_island_page_is_a_plain_form() {
     assert!(page.body.contains(r#"data-load="interaction""#));
 
     // Bad input: the page again, the errors by the fields and what was typed kept.
+    // It comes back as a redirect to the page (so the address bar shows the page), which shows
+    // the post kept in the session.
     let reply = post(&state, &page, &cookie, " ", "forty <2>").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.location.as_deref(), Some("/rooms/1/book"));
+    let session = cookie_set(&reply, "cf_session").expect("the session cookie");
+    let reply = get(&state, "/rooms/1/book", &format!("{cookie}; {session}")).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.contains("Tell us your name"), "{}", reply.body);
     assert!(reply.body.contains("Choose from 1 to 14 nights"));

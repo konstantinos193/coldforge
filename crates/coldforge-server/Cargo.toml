@@ -40,6 +40,9 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse", "ser
 rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
 tower.workspace = true
+# A Redis client for apps that run several instances: shared sessions, a shared page and data
+# cache, and `revalidate_tag` reaching every instance. Behind the `redis` feature.
+redis = { version = "=1.8.5", default-features = false, features = ["tokio-comp", "connection-manager"], optional = true }
 tower-http = { version = "=0.7.1", features = ["catch-panic", "compression-gzip", "trace"] }
 tracing.workspace = true
 
@@ -50,8 +53,16 @@ workspace = true
 # HTTPS in `serve()` with rustls (aws-lc-rs), accepting hybrid post-quantum key exchange
 # (X25519MLKEM768), which current browsers choose. Off by default: most deployments terminate TLS at a proxy.
 tls = ["hyper-util/http2", "dep:rustls", "dep:tokio-rustls"]
+# Redis for apps that run several instances: `RedisStore` for sessions, and with
+# `COLDFORGE_REDIS_URL` a page and data cache every instance shares, revalidated together.
+redis = ["dep:redis", "tokio/rt"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "time", "test-util"] }
 # Already in the tree through hyper: an HTTP/2 client for the HTTPS tests.
 h2 = "=0.4.21"
+tempfile.workspace = true
+
+[[test]]
+name = "redis"
+required-features = ["redis"]

@@ -29,6 +29,10 @@ build-islands = ["build", "coldforge-router/islands"]
 # HTTPS in `serve()` when COLDFORGE_TLS_CERT and COLDFORGE_TLS_KEY are set, accepting hybrid
 # post-quantum key exchange (X25519MLKEM768). Builds aws-lc, so it needs a C compiler.
 tls = ["runtime", "coldforge-server/tls"]
+# Redis for apps that run several instances: `RedisStore` for sessions, and with
+# `COLDFORGE_REDIS_URL` a page and data cache every instance shares, with `revalidate_tag`
+# reaching all of them. Off by default.
+redis = ["runtime", "coldforge-server/redis"]
 
 [dependencies]
 axum = { workspace = true, optional = true }
@@ -45,6 +49,8 @@ workspace = true
 [dev-dependencies]
 # The `#[action(client = ...)]` UI tests declare an island's stub and the form type it sends.
 coldforge-island.workspace = true
+# The hot reload test computes, as `coldforge dev` does, the new HTML of an edited view!.
+coldforge-markup.workspace = true
 serde.workspace = true
 trybuild = "=1.0.127"
 

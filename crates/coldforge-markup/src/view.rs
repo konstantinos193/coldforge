@@ -12,7 +12,9 @@
 //! reactive text, reactive attributes and `on:` event listeners. Expressions are evaluated
 //! where they are written, as on the server.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -35,13 +37,15 @@ const RAW_TEXT_ELEMENTS: [&str; 2] = ["script", "style"];
 /// Attributes starting with this attach an event listener in an island: `on:click={handler}`.
 const EVENT_PREFIX: &str = "on:";
 
+/// `view!`: compile markup to the code that writes it on the server, and to the code that
+/// hydrates it in WebAssembly.
 pub fn expand(input: TokenStream) -> TokenStream {
     let config = ParserConfig::new()
         .recover_block(true)
         .always_self_closed_elements(HashSet::from(VOID_ELEMENTS));
     let (nodes, diagnostics) = Parser::new(config).parse_recoverable(input).split_vec();
 
-    let mut generator = Generator::default();
+    let mut generator = Generator::new(&Blocks::default());
     for node in &nodes {
         generator.node(node, false);
     }
@@ -58,18 +62,119 @@ pub fn expand(input: TokenStream) -> TokenStream {
     }}
 }
 
-enum Op {
-    Static(String),
-    Code(TokenStream),
+/// The static HTML and the Rust code of one block: a `view!`, or the children of a component
+/// tag inside it. `statics` has one more entry than `code`: the HTML before each part of code,
+/// then the HTML after the last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Block {
+    /// The HTML between the parts of code, escaped as written to the page.
+    pub statics: Vec<String>,
+    /// Each part of code, as text, with nested `view!`s and component children left out: they
+    /// are blocks of their own.
+    pub code: Vec<String>,
 }
 
-#[derive(Default)]
+/// The blocks of one `view!`, numbered in the order their generators start: the `view!` itself
+/// is 0, then the children of each component tag, outer before inner.
+#[derive(Clone, Default)]
+struct Blocks(Rc<RefCell<Vec<Block>>>);
+
+impl Blocks {
+    /// Number a new block.
+    fn start(&self) -> usize {
+        let mut blocks = self.0.borrow_mut();
+        blocks.push(Block::default());
+        blocks.len() - 1
+    }
+}
+
+/// Parse a `view!`'s content into its blocks, as the macro compiles it. `Err` when the markup
+/// does not compile.
+pub(crate) fn blocks(input: TokenStream) -> Result<Vec<Block>, String> {
+    let config = ParserConfig::new()
+        .recover_block(true)
+        .always_self_closed_elements(HashSet::from(VOID_ELEMENTS));
+    let (nodes, diagnostics) = Parser::new(config).parse_recoverable(input).split_vec();
+    if !diagnostics.is_empty() {
+        return Err("the markup does not parse".to_owned());
+    }
+    let blocks = Blocks::default();
+    let mut generator = Generator::new(&blocks);
+    for node in &nodes {
+        generator.node(node, false);
+    }
+    if let Some(error) = generator.errors.first() {
+        return Err(error.to_string());
+    }
+    let _ = generator.finish();
+    let blocks = blocks.0.borrow().clone();
+    Ok(blocks)
+}
+
+enum Op {
+    Static(String),
+    /// Code, and its fingerprint: what must stay the same for new HTML around it to be used
+    /// without recompiling.
+    Code(TokenStream, String),
+}
+
 struct Generator {
     ops: Vec<Op>,
     errors: Vec<syn::Error>,
+    /// Every block of this `view!`, shared with nested generators.
+    blocks: Blocks,
+    /// This generator's block.
+    index: usize,
+}
+
+/// The text of `code`, with the content of every `view!` inside left out.
+fn fingerprint(code: &TokenStream) -> String {
+    use proc_macro2::TokenTree;
+    let tokens: Vec<TokenTree> = code.clone().into_iter().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match (&tokens[i], tokens.get(i + 1), tokens.get(i + 2)) {
+            (TokenTree::Ident(name), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
+                if name == "view" && bang.as_char() == '!' =>
+            {
+                out.push_str("view ! { } ");
+                i += 3;
+            }
+            (TokenTree::Group(group), _, _) => {
+                let (open, close) = match group.delimiter() {
+                    proc_macro2::Delimiter::Parenthesis => ("(", ")"),
+                    proc_macro2::Delimiter::Brace => ("{", "}"),
+                    proc_macro2::Delimiter::Bracket => ("[", "]"),
+                    proc_macro2::Delimiter::None => ("", ""),
+                };
+                out.push_str(open);
+                out.push(' ');
+                out.push_str(&fingerprint(&group.stream()));
+                out.push_str(close);
+                out.push(' ');
+                i += 1;
+            }
+            (token, _, _) => {
+                out.push_str(&token.to_string());
+                out.push(' ');
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 impl Generator {
+    fn new(blocks: &Blocks) -> Self {
+        Self {
+            ops: Vec::new(),
+            errors: Vec::new(),
+            blocks: blocks.clone(),
+            index: blocks.start(),
+        }
+    }
+
     fn push_static(&mut self, html: &str) {
         if let Some(Op::Static(last)) = self.ops.last_mut() {
             last.push_str(html);
@@ -79,31 +184,72 @@ impl Generator {
     }
 
     fn push_code(&mut self, code: TokenStream) {
-        self.ops.push(Op::Code(code));
+        let print = fingerprint(&code);
+        self.ops.push(Op::Code(code, print));
     }
 
     fn error(&mut self, span: Span, message: impl std::fmt::Display) {
         self.errors.push(syn::Error::new(span, message));
     }
 
+    /// The code that writes this block. In debug builds each piece of static HTML can be
+    /// replaced while the app runs: `coldforge dev` hands it new pieces when an edit changes
+    /// only them. The `view!` is known by where it is written.
     fn finish(self) -> TokenStream {
         let capacity: usize = self
             .ops
             .iter()
             .map(|op| match op {
                 Op::Static(html) => html.len(),
-                Op::Code(_) => 16,
+                Op::Code(..) => 16,
             })
             .sum();
-        let ops = self.ops.into_iter().map(|op| match op {
-            Op::Static(html) => quote! { __cf_out.raw(#html); },
-            Op::Code(code) => code,
-        });
+        // Static HTML before each part of code, and after the last.
+        let mut block = Block::default();
+        let mut statics = vec![String::new()];
+        let mut steps = Vec::new();
+        for op in self.ops {
+            match op {
+                Op::Static(html) => {
+                    if let Some(last) = statics.last_mut() {
+                        last.push_str(&html);
+                    }
+                }
+                Op::Code(code, print) => {
+                    steps.push(code);
+                    block.code.push(print);
+                    statics.push(String::new());
+                }
+            }
+        }
+        let count = statics.len();
+        let mut pieces: Vec<TokenStream> = statics
+            .iter()
+            .enumerate()
+            .map(|(i, html)| {
+                quote! {
+                    __cf_out.raw(::coldforge::__private::view::hot::piece(&__cf_hot, #i, #html));
+                }
+            })
+            .collect();
+        let last = pieces.pop();
+        block.statics = statics;
+        let index = self.index;
+        self.blocks.0.borrow_mut()[index] = block;
         let errors = self.errors.into_iter().map(|e| e.to_compile_error());
         quote! {
             #(#errors)*
+            #[cfg(debug_assertions)]
+            let __cf_hot = ::coldforge::__private::view::hot::template(
+                ::core::concat!(::core::file!(), ":", ::core::line!(), ":", ::core::column!()),
+                #index,
+                #count,
+            );
+            #[cfg(not(debug_assertions))]
+            let __cf_hot = ::coldforge::__private::view::hot::Template::NONE;
             let mut __cf_out = ::coldforge::__private::view::HtmlWriter::with_capacity(#capacity);
-            #(#ops)*
+            #(#pieces #steps)*
+            #last
             __cf_out.finish()
         }
     }
@@ -362,23 +508,38 @@ impl Generator {
     fn component(&mut self, element: &NodeElement<rstml::Infallible>, path: &syn::ExprPath) {
         let mut errors = Vec::new();
         let children = (!element.children.is_empty()).then(|| {
-            let mut children = Generator::default();
+            let mut children = Generator::new(&self.blocks);
+            let index = children.index;
             for child in &element.children {
                 children.node(child, false);
             }
-            children.finish()
+            (index, children.finish())
         });
-        let call = component_call(element, path, children, &mut errors);
+        // The children are a block of their own: the code around them is the call without them.
+        let print = component_call(
+            element,
+            path,
+            children
+                .as_ref()
+                .map(|(index, _)| quote! { __cf_block(#index) }),
+            &mut Vec::new(),
+        )
+        .map(|call| fingerprint(&call))
+        .unwrap_or_default();
+        let call = component_call(element, path, children.map(|(_, body)| body), &mut errors);
         self.errors.extend(errors);
         let Some(call) = call else {
             return;
         };
         let span = element.name().span();
-        self.push_code(quote_spanned! {span=>
-            __cf_out.dynamic_start();
-            __cf_out.view(#call);
-            __cf_out.dynamic_end();
-        });
+        self.ops.push(Op::Code(
+            quote_spanned! {span=>
+                __cf_out.dynamic_start();
+                __cf_out.view(#call);
+                __cf_out.dynamic_end();
+            },
+            print,
+        ));
     }
 }
 
@@ -393,6 +554,9 @@ fn component_call(
     let mut props_path = path.path.clone();
     let last = props_path.segments.last_mut()?;
     let action_form = last.ident == "ActionForm";
+    if last.ident == "JsIsland" {
+        check_js_island(element, errors);
+    }
     last.ident = format_ident!("{}Props", last.ident, span = last.ident.span());
 
     let mut fields = Vec::new();
@@ -442,6 +606,60 @@ fn component_call(
         None => quote_spanned! {span=> #props_path::__cf_builder() },
     };
     Some(quote_spanned! {span=> #path(#builder #(#fields)* .__cf_build()) })
+}
+
+/// `<JsIsland>`: the build finds components by reading the source, so `src` (and `load`, which
+/// the loader reads) must be string literals, and `src` must name something it can bundle.
+fn check_js_island(element: &NodeElement<rstml::Infallible>, errors: &mut Vec<syn::Error>) {
+    let literal = |key: &str| {
+        element
+            .attributes()
+            .iter()
+            .find_map(|attribute| match attribute {
+                NodeAttribute::Attribute(attribute) if attribute.key.to_string() == key => {
+                    Some(match attribute.value() {
+                        Some(Expr::Lit(ExprLit {
+                            lit: Lit::Str(text),
+                            ..
+                        })) => Ok(text.clone()),
+                        _ => Err(attribute.key.span()),
+                    })
+                }
+                _ => None,
+            })
+    };
+    match literal("src") {
+        None => errors.push(syn::Error::new(
+            element.name().span(),
+            "a JsIsland needs `src`, the component it mounts: \
+             `src=\"package:Export\"` or `src=\"./js/File.jsx\"`",
+        )),
+        Some(Err(span)) => errors.push(syn::Error::new(
+            span,
+            "`src` must be a string literal: the build finds the components to bundle by \
+             reading the source",
+        )),
+        Some(Ok(src)) => {
+            if let Err(error) = coldforge_bridge::spec::parse(&src.value()) {
+                errors.push(syn::Error::new(src.span(), error));
+            }
+        }
+    }
+    match literal("load") {
+        Some(Err(span)) => errors.push(syn::Error::new(
+            span,
+            "`load` must be a string literal: \"now\", \"visible\", \"idle\" or \"interaction\"",
+        )),
+        Some(Ok(load))
+            if !["now", "visible", "idle", "interaction"].contains(&load.value().as_str()) =>
+        {
+            errors.push(syn::Error::new(
+                load.span(),
+                "`load` is \"now\", \"visible\", \"idle\" or \"interaction\"",
+            ));
+        }
+        _ => {}
+    }
 }
 
 /// The builder call for one prop. `action_form` says the component is `ActionForm`, whose

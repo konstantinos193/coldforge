@@ -43,11 +43,11 @@ async fn main() -> std::io::Result<()> {
     coldforge::serve(my_app::router()).await
 }"#;
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Going to production" title="Deploying" toc={TOC}
-            prev={Some((Route::DocsConfiguration, "Configuration"))}
+            prev={Some((Route::DocsEncryption, "Security and HTTPS"))}
             next={Some((Route::DocsCli, "CLI"))}>
             <p class="lede">
                 "A Coldforge app builds into a single executable. There is no Node and no asset "
@@ -97,6 +97,13 @@ fn page() -> View {
                 "always marks framework cookies " <code>"Secure"</code> "."
             </p>
             <Code lang={Lang::Plain} file="nginx" code={PROXY} />
+            <p>
+                "Or serve HTTPS directly: build with the " <code>"tls"</code> " feature and set "
+                <code>"COLDFORGE_TLS_CERT"</code> " and " <code>"COLDFORGE_TLS_KEY"</code>
+                " to PEM files. A renewed certificate is picked up without a restart: the files "
+                "are checked every minute, and on SIGHUP. A pair that does not fit is logged and "
+                "the current one kept."
+            </p>
 
             <h2 id="shutdown">"Restarts and shutdown"</h2>
             <p>
@@ -126,6 +133,12 @@ fn page() -> View {
                 <li>"Set " <code>"HOST"</code> " and " <code>"PORT"</code> " for your setup."</li>
                 <li>"Terminate TLS in front and configure a liveness probe."</li>
                 <li>"Install a tracing subscriber so errors reach your logs."</li>
+                <li>
+                    "Running several instances: enable the " <code>"redis"</code> " feature, set "
+                    <code>"COLDFORGE_REDIS_URL"</code> " and keep sessions in a "
+                    <code>"RedisStore"</code> ", so caches and sessions are shared. See "
+                    <a href={Route::DocsCaching}>"Caching and static pages"</a> "."
+                </li>
             </ul>
         </DocPage>
     }

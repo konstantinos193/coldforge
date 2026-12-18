@@ -20,9 +20,10 @@
 
 use std::path::Path;
 
-use proc_macro2::TokenStream;
 #[cfg(any(feature = "islands", test))]
-use {crate::conventions::sha256_hex, quote::quote};
+use crate::conventions::sha256_hex;
+use proc_macro2::TokenStream;
+use quote::quote;
 
 use crate::RouterError;
 
@@ -81,8 +82,7 @@ pub(crate) fn package(
 }
 
 /// An embedded, content-hashed file.
-#[cfg(any(feature = "islands", test))]
-fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
+pub(crate) fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
     let source = file.to_string_lossy();
     let etag = format!("W/\"{digest}\"");
     quote! {
@@ -91,6 +91,7 @@ fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
             bytes: include_bytes!(#source),
             etag: #etag,
             immutable: true,
+            hashed: None,
         }
     }
 }
@@ -292,9 +293,24 @@ fn boot(wasm_url: &str, names: &[&str]) -> String {
         .iter()
         .map(|name| format!("{name}: __cf_island_{name}"))
         .collect();
-    include_str!("boot.js")
+    without_comment_lines(include_str!("boot.js"))
         .replace("__CF_ISLANDS__", &table.join(", "))
         .replace("__CF_WASM_URL__", wasm_url)
+}
+
+/// `js` without its indentation, blank lines and lines that are only a comment: every visitor
+/// downloads the script, and its comments are a third of it gzipped. Only safe for a script
+/// with no string or template literal over several lines, as `boot.js`.
+#[cfg(any(feature = "islands", test))]
+fn without_comment_lines(js: &str) -> String {
+    js.lines()
+        .map(str::trim_start)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .fold(String::with_capacity(js.len()), |mut out, line| {
+            out.push_str(line);
+            out.push('\n');
+            out
+        })
 }
 
 /// The custom profile the islands build with, defined through the environment so the app's
@@ -646,7 +662,48 @@ mod wasm {
         optimize_with(&program, wasm, dir)
     }
 
+    /// The oldest binaryen whose `wasm-opt -Oz` keeps current Rust's wasm working: 108, which
+    /// Ubuntu ships, breaks its reference-typed function table and no island loads.
+    const WASM_OPT_MIN: u32 = 116;
+
+    /// The release number `wasm-opt --version` prints, as in `wasm-opt version 123 (version_123)`.
+    fn wasm_opt_version(output: &str) -> Option<u32> {
+        let rest = output.trim().strip_prefix("wasm-opt version ")?;
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..digits].parse().ok()
+    }
+
     fn optimize_with(program: &OsStr, wasm: Vec<u8>, dir: &Path) -> Vec<u8> {
+        let skipped = |problem: &str| {
+            println!(
+                "cargo:warning=wasm-opt skipped ({problem}); the islands are built without it"
+            );
+        };
+        match Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+        {
+            // Not installed: the usual case, and no reason to warn.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return wasm,
+            Err(error) => {
+                skipped(&error.to_string());
+                return wasm;
+            }
+            Ok(run) => match wasm_opt_version(&String::from_utf8_lossy(&run.stdout)) {
+                Some(version) if version >= WASM_OPT_MIN => {}
+                Some(version) => {
+                    skipped(&format!("version {version} is older than {WASM_OPT_MIN}"));
+                    return wasm;
+                }
+                None => {
+                    skipped("its version is unknown");
+                    return wasm;
+                }
+            },
+        }
         let input = dir.join("islands.bindgen.wasm");
         let output = dir.join("islands.opt.wasm");
         let _ = std::fs::remove_file(&output);
@@ -668,8 +725,6 @@ mod wasm {
             println!("cargo:warning=wasm-opt failed ({problem}); the islands are built without it");
         };
         match result {
-            // Not installed: the usual case, and no reason to warn.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => wasm,
             Err(error) => {
                 failed(&error.to_string());
                 wasm
@@ -840,24 +895,48 @@ pub fn run() -> String {
             let wasm = b"\0asm-unoptimized".to_vec();
             let work = dir.path().join("work");
 
-            // Called as `wasm-opt -Oz <input> -o <output>`.
+            // Asked `wasm-opt --version`, then called as `wasm-opt -Oz <input> -o <output>`.
+            let version =
+                r#"[ "$1" = --version ] && echo 'wasm-opt version 123 (version_123)' && exit"#;
             let shrink = script(
                 "shrink",
-                r#"[ "$1" = -Oz ] && [ -f "$2" ] && printf small > "$4""#,
+                &format!(r#"{version}; [ "$1" = -Oz ] && [ -f "$2" ] && printf small > "$4""#),
             );
             assert_eq!(
                 optimize_with(shrink.as_os_str(), wasm.clone(), &work),
                 b"small"
             );
 
-            let fail = script("fail", "echo 'unknown feature' >&2; exit 1");
+            let fail = script(
+                "fail",
+                &format!("{version}\necho 'unknown feature' >&2; exit 1"),
+            );
             assert_eq!(optimize_with(fail.as_os_str(), wasm.clone(), &work), wasm);
 
             let grow = script(
                 "grow",
-                r#"printf 'a much larger output than before' > "$4""#,
+                &format!(r#"{version}; printf 'a much larger output than before' > "$4""#),
             );
             assert_eq!(optimize_with(grow.as_os_str(), wasm.clone(), &work), wasm);
+
+            // Binaryen 108 would shrink the wasm, and break it.
+            let old = script(
+                "old",
+                r#"[ "$1" = --version ] && echo 'wasm-opt version 108' && exit
+printf small > "$4""#,
+            );
+            assert_eq!(optimize_with(old.as_os_str(), wasm.clone(), &work), wasm);
+        }
+
+        #[test]
+        fn reads_the_wasm_opt_release() {
+            assert_eq!(
+                wasm_opt_version("wasm-opt version 123 (version_123)\n"),
+                Some(123)
+            );
+            assert_eq!(wasm_opt_version("wasm-opt version 108"), Some(108));
+            assert_eq!(wasm_opt_version("wasm-opt version 124-dev"), Some(124));
+            assert_eq!(wasm_opt_version("something else"), None);
         }
     }
 }
@@ -873,6 +952,32 @@ mod tests {
                         export function other() {}\n\
                         async function __wbg_init(module_or_path) {}\n\
                         export default __wbg_init;";
+
+    #[test]
+    fn the_islands_script_ships_without_its_comments() {
+        assert_eq!(
+            without_comment_lines(
+                "// Start.\n  const a = 1; // kept\n\n    // gone\n  f(\"//x\");\n"
+            ),
+            "const a = 1; // kept\nf(\"//x\");\n"
+        );
+        let script = boot("/_cf/islands.wasm", &["Counter"]);
+        assert!(script.contains("Counter: __cf_island_Counter"));
+        assert!(
+            script
+                .lines()
+                .all(|line| !line.trim_start().starts_with("//"))
+        );
+        // No literal in boot.js spans lines, which stripping could change.
+        for (number, line) in include_str!("boot.js").lines().enumerate() {
+            assert!(
+                line.matches('`').count() % 2 == 0,
+                "line {}: {line}",
+                number + 1
+            );
+            assert!(!line.ends_with('\\'), "line {}: {line}", number + 1);
+        }
+    }
 
     #[test]
     fn finds_the_islands_the_glue_exports() {

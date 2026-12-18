@@ -63,11 +63,11 @@ assert_eq!(reply.status, StatusCode::SEE_OTHER);"#;
 
 const RUN: &str = "cargo test -p my_app";
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Testing" toc={TOC}
-            prev={Some((Route::DocsSessions, "Sessions"))}
+            prev={Some((Route::DocsCaching, "Caching and static pages"))}
             next={Some((Route::DocsConfiguration, "Configuration"))}>
             <p class="lede">
                 "The generated " <code>"router()"</code> " is a normal Axum router, so tests send "

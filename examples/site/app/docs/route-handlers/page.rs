@@ -46,7 +46,7 @@ GET  /api/health  app/api/health/route.rs";
 
 const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "options"];
 
-#[page]
+#[page(static)]
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Route handlers" toc={TOC}

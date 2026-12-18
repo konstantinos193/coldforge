@@ -24,6 +24,14 @@ use crate::http::ProductionLimits;
 /// address is `127.0.0.1:3000`. Production mode requires `COLDFORGE_SECRET` and always adds `Secure`
 /// to framework cookies.
 ///
+/// With `COLDFORGE_REDIS_URL` (the `redis` feature), every instance shares the page cache and
+/// [`shared_cached`](crate::cache::shared_cached) values through that Redis, and
+/// `revalidate_tag` reaches them all.
+///
+/// With `COLDFORGE_PRERENDER` set to a folder, it serves nothing: it renders the static pages
+/// and writes them there with the app's embedded files, then returns. `coldforge build
+/// --prerender <dir>` runs it.
+///
 /// With `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY` (paths to a PEM certificate chain and
 /// private key) it serves HTTPS instead, accepting hybrid post-quantum key exchange
 /// (X25519MLKEM768), which current browsers choose. That needs the `tls` feature, which adds the
@@ -38,9 +46,14 @@ use crate::http::ProductionLimits;
 pub async fn serve(router: Router) -> io::Result<()> {
     let config = ServerConfig::load(Path::new("."))?;
     crate::csrf::initialize_key(config.is_production())?;
-    let router = router.layer(Extension(crate::multipart::UploadLimit(
-        config.max_upload_bytes,
-    )));
+    let router = router
+        .layer(Extension(crate::multipart::UploadLimit(
+            config.max_upload_bytes,
+        )))
+        .layer(Extension(crate::rate_limit::Limiters::new(
+            config.rate_limits,
+        )))
+        .layer(Extension(config.streaming));
     let router = if config.is_production() {
         router
             .layer(Extension(Mode::Production))
@@ -55,16 +68,31 @@ pub async fn serve(router: Router) -> io::Result<()> {
     crate::client_ip::trusted_proxies()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
 
+    // Several instances share the cache, and revalidate it together, through Redis.
+    redis_cache().await?;
+
+    // `coldforge build --prerender <dir>`: write the static pages and files, then stop.
+    if let Some(dir) = std::env::var_os("COLDFORGE_PRERENDER") {
+        return crate::cache::export(&router, Path::new(&dir)).await;
+    }
+
     let tls = tls_paths()?;
     #[cfg(feature = "tls")]
     let tls = match tls {
-        Some((cert, key)) => Some(crate::tls::config(cert.as_ref(), key.as_ref())?),
+        Some((cert, key)) => {
+            let certificates =
+                Arc::new(crate::tls::Certificates::load(cert.as_ref(), key.as_ref())?);
+            let config = certificates.server_config()?;
+            // Renewed certificates are picked up without a restart.
+            tokio::spawn(certificates.watch());
+            Some(config)
+        }
         None => None,
     };
 
     let listener = TcpListener::bind(config.address()).await?;
     // Static pages are rendered once the port is ours, before the first request is taken.
-    crate::cache::prerender(&router).await;
+    let _ = crate::cache::prerender(&router).await;
     let address = listener.local_addr()?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     tracing::info!(%address, scheme, "coldforge listening");
@@ -108,6 +136,34 @@ async fn drain(
             tracing::warn!(timeout_seconds = timeout.as_secs(), "shutdown timed out");
             Ok(())
         }
+    }
+}
+
+/// Connect the cache to the Redis `COLDFORGE_REDIS_URL` names, if it names one.
+async fn redis_cache() -> io::Result<()> {
+    let Some(url) = std::env::var_os("COLDFORGE_REDIS_URL").filter(|url| !url.is_empty()) else {
+        return Ok(());
+    };
+    #[cfg(feature = "redis")]
+    {
+        let url = url.into_string().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "COLDFORGE_REDIS_URL is not UTF-8",
+            )
+        })?;
+        crate::cache::connect_redis(&url).await?;
+        tracing::info!("cache shared through Redis");
+        Ok(())
+    }
+    #[cfg(not(feature = "redis"))]
+    {
+        let _ = url;
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "COLDFORGE_REDIS_URL is set but this build has no Redis: enable the `redis` feature \
+             of the `coldforge` crate, or unset it",
+        ))
     }
 }
 

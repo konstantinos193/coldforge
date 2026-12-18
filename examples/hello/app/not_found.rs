@@ -10,9 +10,10 @@ pub fn metadata() -> Metadata {
 }
 
 #[page]
-async fn page() -> View {
+async fn page(error: PageError) -> View {
     view! {
         <h1>"Page not found"</h1>
-        <p>"Nothing lives at this address. " <a href={Route::Home}>"Go home"</a></p>
+        <p>"Nothing lives at " <code class="url">{error.url().to_owned()}</code> ". "
+            <a href={Route::Home}>"Go home"</a></p>
     }
 }

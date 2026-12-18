@@ -2,6 +2,7 @@
 
 mod cargo;
 mod dev;
+mod hot;
 mod new;
 
 use std::ffi::OsString;
@@ -14,17 +15,22 @@ const USAGE: &str = "\
 Usage: coldforge <command> [arguments]
 
 Commands:
-  new <path> [--islands] [--db sqlite] [--git | --coldforge-path <dir>]
+  new <path> [--islands] [--js] [--db sqlite] [--git | --coldforge-path <dir>]
                                        Create a project. It depends on Coldforge from crates.io,
                                        at this command's version; with --git, on the GitHub
                                        repository; with --coldforge-path, on a local checkout's
                                        crates/coldforge folder. --islands adds an islands/
-                                       crate with a counter that runs in the browser. With
-                                       --db sqlite, the project also has sqlx, a migrations/
-                                       folder and the connection pool in application state.
+                                       crate with a counter that runs in the browser, and --js
+                                       a package.json with Preact and esbuild and a component
+                                       mounted with <JsIsland>. With --db sqlite, the project
+                                       also has sqlx, a migrations/ folder and the connection
+                                       pool in application state.
   dev [dir] [--bin <name>]             Run the app, rebuild when a file changes, and reload the
                                        browser.
-  build [dir] [--bin <name>]           Build the release binary, with every asset inside.
+  build [dir] [--bin <name>] [--prerender <out>]
+                                       Build the release binary, with every asset inside.
+                                       --prerender also writes the static pages and files to
+                                       <out>, for a CDN.
   start [dir] [--bin <name>]           Build the release binary, then run it.
   routes [dir]                         Print the pages, handlers and actions found in app/.
 
@@ -33,12 +39,13 @@ default 127.0.0.1:3000. With several binaries, --bin names the server; without i
 package's `default-run` does. Run `coldforge <command> --help` for one command.";
 
 const NEW_USAGE: &str =
-    "Usage: coldforge new <path> [--islands] [--db sqlite] [--git | --coldforge-path <dir>]
+    "Usage: coldforge new <path> [--islands] [--js] [--db sqlite] [--git | --coldforge-path <dir>]
 
 Create a project in <path>, named after its last folder. It depends on Coldforge from
 crates.io at this command's version; with --git, on the GitHub repository; with
 --coldforge-path, on a local checkout's crates/coldforge folder (not both).
   --islands     add an islands/ crate with a counter that runs in the browser
+  --js          add a package.json (Preact, esbuild) and a component mounted with <JsIsland>
   --db sqlite   add sqlx, a migrations/ folder and the connection pool in application state";
 
 const DEV_USAGE: &str = "Usage: coldforge dev [dir] [--bin <name>]
@@ -46,10 +53,12 @@ const DEV_USAGE: &str = "Usage: coldforge dev [dir] [--bin <name>]
 Run the app in [dir] (by default the current folder), rebuild when a file changes, and reload
 the browser. --bin names the server binary when the package has several.";
 
-const BUILD_USAGE: &str = "Usage: coldforge build [dir] [--bin <name>]
+const BUILD_USAGE: &str = "Usage: coldforge build [dir] [--bin <name>] [--prerender <out>]
 
 Build the release binary of the app in [dir], with every asset inside. --bin names the server
-binary when the package has several.";
+binary when the package has several. --prerender runs it once to render the static pages
+(#[page(static)], and the URLs a static page's params lists) and write them to <out> as HTML
+files, with every embedded file, for a CDN or any static host.";
 
 const START_USAGE: &str = "Usage: coldforge start [dir] [--bin <name>]
 
@@ -102,10 +111,34 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "build" => {
+            let (rest, prerender) = prerender_dir(&rest, BUILD_USAGE)?;
             let target = target(&rest, BUILD_USAGE)?;
             let project = absolute(&target.dir)?;
-            let executable = release(&project, target.bin.as_deref())?;
+            let (executable, sizes) =
+                cargo::build_with_sizes(&project, Profile::Release, target.bin.as_deref())
+                    .map_err(|error| error.to_string())?;
+            if !sizes.is_empty() {
+                // What each npm component costs a page that shows it, shared chunks included.
+                print!("{}", cargo::sizes_table(&sizes));
+            }
             println!("coldforge: built {}", executable.display());
+            if let Some(out) = prerender {
+                let out = if out.is_absolute() {
+                    out
+                } else {
+                    std::env::current_dir()
+                        .map_err(|error| format!("cannot read the current folder: {error}"))?
+                        .join(out)
+                };
+                let status = std::process::Command::new(&executable)
+                    .current_dir(&project)
+                    .env("COLDFORGE_PRERENDER", &out)
+                    .status()
+                    .map_err(|error| format!("cannot run {}: {error}", executable.display()))?;
+                if !status.success() {
+                    return Err(format!("prerendering into {} failed", out.display()));
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "start" => {
@@ -134,6 +167,30 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode, String> {
         }
         other => Err(format!("unknown command `{other}`; run `coldforge --help`")),
     }
+}
+
+/// Take `--prerender <out>` out of `build`'s arguments.
+fn prerender_dir(
+    args: &[OsString],
+    usage: &str,
+) -> Result<(Vec<OsString>, Option<PathBuf>), String> {
+    let mut rest = Vec::new();
+    let mut out = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--prerender" {
+            let dir = args
+                .next()
+                .filter(|dir| !dir.to_string_lossy().starts_with('-'));
+            match (dir, &out) {
+                (Some(dir), None) => out = Some(PathBuf::from(dir)),
+                _ => return Err(usage.to_owned()),
+            }
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok((rest, out))
 }
 
 /// The arguments of `dev`, `build` and `start`: the project folder and the binary to run.
@@ -191,18 +248,20 @@ fn release(project: &Path, bin: Option<&str>) -> Result<PathBuf, String> {
 }
 
 fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str =
-        "Usage: coldforge new <path> [--islands] [--db sqlite] [--git | --coldforge-path <dir>]";
+    const USAGE: &str = "Usage: coldforge new <path> [--islands] [--js] [--db sqlite] [--git | --coldforge-path <dir>]";
     const BOTH: &str = "--git and --coldforge-path each choose where Coldforge comes from; \
                         pass only one of them, once";
     let mut path = None;
     let mut source = None;
     let mut template = new::Template::Basic;
     let mut database = None;
+    let mut js = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--islands" {
             template = new::Template::Islands;
+        } else if arg == "--js" {
+            js = true;
         } else if arg == "--git" {
             if source.replace(new::Source::Git).is_some() {
                 return Err(BOTH.to_owned());
@@ -226,15 +285,20 @@ fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
     }
     let path = path.ok_or(USAGE)?;
     let source = source.unwrap_or(new::Source::Registry);
-    new::create(&path, &source, template, database)?;
+    new::create(&path, &source, template, database, js)?;
     let wasm = match template {
         new::Template::Basic => "",
         new::Template::Islands => {
             "  rustup target add wasm32-unknown-unknown   # once, for islands\n"
         }
     };
+    let npm = if js {
+        "  npm install                                # the npm packages, once\n"
+    } else {
+        ""
+    };
     println!(
-        "Created {}. Next:\n\n  cd {}\n{wasm}  coldforge dev\n\nThen open http://127.0.0.1:3000",
+        "Created {}. Next:\n\n  cd {}\n{wasm}{npm}  coldforge dev\n\nThen open http://127.0.0.1:3000",
         path.display(),
         path.display()
     );
@@ -254,6 +318,26 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_takes_a_prerender_folder() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        let (rest, out) = prerender_dir(
+            &args(&["app", "--prerender", "dist", "--bin", "web"]),
+            "usage",
+        )
+        .unwrap();
+        assert_eq!(rest, args(&["app", "--bin", "web"]));
+        assert_eq!(out, Some(PathBuf::from("dist")));
+        assert_eq!(prerender_dir(&args(&["app"]), "usage").unwrap().1, None);
+        for bad in [
+            &["--prerender"][..],
+            &["--prerender", "--bin"],
+            &["--prerender", "a", "--prerender", "b"],
+        ] {
+            assert_eq!(prerender_dir(&args(bad), "usage").unwrap_err(), "usage");
+        }
+    }
 
     #[test]
     fn verbatim_drive_paths_lose_their_prefix() {
