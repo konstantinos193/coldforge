@@ -20,7 +20,8 @@ const __cf_waiting = new Set();
 const __cf_start = (island) =>
   __cf_ready().then(
     () => {
-      if (!__cf_started.has(island)) {
+      // An island a page swap removed while the wasm loaded stays unstarted.
+      if (!__cf_started.has(island) && island.isConnected) {
         __cf_started.add(island);
         const start = __cf_islands[island.dataset.cf];
         if (start) {
@@ -242,7 +243,9 @@ const __cf_set = (el, name, value) =>
 // Where and how the submission goes: the submitter's `formaction`, `formenctype` and
 // `formtarget` win over the form's own.
 const __cf_target = (form, submitter) => {
-  const by = (attr) => submitter && submitter.hasAttribute(attr) && __cf_attr(submitter, attr);
+  // `false` when there is no submitter (`requestSubmit()`, implicit submission) or it does not
+  // override the form.
+  const by = (attr) => (submitter && submitter.hasAttribute(attr) ? __cf_attr(submitter, attr) : false);
   return {
     action: by("formaction") === false ? __cf_get(form, "action") : submitter.formAction,
     enctype: by("formenctype") === false ? __cf_get(form, "enctype") : submitter.formEnctype,

@@ -274,6 +274,37 @@ try {
     await page.close();
   });
 
+  // A form submitted without a submitter (`requestSubmit()`, implicit submission) is enhanced
+  // with its own action.
+  await check("no submitter", async () => {
+    pages.set("/bare", html({ body: '<form method="post" action="/save" data-cf-form><input name="q" value="x"></form>' }));
+    pages.set("/done", html({ body: "<p id=t>done</p>" }));
+    destination = "/done";
+    const { page, problems } = await open("/bare");
+    await page.evaluate(() => document.querySelector("form").requestSubmit());
+    await page.waitForFunction(() => document.getElementById("t")?.textContent === "done");
+    assert.ok(await sameDocument(page), "the form was not enhanced");
+    assert.deepEqual(posts, [{ path: "/save", body: "q=x" }]);
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
+  // An island a page swap removes while the wasm is still loading never starts.
+  await check("#89 removed while loading", async () => {
+    pages.set("/slow", html({ body: island("gone") + form("") }));
+    pages.set("/done", html({ body: "<p id=t>done</p>" }));
+    destination = "/done";
+    const { page, problems, log } = await open("/slow", { delay: 800 });
+    await page.click("#send");
+    await page.waitForFunction(() => document.getElementById("t")?.textContent === "done");
+    await page.waitForFunction(() => window.__cf_log.loads === 1);
+    await page.waitForTimeout(1200);
+    const seen = await log();
+    assert.deepEqual(seen.mounted, [], "a removed island started");
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
   if (failed.length) {
     process.exitCode = 1;
     console.error(`boot: ${failed.length} failed`);
