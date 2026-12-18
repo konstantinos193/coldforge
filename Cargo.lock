@@ -256,7 +256,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "coldforge"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "axum",
  "coldforge-island",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-bridge"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge-bridge",
  "flate2",
@@ -286,11 +286,11 @@ dependencies = [
 
 [[package]]
 name = "coldforge-cache"
-version = "0.0.8"
+version = "0.0.9"
 
 [[package]]
 name = "coldforge-cli"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge-markup",
  "coldforge-router",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-island"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge-view",
  "js-sys",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-macros"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge-bridge",
  "coldforge-markup",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-markup"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge-bridge",
  "proc-macro2",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-pipeline-tests"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge",
  "futures-util",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-router"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge-bridge",
  "proc-macro2",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-security-tests"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge",
  "serde",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-server"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "coldforge-view"
-version = "0.0.8"
+version = "0.0.9"
 
 [[package]]
 name = "combine"
@@ -788,7 +788,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge",
  "futures-util",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "hello-islands"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge",
  "serde",
@@ -1629,7 +1629,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "site"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "coldforge",
  "tempfile",
