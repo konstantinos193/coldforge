@@ -370,10 +370,20 @@ impl Session {
         now: u64,
         store: &Sessions,
     ) -> Result<(), Error> {
-        let (write, retired, record, cookie, secure) = {
+        let (write, retired, emptied, record, cookie, secure) = {
             let mut inner = self.lock_quiet();
             let write = decide(&mut inner, response, now);
             let retired = inner.retired.take();
+            // Emptied (its last value removed, its last flash read): the cookie goes, and so
+            // must the record, or the old cookie would bring the removed values back.
+            let emptied = match write {
+                Write::Remove => inner
+                    .stored
+                    .sid
+                    .take()
+                    .filter(|sid| retired.as_ref() != Some(sid)),
+                _ => None,
+            };
             let mut record = None;
             let mut cookie = None;
             if matches!(write, Write::Seal) {
@@ -400,11 +410,11 @@ impl Session {
                     ..Stored::default()
                 });
             }
-            (write, retired, record, cookie, inner.secure)
+            (write, retired, emptied, record, cookie, inner.secure)
         };
         let failed = |error: io::Error| Error::internal(format!("session store: {error}"));
-        if let Some(retired) = retired {
-            store.0.delete(&retired).await.map_err(failed)?;
+        for gone in [retired, emptied].into_iter().flatten() {
+            store.0.delete(&gone).await.map_err(failed)?;
         }
         match write {
             Write::Nothing => Ok(()),
@@ -1152,11 +1162,17 @@ mod tests {
             session.clear();
             "bye"
         }
+        async fn forget(session: Session) -> &'static str {
+            session.remove::<i32>("user_id");
+            session.remove::<String>("big");
+            "forgotten"
+        }
         let sessions = Sessions::new(MemoryStore::new());
         let app = Router::new()
             .route("/in", get(sign_in))
             .route("/me", get(whoami))
             .route("/out", get(sign_out))
+            .route("/forget", get(forget))
             .layer(axum::middleware::from_fn(layer))
             .layer(axum::Extension(sessions.clone()));
         let get = |path: &str, cookie: Option<&str>| {
@@ -1217,6 +1233,25 @@ mod tests {
         let id = body(response).await;
         get("/out", Some(&cookie)).await.unwrap();
         assert!(sessions.0.load(&id).await.unwrap().is_none());
+
+        // Removing the last values deletes the record too: the old cookie brings none back.
+        let response = get("/in", None).await.unwrap();
+        let cookie = pair(
+            all_set_cookies(&response)
+                .iter()
+                .find(|cookie| cookie.starts_with("cf_session="))
+                .unwrap(),
+        );
+        let id = body(response).await;
+        let response = get("/forget", Some(&cookie)).await.unwrap();
+        assert!(
+            all_set_cookies(&response)
+                .iter()
+                .any(|cookie| cookie.starts_with("cf_session=;")),
+            "the cookie is removed"
+        );
+        assert!(sessions.0.load(&id).await.unwrap().is_none());
+        assert_eq!(body(get("/me", Some(&cookie)).await.unwrap()).await, "None");
     }
 
     #[tokio::test]

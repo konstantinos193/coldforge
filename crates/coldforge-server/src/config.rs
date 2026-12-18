@@ -72,7 +72,7 @@ struct ConfigFile {
     /// Read at build time (`tailwind`, the Tailwind CLI), not by the server.
     #[serde(rename = "styles")]
     _styles: FileStyles,
-    /// Read at build time (`framework`, `esbuild`), by the npm bridge.
+    /// Read at build time (`framework`, `esbuild`, `budget_kb`), by the npm bridge.
     #[serde(rename = "js")]
     _js: FileJs,
     rate_limit: FileRateLimit,
@@ -86,6 +86,8 @@ struct FileJs {
     _framework: Option<String>,
     #[serde(rename = "esbuild")]
     _esbuild: Option<String>,
+    #[serde(rename = "budget_kb")]
+    _budget_kb: Option<u64>,
 }
 
 /// `[rate_limit]`: per-client limits on action posts and `route.rs` handlers.
@@ -385,7 +387,8 @@ tailwnd = \"x\""
         let file = toml::from_str::<ConfigFile>(
             "[js]
 framework = \"react\"
-esbuild = \"bin/esbuild\"",
+esbuild = \"bin/esbuild\"
+budget_kb = 150",
         )
         .unwrap();
         assert_eq!(file.server.port, 3000);

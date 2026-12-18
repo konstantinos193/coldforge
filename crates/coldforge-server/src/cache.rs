@@ -462,7 +462,7 @@ struct PageRecord {
 
 /// A page as stored: everything but what belongs to one request.
 #[derive(Debug)]
-struct StoredPage {
+pub(crate) struct StoredPage {
     status: StatusCode,
     headers: HeaderMap,
     body: String,
@@ -930,8 +930,13 @@ async fn prerender_urls() -> Vec<String> {
 
 /// Render every page [`prerender_on_start`] noted through `router`, which keeps them: its first
 /// visitors get the copy. A page that fails is only logged, and renders on its first visit.
-/// Returns the URLs kept, then those that were not.
-pub(crate) async fn prerender(router: &axum::Router) -> (Vec<String>, Vec<String>) {
+/// Returns the pages kept, each with the copy it rendered, then the URLs that were not.
+///
+/// The copies are taken as each page renders, since the cache is bounded: a site larger than
+/// it evicts early pages while later ones render, and an export must still write them.
+pub(crate) async fn prerender(
+    router: &axum::Router,
+) -> (Vec<(String, Arc<StoredPage>)>, Vec<String>) {
     use tower::ServiceExt;
     let urls = prerender_urls().await;
     let renders = urls.into_iter().map(|url| {
@@ -944,9 +949,9 @@ pub(crate) async fn prerender(router: &axum::Router) -> (Vec<String>, Vec<String
             };
             let Ok(response) = router.oneshot(request).await;
             let status = response.status();
-            if stored_page(&STORE, &format!("page:{url}")).is_some() {
+            if let Some((page, _)) = stored_page(&STORE, &format!("page:{url}")) {
                 tracing::info!(url, "static page rendered");
-                Ok(url)
+                Ok((url, page))
             } else {
                 tracing::warn!(
                     url,
@@ -961,7 +966,7 @@ pub(crate) async fn prerender(router: &axum::Router) -> (Vec<String>, Vec<String
     let mut failed = Vec::new();
     for result in futures_util::future::join_all(renders).await {
         match result {
-            Ok(url) => kept.push(url),
+            Ok(page) => kept.push(page),
             Err(url) => failed.push(url),
         }
     }
@@ -1019,10 +1024,8 @@ pub(crate) async fn export(router: &axum::Router, dir: &std::path::Path) -> std:
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     };
     let mut pages = 0;
-    for url in &kept {
-        let Some((page, _)) = stored_page(&STORE, &format!("page:{url}")) else {
-            continue;
-        };
+    for (url, page) in &kept {
+        let url = url.as_str();
         if page.body.contains(FIELDS_MARK) {
             tracing::warn!(
                 url,
@@ -1302,6 +1305,17 @@ mod tests {
                 .route("/prerendered", get(counted).layer(STATIC))
                 .route("/prerendered/{id}", get(counted).layer(STATIC))
                 .route("/prerendered-form", get(counted).layer(STATIC))
+                // Evicts another static page from the cache while it renders, as a site larger
+                // than the cache would.
+                .route(
+                    "/prerendered-evicts",
+                    get(|request: Request| async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        lock(&STORE.entries).remove("page:/prerendered/1");
+                        counted(request).await
+                    })
+                    .layer(STATIC),
+                )
                 .route(
                     "/vanishing",
                     get(|request| switchable(&VANISHING, request)).layer(cache),
@@ -1541,7 +1555,12 @@ mod tests {
             ]
         );
         let (kept, failed) = prerender(&app).await;
-        assert_eq!(kept.len(), 4, "{kept:?}");
+        assert_eq!(
+            kept.len(),
+            4,
+            "{:?}",
+            kept.iter().map(|(url, _)| url).collect::<Vec<_>>()
+        );
         assert!(failed.is_empty(), "{failed:?}");
         for url in ["/prerendered", "/prerendered/1"] {
             let first = get_page(&app, url).await;
@@ -1562,6 +1581,19 @@ mod tests {
         assert!(!dir.path().join("prerendered-form").exists());
         assert_eq!(read("images/logo.svg"), "<svg/>");
         assert_eq!(read("images/logo.0123456789abcdef.svg"), "<svg/>");
+
+        // A page the cache evicts before the export is written is still exported.
+        prerender_on_start(
+            &[
+                ("/prerendered/{id}", STATIC.0, Some(listed_rooms)),
+                ("/prerendered-evicts", STATIC.0, None),
+            ],
+            &[],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        export(&app, dir.path()).await.unwrap();
+        assert!(dir.path().join("prerendered/1/index.html").exists());
+        assert!(dir.path().join("prerendered-evicts/index.html").exists());
     }
 
     #[test]
