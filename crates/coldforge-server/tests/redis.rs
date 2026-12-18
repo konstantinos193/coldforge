@@ -70,6 +70,11 @@ async fn page(request: Request) -> String {
     format!("<p>{} render {n}</p>", request.uri().path())
 }
 
+/// A page that was there, until it was deleted.
+async fn deleted() -> (StatusCode, &'static str) {
+    (StatusCode::NOT_FOUND, "<p>gone</p>")
+}
+
 fn app() -> Router {
     let cached = PageCacheLayer(Some(PageCache {
         revalidate: Some(Duration::from_secs(60)),
@@ -78,7 +83,8 @@ fn app() -> Router {
     coldforge_server::http_layers(
         Router::new()
             .route("/rooms", get(page).layer(cached))
-            .route("/other", get(page).layer(cached)),
+            .route("/other", get(page).layer(cached))
+            .route("/deleted", get(deleted).layer(cached)),
     )
 }
 
@@ -271,4 +277,27 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
     let worked: Result<u8, &str> =
         cache::try_shared_cached("flaky", &[], minute, || async { Ok(4) }).await;
     assert_eq!(worked, Ok(4));
+
+    // A page that renders again to a 404 leaves Redis too, so no instance serves the old copy.
+    let version: u64 = redis::cmd("GET")
+        .arg("cf:tag:rooms")
+        .query_async(&mut other)
+        .await
+        .unwrap();
+    redis::cmd("SET")
+        .arg("cf:page:/deleted")
+        .arg(envelope(vec![version]))
+        .query_async::<()>(&mut other)
+        .await
+        .unwrap();
+    assert_eq!(visit("/deleted").await.0, "stale");
+    eventually(async || {
+        let kept: Option<String> = redis::cmd("GET")
+            .arg("cf:page:/deleted")
+            .query_async(&mut other)
+            .await
+            .unwrap();
+        kept.is_none()
+    })
+    .await;
 }
