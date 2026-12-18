@@ -119,9 +119,9 @@ pub mod __private {
             Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
             IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer, PageError,
             Rendering, StaticAsset, Stylesheets, UrlPattern, assert_mounted, extract_metadata,
-            fallback_response, finish_loading_page, finish_page, http_layers, prerender_on_start,
-            respond, respond_with_metadata, run_action, same_name, static_response, tower,
-            trace_routes,
+            fallback_response, finish_loading_page, finish_page, http_layers, limit_handler,
+            prerender_on_start, respond, respond_with_metadata, run_action, same_name,
+            static_response, tower, trace_routes,
         },
         tokio,
     };

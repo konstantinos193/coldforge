@@ -157,7 +157,7 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 
 - HTTPS with the `tls` feature: rustls with hybrid `X25519MLKEM768` key exchange (RFC 10024), which current browsers choose. Behind a proxy, Coldforge serves plain HTTP.
 - A `Content-Security-Policy` with a per-response nonce (take `CspNonce` for your own inline scripts), `nosniff`, `X-Frame-Options`, `Referrer-Policy` and HSTS over HTTPS.
-- Connection timeouts, header size limits and a per-visitor rate limit on actions. The plain HTTP port speaks HTTP/1.1 only; HTTP/2 comes with HTTPS, with Rapid Reset protection and an idle timeout.
+- Connection timeouts, header size limits and a per-visitor rate limit on actions, and on `route.rs` handlers if you turn it on (`[rate_limit]` in `coldforge.toml`). The plain HTTP port speaks HTTP/1.1 only; HTTP/2 comes with HTTPS, with Rapid Reset protection and an idle timeout.
 - CSRF refuses posts the browser marks cross-site or same-site, and over HTTPS the CSRF and session cookies carry the `__Host-` prefix, so a sibling subdomain cannot plant them.
 - `view!` escapes everything, writes `javascript:` URLs in dynamic `href`, `src` and `action` values as `about:blank#blocked`, and refuses dynamic content inside `<script>` and `<style>` at compile time.
 - `app/middleware.rs` also guards the page a failed action shows again, SVG files from `public/` are sandboxed, and error answers are never cached.

@@ -1,8 +1,12 @@
-//! A per-client limit on action posts, against password guessing and form spam.
+//! A per-client limit on action posts and, when enabled, on `route.rs` handlers: against password
+//! guessing, form spam and API scraping.
 //!
-//! Every client gets a bucket of [`BURST`] posts that refills at [`PER_SECOND`]. A post finding it
-//! empty answers `429 Too Many Requests` with `Retry-After`, before the body is read or the
-//! action runs. Pages and `route.rs` handlers are not limited.
+//! Every client gets a bucket of [`BURST`] posts that refills at [`PER_SECOND`], unless
+//! `[rate_limit]` in `coldforge.toml` (or `COLDFORGE_ACTION_BURST` and
+//! `COLDFORGE_ACTION_PER_SECOND`) says otherwise. A post finding it empty answers
+//! `429 Too Many Requests` with `Retry-After`, before the body is read or the action runs.
+//! `route.rs` handlers get a bucket of their own when `handler_burst` (`COLDFORGE_HANDLER_BURST`)
+//! is above 0; it is 0, off, by default. Pages are not limited.
 //!
 //! Clients are told apart by [`ClientIp`](crate::ClientIp). IPv6 addresses count per `/64`, the
 //! block a single household or server usually gets, so rotating through it does not help. The
@@ -12,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::Request;
@@ -29,6 +33,40 @@ pub(crate) const MAX_CLIENTS: usize = 100_000;
 
 /// Where actions are mounted (see [`Action::PATH`](crate::Action::PATH)).
 const ACTION_PREFIX: &str = "/_cf/action/";
+
+/// A burst and the rate it refills at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Limit {
+    pub(crate) burst: f64,
+    pub(crate) per_second: f64,
+}
+
+/// The limits `serve()` loaded: `None` is off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RateLimits {
+    pub(crate) actions: Option<Limit>,
+    pub(crate) handlers: Option<Limit>,
+}
+
+/// The configured limiters, handed to requests by `serve()`. A router used without it (in tests)
+/// limits actions with the defaults and leaves handlers alone.
+#[derive(Clone, Debug)]
+pub(crate) struct Limiters {
+    actions: Option<Arc<Limiter>>,
+    handlers: Option<Arc<Limiter>>,
+}
+
+impl Limiters {
+    pub(crate) fn new(limits: RateLimits) -> Self {
+        let make = |limit: Option<Limit>| {
+            limit.map(|limit| Arc::new(Limiter::new(limit.burst, limit.per_second, MAX_CLIENTS)))
+        };
+        Self {
+            actions: make(limits.actions),
+            handlers: make(limits.handlers),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
@@ -113,10 +151,31 @@ fn limiter() -> &'static Limiter {
 
 /// The middleware: limit `POST /_cf/action/...` per client.
 pub(crate) async fn layer(request: Request, next: Next) -> Response {
-    if request.method() == Method::POST
-        && request.uri().path().starts_with(ACTION_PREFIX)
+    if request.method() == Method::POST && request.uri().path().starts_with(ACTION_PREFIX) {
+        let configured = request.extensions().get::<Limiters>();
+        let limiter = match configured {
+            Some(limiters) => limiters.actions.as_deref(),
+            None => Some(limiter()),
+        };
+        if let Some(limiter) = limiter
+            && let Some(ip) = crate::client_ip::client_ip(request.headers(), request.extensions())
+            && let Err(wait) = limiter.check(ip, Instant::now())
+        {
+            return too_many(wait);
+        }
+    }
+    next.run(request).await
+}
+
+/// The middleware on every `route.rs` handler: limit it per client when `serve()` was told to.
+#[doc(hidden)]
+pub async fn handler_layer(request: Request, next: Next) -> Response {
+    if let Some(limiter) = request
+        .extensions()
+        .get::<Limiters>()
+        .and_then(|limiters| limiters.handlers.as_deref())
         && let Some(ip) = crate::client_ip::client_ip(request.headers(), request.extensions())
-        && let Err(wait) = limiter().check(ip, Instant::now())
+        && let Err(wait) = limiter.check(ip, Instant::now())
     {
         return too_many(wait);
     }
@@ -127,7 +186,7 @@ fn too_many(wait: Duration) -> Response {
     let seconds = wait.as_secs().max(1);
     let mut response = (
         StatusCode::TOO_MANY_REQUESTS,
-        "Too many submissions. Wait a moment and try again.",
+        "Too many requests. Wait a moment and try again.",
     )
         .into_response();
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
@@ -239,6 +298,64 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(anonymous.status(), StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_limits_replace_the_defaults_and_reach_handlers() {
+        use axum::body::Body;
+        use axum::{Extension, Router};
+        use tower::ServiceExt;
+
+        let limits = Limiters::new(RateLimits {
+            actions: None,
+            handlers: Some(Limit {
+                burst: 2.0,
+                per_second: 1.0,
+            }),
+        });
+        let app = Router::new()
+            .route("/_cf/action/abc", axum::routing::post(|| async { "done" }))
+            .route(
+                "/api",
+                axum::routing::get(|| async { "api" })
+                    .route_layer(axum::middleware::from_fn(handler_layer)),
+            )
+            .layer(axum::middleware::from_fn(layer))
+            .layer(Extension(limits));
+        let request = |method: Method, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .extension(crate::conn::PeerAddr("203.0.113.60:5000".parse().unwrap()))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let mut statuses = Vec::new();
+        for _ in 0..3 {
+            let response = app
+                .clone()
+                .oneshot(request(Method::GET, "/api"))
+                .await
+                .unwrap();
+            statuses.push(response.status());
+        }
+        assert_eq!(
+            statuses,
+            [
+                StatusCode::OK,
+                StatusCode::OK,
+                StatusCode::TOO_MANY_REQUESTS
+            ]
+        );
+        // Actions were switched off.
+        for _ in 0..=(BURST as usize) {
+            let response = app
+                .clone()
+                .oneshot(request(Method::POST, "/_cf/action/abc"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
         }
     }
 }

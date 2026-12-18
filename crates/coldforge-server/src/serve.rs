@@ -38,9 +38,13 @@ use crate::http::ProductionLimits;
 pub async fn serve(router: Router) -> io::Result<()> {
     let config = ServerConfig::load(Path::new("."))?;
     crate::csrf::initialize_key(config.is_production())?;
-    let router = router.layer(Extension(crate::multipart::UploadLimit(
-        config.max_upload_bytes,
-    )));
+    let router = router
+        .layer(Extension(crate::multipart::UploadLimit(
+            config.max_upload_bytes,
+        )))
+        .layer(Extension(crate::rate_limit::Limiters::new(
+            config.rate_limits,
+        )));
     let router = if config.is_production() {
         router
             .layer(Extension(Mode::Production))

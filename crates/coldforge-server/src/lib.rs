@@ -37,6 +37,8 @@ pub use metadata::{IntoMetadata, extract_metadata};
 
 pub use http::{StaticAsset, http_layers, static_response, trace_routes};
 #[doc(hidden)]
+pub use rate_limit::handler_layer as limit_handler;
+#[doc(hidden)]
 pub use tower;
 pub mod path;
 mod rate_limit;

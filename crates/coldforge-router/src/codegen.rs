@@ -138,7 +138,15 @@ pub(crate) fn generate(
             };
             let routes: Vec<TokenStream> = App::axum_paths(&handler.segments)
                 .into_iter()
-                .map(|path| quote! { .route(#path, #router) })
+                .map(|path| {
+                    quote! {
+                        .route(#path, (#router).route_layer(
+                            ::coldforge::__private::axum::middleware::from_fn(
+                                ::coldforge::__private::limit_handler,
+                            ),
+                        ))
+                    }
+                })
                 .collect();
             Ok(routes)
         })
