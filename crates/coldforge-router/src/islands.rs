@@ -293,9 +293,24 @@ fn boot(wasm_url: &str, names: &[&str]) -> String {
         .iter()
         .map(|name| format!("{name}: __cf_island_{name}"))
         .collect();
-    include_str!("boot.js")
+    without_comment_lines(include_str!("boot.js"))
         .replace("__CF_ISLANDS__", &table.join(", "))
         .replace("__CF_WASM_URL__", wasm_url)
+}
+
+/// `js` without its indentation, blank lines and lines that are only a comment: every visitor
+/// downloads the script, and its comments are a third of it gzipped. Only safe for a script
+/// with no string or template literal over several lines, as `boot.js`.
+#[cfg(any(feature = "islands", test))]
+fn without_comment_lines(js: &str) -> String {
+    js.lines()
+        .map(str::trim_start)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .fold(String::with_capacity(js.len()), |mut out, line| {
+            out.push_str(line);
+            out.push('\n');
+            out
+        })
 }
 
 /// The custom profile the islands build with, defined through the environment so the app's
@@ -937,6 +952,32 @@ mod tests {
                         export function other() {}\n\
                         async function __wbg_init(module_or_path) {}\n\
                         export default __wbg_init;";
+
+    #[test]
+    fn the_islands_script_ships_without_its_comments() {
+        assert_eq!(
+            without_comment_lines(
+                "// Start.\n  const a = 1; // kept\n\n    // gone\n  f(\"//x\");\n"
+            ),
+            "const a = 1; // kept\nf(\"//x\");\n"
+        );
+        let script = boot("/_cf/islands.wasm", &["Counter"]);
+        assert!(script.contains("Counter: __cf_island_Counter"));
+        assert!(
+            script
+                .lines()
+                .all(|line| !line.trim_start().starts_with("//"))
+        );
+        // No literal in boot.js spans lines, which stripping could change.
+        for (number, line) in include_str!("boot.js").lines().enumerate() {
+            assert!(
+                line.matches('`').count() % 2 == 0,
+                "line {}: {line}",
+                number + 1
+            );
+            assert!(!line.ends_with('\\'), "line {}: {line}", number + 1);
+        }
+    }
 
     #[test]
     fn finds_the_islands_the_glue_exports() {

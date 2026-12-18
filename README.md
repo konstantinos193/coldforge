@@ -14,7 +14,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: pre-alpha, version 0.0.7** ([what is new](https://coldforge.app/blog/coldforge-0-0-7)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, streaming with `<Await>` and `loading.rs`, caching, static pages and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Markup hot reload and npm islands are still to come. Expect breaking changes before 0.1.
+> **Status: pre-alpha, version 0.0.8** ([what is new](https://github.com/konstantinos193/coldforge/pull/102)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, streaming with `<Await>` and `loading.rs`, caching, static pages and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Markup hot reload and npm islands are still to come. Expect breaking changes before 0.1.
 
 ## Quick start
 
@@ -92,7 +92,7 @@ pub fn Counter(start: i32) -> View {
 }
 ```
 
-A page uses it as `<Counter start={3} />`. The server renders it, and the browser hydrates that HTML from a small WebAssembly bundle: all of `examples/hello`'s islands are 58.5 KB gzipped, script included, under a 60 KB budget that CI enforces (release builds run `wasm-opt` when it is installed). Pages without an island load none of it. [Islands guide](https://coldforge.app/docs/islands).
+A page uses it as `<Counter start={3} />`. The server renders it, and the browser hydrates that HTML from a small WebAssembly bundle: all of `examples/hello`'s islands are 58.0 KB gzipped, script included, under a 60 KB budget that CI enforces (release builds run `wasm-opt` when it is installed). Pages without an island load none of it. [Islands guide](https://coldforge.app/docs/islands).
 
 ## npm components, where Rust has none
 
@@ -141,7 +141,7 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 
 **Islands** ([islands](https://coldforge.app/docs/islands))
 
-- `signal`, `memo` and `effect`; `{move || ...}` for text, attributes or whole views that follow signals; `each(...)` for keyed lists that keep each row's state.
+- `signal`, `memo` and `effect`; `{move || ...}` for text, attributes or whole views that follow signals; `each(...)` for keyed lists that keep each row's state, and `each_item(...)` when items change under the same key.
 - Load on page load, `"visible"`, `"idle"` or `"interaction"` (a click before the island is ready is replayed).
 - JavaScript through wasm-bindgen, with `inline_js` or `module = "/js/file.js"`, served under content hashes. No bundler and no Node.
 

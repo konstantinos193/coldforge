@@ -24,7 +24,8 @@
 //! - In `view!`, `{signal}`, `{memo}` and `{move || ...}` are reactive text, and the same work as
 //!   attribute values. Anything else renders once, on the server.
 //! - A `{move || ...}` that returns a view (or an `Option` or `Vec` of views) shows, hides and
-//!   swaps markup; [`each`] keeps a keyed list in step with a signal.
+//!   swaps markup; [`each`] keeps a keyed list in step with a signal, and [`each_item`] also
+//!   keeps each kept row's item up to date.
 //! - `on:click={handler}` attaches a listener; the handler takes a [`web_sys::Event`].
 //! - Props are serialized into the page as JSON, so they must be `Serialize + Deserialize`.
 //! - [`ServerAction`] calls a server `#[action]` from an event handler, with [`spawn`].
@@ -51,7 +52,7 @@ pub use web_sys::Event;
 mod render;
 
 mod each;
-pub use each::{Each, each};
+pub use each::{ByItem, ByValue, Each, ItemView, each, each_item};
 
 mod js_event;
 pub use js_event::on_js_event;

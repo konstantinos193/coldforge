@@ -2,12 +2,14 @@
 //!
 //! The generated handler renders the page (and any layouts below the `loading.rs` folder)
 //! together with the layouts down to that folder, every `metadata()` and the loading view. Once
-//! those are done, [`finish_loading_page`] decides:
+//! the layouts and metadata are done, [`finish_loading_page`] decides:
 //!
 //! - The page is done already, or something before it failed: the page is answered as any
-//!   other, with its own status, redirects and error pages.
-//! - Otherwise the layouts are sent at once with the loading view where the page goes, and the
-//!   page follows in the same response as an `<Await>` block. The status is `200` by then, so a
+//!   other, with its own status, redirects and error pages. A loading view still rendering is
+//!   dropped: a slow one never holds up a page that is ready.
+//! - Otherwise, once the loading view is done too, the layouts are sent with the loading view
+//!   where the page goes, and the page follows in the same response as an `<Await>` block. A
+//!   page that finishes before the loading view does is sent as it is. The status is `200` by then, so a
 //!   page that fails afterwards shows the nearest `error.rs` or `not_found.rs` in its place,
 //!   marked `noindex`, and a redirect is followed in the browser.
 
@@ -47,23 +49,25 @@ impl std::fmt::Debug for Rendering {
     }
 }
 
-/// What the handler renders before deciding: the layouts down to the `loading.rs` folder, the
-/// loading view, and every segment's metadata by position.
+/// What the handler renders before deciding: the layouts down to the `loading.rs` folder and
+/// every segment's metadata by position.
 #[doc(hidden)]
 pub type Shell = (
     Vec<Result<View, Response>>,
-    Result<View, Response>,
     Vec<(usize, Result<Metadata, Response>)>,
 );
 
 /// Answer a page under a `loading.rs`: the page itself when it is ready, or its layouts with the
 /// loading view first and the page after.
 ///
-/// `shell` renders the layouts down to the `loading.rs` folder, the loading view and every
-/// metadata; `inner` the rest of the page. The other arguments are [`finish_page`]'s.
+/// `shell` renders the layouts down to the `loading.rs` folder and every metadata, `loading`
+/// the loading view, and `inner` the rest of the page. The other arguments are
+/// [`finish_page`]'s.
 #[doc(hidden)]
-pub async fn finish_loading_page<S, F, Fut>(
+#[allow(clippy::too_many_arguments)]
+pub async fn finish_loading_page<S, L, F, Fut>(
     shell: S,
+    loading: L,
     inner: Rendering,
     fallbacks: &'static [Fallbacks],
     boundary_layouts: &'static [usize],
@@ -72,26 +76,58 @@ pub async fn finish_loading_page<S, F, Fut>(
 ) -> Response
 where
     S: Future<Output = Shell>,
+    L: Future<Output = Result<View, Response>>,
     F: FnOnce(usize, PageError) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(View, Metadata), Response>> + Send + 'static,
 {
     let Rendering(mut inner) = inner;
+    let capturing = form.capturing();
     let mut done = None;
     let mut shell = std::pin::pin!(shell);
-    let (outer, loading, metadata) = poll_fn(|cx| {
+    let mut shell_done: Option<Shell> = None;
+    // Boxed, so dropping it below stops it there and then.
+    let mut loading = Box::pin(loading);
+    let mut loading_done = None;
+    // All three run together. Once the shell is done, the page goes as soon as it is ready, or
+    // with the loading view in its place as soon as that is.
+    poll_fn(|cx| {
         if done.is_none()
             && let Poll::Ready(segments) = inner.as_mut().poll(cx)
         {
             done = Some(segments);
         }
-        shell.as_mut().poll(cx)
+        if shell_done.is_none()
+            && let Poll::Ready(shell) = shell.as_mut().poll(cx)
+        {
+            shell_done = Some(shell);
+        }
+        if loading_done.is_none()
+            && let Poll::Ready(view) = loading.as_mut().poll(cx)
+        {
+            loading_done = Some(view);
+        }
+        match &shell_done {
+            Some((outer, metadata))
+                if done.is_some()
+                    || capturing
+                    || failed(outer, metadata)
+                    || loading_done.is_some() =>
+            {
+                Poll::Ready(())
+            }
+            _ => Poll::Pending,
+        }
     })
     .await;
+    // Not needed any more, or done: a loading view still rendering stops here.
+    drop(loading);
 
-    let failed_early =
-        outer.iter().any(Result::is_err) || metadata.iter().any(|(_, result)| result.is_err());
-    let loading = match (loading, done) {
-        (Ok(view), None) if !failed_early && !form.capturing() => view,
+    let Some((outer, metadata)) = shell_done else {
+        unreachable!("the shell is done")
+    };
+    let failed_early = failed(&outer, &metadata);
+    let loading = match (loading_done, done) {
+        (Some(Ok(view)), None) if !failed_early && !capturing => view,
         // Ready, or failed before anything was sent: answer as any page. A loading view that
         // fails is no reason to fail the page either. The page cache waits for the page too,
         // to keep it whole.
@@ -139,6 +175,14 @@ where
             .__cf_build(),
     );
     respond_with_metadata(layouts, slot, form, merged)
+}
+
+/// Whether a layout or a metadata failed before anything was sent.
+fn failed(
+    outer: &[Result<View, Response>],
+    metadata: &[(usize, Result<Metadata, Response>)],
+) -> bool {
+    outer.iter().any(Result::is_err) || metadata.iter().any(|(_, result)| result.is_err())
 }
 
 /// What goes where the page goes, once the page is done: the page inside its inner layouts, or
@@ -244,4 +288,107 @@ fn redirect(location: &str, nonce: Option<&str>) -> View {
         ));
     }
     out.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use axum::http::{Request, StatusCode};
+    use axum::response::IntoResponse;
+    use tokio::time::Instant;
+
+    use super::*;
+
+    fn html(markup: &str) -> View {
+        let mut out = HtmlWriter::new();
+        out.raw(markup);
+        out.finish()
+    }
+
+    /// Sets its flag when the future holding it is dropped.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Answer a page that takes `page_ms`, under a loading view that takes `loading_ms`. Returns
+    /// the body, how long the answer took to start, and whether the loading view was stopped
+    /// before it finished.
+    async fn answer(page_ms: u64, loading_ms: u64) -> (String, Duration, bool) {
+        // With a nonce, as a real request has, so the page can stream.
+        let (parts, ()) = Request::get("/report")
+            .extension(crate::CspNonce::generate().unwrap())
+            .body(())
+            .unwrap()
+            .into_parts();
+        let form = FormContext::from_parts(&parts);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let loading = {
+            let guard = Dropped(Arc::clone(&stopped));
+            let finished = Arc::clone(&finished);
+            async move {
+                let _guard = guard;
+                tokio::time::sleep(Duration::from_millis(loading_ms)).await;
+                finished.store(true, Ordering::SeqCst);
+                Ok(html("<p>loading</p>"))
+            }
+        };
+        let inner = Rendering::new(async move {
+            if page_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(page_ms)).await;
+            }
+            vec![Ok(html("<p>the page</p>"))]
+        });
+        let shell = async { (Vec::new(), Vec::new()) };
+        let start = Instant::now();
+        let response = finish_loading_page(shell, loading, inner, &[], &[], &form, |_, _| async {
+            Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        })
+        .await;
+        let took = start.elapsed();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let stopped_early = stopped.load(Ordering::SeqCst) && !finished.load(Ordering::SeqCst);
+        (
+            String::from_utf8(body.to_vec()).unwrap(),
+            took,
+            stopped_early,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_page_does_not_wait_for_a_slow_loading_view() {
+        let (body, took, stopped) = answer(0, 300).await;
+        assert!(took < Duration::from_millis(300), "waited {took:?}");
+        assert!(stopped, "the unused loading view kept running");
+        assert!(body.contains("<p>the page</p>"), "{body}");
+        assert!(!body.contains("loading"), "{body}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_done_before_its_loading_view_is_sent_as_it_is() {
+        let (body, took, stopped) = answer(50, 300).await;
+        assert!(took < Duration::from_millis(300), "waited {took:?}");
+        assert!(stopped);
+        assert!(body.contains("<p>the page</p>"), "{body}");
+        assert!(!body.contains("loading"), "{body}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_page_shows_its_loading_view_first() {
+        let (body, took, stopped) = answer(300, 10).await;
+        assert!(took < Duration::from_millis(300), "waited {took:?}");
+        assert!(!stopped);
+        let loading = body.find("<p>loading</p>").expect("no loading view");
+        let page = body.find("<p>the page</p>").expect("no page");
+        assert!(loading < page, "{body}");
+    }
 }

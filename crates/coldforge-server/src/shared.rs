@@ -360,6 +360,18 @@ impl Shared {
         self.save(key, value, versions, PAGE_TTL).await;
     }
 
+    /// Drop the value under `key`.
+    pub(crate) async fn remove(&self, key: &str) {
+        let mut connection = self.connection.clone();
+        let removed = ::redis::cmd("DEL")
+            .arg(self.key(key))
+            .query_async::<()>(&mut connection)
+            .await;
+        if let Err(e) = removed {
+            tracing::warn!(error = %e, "redis: cannot write to the cache");
+        }
+    }
+
     /// Bump `tag`'s version in Redis, which drops every copy there, then tell the other
     /// instances. Until the bump lands, this instance does not read copies with the tag.
     pub(crate) fn revalidate(&'static self, tag: &str) {

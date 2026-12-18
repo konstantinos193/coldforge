@@ -182,7 +182,8 @@ pub(crate) fn stylesheet(
         return Ok(None);
     }
     // `@import` rules only work before every other rule, so each file's leading imports are
-    // moved to the top of the bundle, in file order.
+    // moved to the top of the bundle, in file order, with the `@layer` statements before them:
+    // `@layer base, utilities;` ahead of `@import ... layer(utilities)` sets the layer order.
     let mut imports = String::new();
     let mut css = String::new();
     let mut tailwind_runs = 0usize;
@@ -204,9 +205,11 @@ pub(crate) fn stylesheet(
             .replace(std::path::MAIN_SEPARATOR, "/");
         let label = name.replace("*/", "* /");
         let (leading, rest) = split_imports(&text);
-        for import in &leading {
-            check_import(import, &name)?;
-            imports.push_str(&format!("/* styles/{label} */\n{import}\n"));
+        for rule in &leading {
+            if at_keyword(rule.as_bytes(), 0, "@import") {
+                check_import(rule, &name)?;
+            }
+            imports.push_str(&format!("/* styles/{label} */\n{rule}\n"));
         }
         let text = rebase_urls(&rest, &name);
         css.push_str(&format!("/* styles/{label} */\n"));
@@ -440,12 +443,18 @@ fn statement_end(bytes: &[u8], start: usize) -> (usize, bool) {
 /// Leading means before any other rule: only whitespace, comments, `@charset` and `@layer`
 /// statements may come first, as in CSS itself. An `@import` after a rule is left where it
 /// is (browsers ignore it there too).
+///
+/// An `@layer` statement before an import comes out with it, in its place: the order layers
+/// are first named in is their order in the cascade, so `@layer base, utilities;` must stay
+/// ahead of `@import "/u.css" layer(utilities);`. One after the last import stays.
 fn split_imports(css: &str) -> (Vec<String>, String) {
     let bytes = css.as_bytes();
     let mut imports = Vec::new();
     let mut rest = String::with_capacity(css.len());
     let mut copied = 0;
     let mut i = 0;
+    // `@layer` statements seen since the last import, as byte ranges.
+    let mut layers: Vec<(usize, usize)> = Vec::new();
     loop {
         while i < bytes.len() {
             if bytes[i].is_ascii_whitespace() {
@@ -457,6 +466,11 @@ fn split_imports(css: &str) -> (Vec<String>, String) {
             }
         }
         if at_keyword(bytes, i, "@import") {
+            for (start, end) in layers.drain(..) {
+                imports.push(css[start..end].trim().to_owned());
+                rest.push_str(&css[copied..start]);
+                copied = end;
+            }
             let (end, _) = statement_end(bytes, i);
             imports.push(css[i..end].trim().to_owned());
             rest.push_str(&css[copied..i]);
@@ -464,7 +478,12 @@ fn split_imports(css: &str) -> (Vec<String>, String) {
             i = end;
         } else if at_keyword(bytes, i, "@charset") || at_keyword(bytes, i, "@layer") {
             match statement_end(bytes, i) {
-                (end, true) => i = end,
+                (end, true) => {
+                    if at_keyword(bytes, i, "@layer") {
+                        layers.push((i, end));
+                    }
+                    i = end;
+                }
                 (_, false) => break,
             }
         } else {
@@ -1015,9 +1034,13 @@ mod tests {
         );
         assert_eq!(
             imports,
-            ["@import \"https://x.example/a.css\" layer(base);"]
+            [
+                "@layer base, theme;",
+                "@import \"https://x.example/a.css\" layer(base);"
+            ]
         );
-        assert!(rest.contains("@layer base, theme;"), "{rest}");
+        assert!(!rest.contains("@layer base, theme;"), "{rest}");
+        assert!(rest.contains("@charset"), "{rest}");
         // An import after a rule is not leading; it stays where it is.
         assert!(
             rest.contains("@import \"https://x.example/late.css\";"),
@@ -1026,6 +1049,38 @@ mod tests {
         // A layer block is a rule: imports after it are not leading.
         let (imports, _) = split_imports("@layer x { a {} }\n@import \"/a.css\";");
         assert!(imports.is_empty());
+    }
+
+    #[test]
+    fn layer_statements_keep_their_place_among_the_imports() {
+        // utilities, then base: base wins over utilities. Hoisting the import alone would
+        // name utilities second and reverse that.
+        let css = bundle(&[(
+            "app.css",
+            "@layer base, utilities;\n@import \"/utilities.css\" layer(utilities);\n\
+             @layer late;\n@layer base { p { color: blue } }\n",
+        )])
+        .unwrap();
+        let layers = css.find("@layer base, utilities;").unwrap();
+        let import = css.find("@import \"/utilities.css\"").unwrap();
+        let block = css.find("@layer base {").unwrap();
+        assert!(layers < import && import < block, "{css}");
+        assert_eq!(css.matches("@layer base, utilities;").count(), 1, "{css}");
+        // After the last import, a statement stays where it was.
+        assert!(css.find("@layer late;").unwrap() > import, "{css}");
+        // Several imports with statements between them keep their order.
+        let (rules, _) = split_imports(
+            "@layer a;\n@import \"/a.css\" layer(a);\n@layer b;\n@import \"/b.css\" layer(b);\n",
+        );
+        assert_eq!(
+            rules,
+            [
+                "@layer a;",
+                "@import \"/a.css\" layer(a);",
+                "@layer b;",
+                "@import \"/b.css\" layer(b);"
+            ]
+        );
     }
 
     #[test]

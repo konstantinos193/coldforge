@@ -16,7 +16,7 @@ const TOC: &[(&str, &str)] = &[
 ];
 
 const TLS: &str = r#"# Cargo.toml
-coldforge = { version = "0.0.7", features = ["tls"] }
+coldforge = { version = "0.0.8", features = ["tls"] }
 
 # at run time
 COLDFORGE_TLS_CERT=/etc/certs/fullchain.pem

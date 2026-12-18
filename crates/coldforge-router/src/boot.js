@@ -11,32 +11,79 @@ const __cf_ready = () =>
     throw error;
   }));
 const __cf_started = new WeakSet();
+// The running islands, each with the function that disposes it, for page swaps to stop.
+const __cf_running = new Map();
+// "visible" islands that were seen while the wasm failed to load: they start as soon as it
+// loads, for whichever island.
+const __cf_waiting = new Set();
 // Resolves to whether the island is running.
 const __cf_start = (island) =>
   __cf_ready().then(
     () => {
-      if (__cf_started.has(island)) return true;
-      __cf_started.add(island);
-      const start = __cf_islands[island.dataset.cf];
-      if (start) start(island);
-      else console.error(`coldforge: no island named ${island.dataset.cf} in ${import.meta.url}`);
+      // An island a page swap removed while the wasm loaded stays unstarted.
+      if (!__cf_started.has(island) && island.isConnected) {
+        __cf_started.add(island);
+        const start = __cf_islands[island.dataset.cf];
+        if (start) {
+          const dispose = start(island);
+          if (typeof dispose === "function") __cf_running.set(island, dispose);
+        } else console.error(`coldforge: no island named ${island.dataset.cf} in ${import.meta.url}`);
+      }
+      for (const waiting of __cf_waiting) {
+        __cf_waiting.delete(waiting);
+        __cf_watch(waiting, false);
+        if (waiting.isConnected) __cf_start(waiting);
+      }
       return true;
     },
     () => false,
   );
+// Dispose the running islands that are no longer in the document.
+const __cf_stop = () => {
+  for (const [island, dispose] of __cf_running) {
+    if (island.isConnected) continue;
+    __cf_running.delete(island);
+    try {
+      dispose();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  for (const island of __cf_waiting) island.isConnected || __cf_waiting.delete(island);
+};
 
 // `<cf-island>` is `display: contents` and has no box of its own, so "visible" watches the
-// elements inside it.
+// elements inside it. When the load fails, the island waits: it starts when it comes into view
+// again, or when the wasm loads for another island.
 const __cf_owner = new WeakMap();
+const __cf_left = new WeakSet();
+const __cf_watch = (island, on) => {
+  for (const child of island.children) {
+    __cf_owner.set(child, island);
+    on ? __cf_seen.observe(child) : __cf_seen.unobserve(child);
+  }
+};
 const __cf_seen =
   "IntersectionObserver" in window &&
   new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
         const island = __cf_owner.get(entry.target);
-        if (!entry.isIntersecting || !island) continue;
-        for (const child of island.children) __cf_seen.unobserve(child);
-        __cf_start(island);
+        if (!island || __cf_started.has(island)) continue;
+        if (!entry.isIntersecting) {
+          // Out of view after a failed load: the next time it shows, it tries again.
+          if (__cf_waiting.has(island)) __cf_left.add(island);
+          continue;
+        }
+        if (__cf_waiting.has(island) && !__cf_left.has(island)) continue;
+        __cf_waiting.delete(island);
+        __cf_left.delete(island);
+        __cf_watch(island, false);
+        __cf_start(island).then((running) => {
+          if (running || !island.isConnected) return;
+          __cf_waiting.add(island);
+          __cf_watch(island, true);
+        });
       }
     },
     { rootMargin: "200px" },
@@ -65,6 +112,16 @@ const __cf_on_interaction = (island) => {
     "click",
     (event) => {
       if (__cf_started.has(island) || __cf_replaying) return;
+      // A modified click on a link (a new tab, a new window, a download) is the browser's to
+      // do: replaying it later would drop the modifier and its user activation.
+      if (
+        (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) &&
+        event.target instanceof Element &&
+        event.target.closest("a[href], area[href]")
+      ) {
+        __cf_start(island);
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       let target = event.target;
@@ -88,11 +145,9 @@ const __cf_scan = () => {
     // An island inside another is hydrated by its parent.
     if (island.parentElement && island.parentElement.closest("cf-island")) continue;
     const when = island.dataset.load;
+    if (__cf_started.has(island)) continue;
     if (when === "visible" && __cf_seen && island.children.length > 0) {
-      for (const child of island.children) {
-        __cf_owner.set(child, island);
-        __cf_seen.observe(child);
-      }
+      __cf_watch(island, true);
     } else if (when === "idle") {
       __cf_idle(() => __cf_start(island));
     } else if (when === "interaction") {
@@ -105,7 +160,8 @@ const __cf_scan = () => {
 __cf_scan();
 
 // The parts of <head> that change from page to page: the title, `Metadata`'s description,
-// canonical URL, Open Graph tags and stylesheets. Elements both pages have stay as they are;
+// canonical URL, Open Graph tags and stylesheets. Elements both pages have stay, in the new
+// page's order;
 // the new page's stylesheets are added and loaded before its body shows, and the old page's
 // go after. Resolves to a function that removes them.
 const __cf_managed = 'meta[name], meta[property], link[rel="canonical"], link[rel="stylesheet"]';
@@ -119,6 +175,10 @@ const __cf_head = async (doc) => {
     const kept = current.get(el.outerHTML);
     if (kept) {
       current.delete(el.outerHTML);
+      // Order matters in the cascade: a stylesheet both pages have moves to where the new page
+      // has it. One already in place stays, and is not loaded again.
+      if (previous && previous.compareDocumentPosition(kept) & Node.DOCUMENT_POSITION_PRECEDING)
+        previous.after(kept);
       previous = kept;
       continue;
     }
@@ -172,30 +232,68 @@ const __cf_swap_in = (doc, block) => {
   }
   block.remove();
 };
+// A form's own properties, read past its fields: an `<input name="action">` is `form.action`.
+const __cf_get = (form, name) =>
+  Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
+const __cf_attr = (el, name) => Element.prototype.getAttribute.call(el, name);
+const __cf_set = (el, name, value) =>
+  value == null
+    ? Element.prototype.removeAttribute.call(el, name)
+    : Element.prototype.setAttribute.call(el, name, value);
+// Where and how the submission goes: the submitter's `formaction`, `formenctype` and
+// `formtarget` win over the form's own.
+const __cf_target = (form, submitter) => {
+  // `false` when there is no submitter (`requestSubmit()`, implicit submission) or it does not
+  // override the form.
+  const by = (attr) => (submitter && submitter.hasAttribute(attr) ? __cf_attr(submitter, attr) : false);
+  return {
+    action: by("formaction") === false ? __cf_get(form, "action") : submitter.formAction,
+    enctype: by("formenctype") === false ? __cf_get(form, "enctype") : submitter.formEnctype,
+    target:
+      by("formtarget") === false
+        ? __cf_attr(form, "target") ??
+          document.querySelector("base[target]")?.getAttribute("target") ??
+          ""
+        : submitter.formTarget,
+  };
+};
+// Whether a target names this page's own browsing context.
+const __cf_here = (target) => {
+  const name = target.toLowerCase();
+  return (
+    name === "" ||
+    name === "_self" ||
+    (name === "_top" && window.top === window) ||
+    (name === "_parent" && window.parent === window)
+  );
+};
 const __cf_native = (form, submitter) => {
   if (submitter && submitter.name) {
     const input = document.createElement("input");
     input.type = "hidden";
     input.name = submitter.name;
     input.value = submitter.value;
-    form.append(input);
+    Element.prototype.append.call(form, input);
   }
   HTMLFormElement.prototype.submit.call(form);
 };
 document.addEventListener("submit", async (event) => {
   const form = event.target;
-  if (event.defaultPrevented || !form.matches("form[data-cf-form]")) return;
-  event.preventDefault();
-  if (form.getAttribute("aria-busy") === "true") return;
-  form.setAttribute("aria-busy", "true");
-  const turn = ++__cf_latest;
+  if (event.defaultPrevented || !Element.prototype.matches.call(form, "form[data-cf-form]")) return;
   const submitter = event.submitter;
+  const { action, enctype, target } = __cf_target(form, submitter);
+  // A form that opens in another tab or frame leaves this page as it is: the browser's job.
+  if (!__cf_here(target)) return;
+  event.preventDefault();
+  if (__cf_attr(form, "aria-busy") === "true") return;
+  __cf_set(form, "aria-busy", "true");
+  const turn = ++__cf_latest;
   const data = new FormData(form, submitter);
   let res, doc;
   try {
-    res = await fetch(form.action, {
+    res = await fetch(action, {
       method: "POST",
-      body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data),
+      body: enctype === "multipart/form-data" ? data : new URLSearchParams(data),
       credentials: "same-origin",
       redirect: "follow",
     });
@@ -203,11 +301,11 @@ document.addEventListener("submit", async (event) => {
       throw 0;
     doc = new DOMParser().parseFromString(await res.text(), "text/html");
   } catch {
-    form.removeAttribute("aria-busy");
+    __cf_set(form, "aria-busy", null);
     if (turn === __cf_latest) __cf_native(form, submitter);
     return;
   }
-  form.removeAttribute("aria-busy");
+  __cf_set(form, "aria-busy", null);
   if (turn !== __cf_latest) return;
   const tidy = await __cf_head(doc);
   if (turn !== __cf_latest) return;
@@ -224,8 +322,12 @@ document.addEventListener("submit", async (event) => {
   // Nor do its module scripts, such as the npm components' loader: import them (a module the
   // page has already loaded runs only once), then tell them the body changed.
   const modules = [...doc.querySelectorAll('script[type="module"][src]')].map((s) => s.src);
+  // The new page's language and direction, as a navigation would have them.
+  for (const name of ["lang", "dir"])
+    __cf_set(document.documentElement, name, doc.documentElement.getAttribute(name));
   document.body.replaceWith(document.adoptNode(doc.body));
   tidy();
+  __cf_stop();
   if (again) document.querySelector('[aria-invalid="true"]')?.focus();
   else if (res.redirected) scrollTo(0, 0);
   __cf_scan();
