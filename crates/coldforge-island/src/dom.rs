@@ -29,7 +29,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Comment, DocumentFragment, Element, Event, HtmlTemplateElement, Node, Text};
 
-use crate::each::Each;
+use crate::each::{Each, ItemView};
 use crate::reactive::has_owner;
 use crate::{Memo, Reactive, Scope, Signal, effect, on_cleanup, scope, untrack};
 
@@ -548,21 +548,23 @@ fn structure<T: Hydrate + 'static>(f: impl Fn() -> T + 'static) -> Part {
 }
 
 /// One item of an [`each`](crate::each) list in the page.
-struct Row<Key> {
+struct Row<Key, T> {
     key: Key,
     open: Node,
     close: Node,
     scope: Scope,
+    /// For [`each_item`](crate::each_item): where a kept row gets its new item.
+    item: Option<Signal<T>>,
 }
 
-impl<I, K, F, T, Key, V> Hydrate for Each<I, K, F>
+impl<I, K, F, T, Key> Hydrate for Each<I, K, F>
 where
     I: Fn() -> Vec<T> + 'static,
     K: Fn(&T) -> Key + 'static,
-    F: Fn(T) -> V + 'static,
+    F: ItemView<T> + 'static,
+    F::View: Hydrate,
     Key: PartialEq + 'static,
     T: 'static,
-    V: Hydrate,
 {
     fn prepare(self) -> Part {
         let created = creating();
@@ -572,7 +574,7 @@ where
             // Owns every row's scope. It belongs to whatever owns the list, so rows live across
             // the list's reruns, and go when the list does.
             let ((), list) = scope(|| ());
-            let mut rows: Vec<Row<Key>> = Vec::new();
+            let mut rows: Vec<Row<Key, T>> = Vec::new();
             let mut first = true;
             effect(move || {
                 let values = items();
@@ -598,27 +600,42 @@ where
     }
 }
 
-/// Bind `view(value)`, built for hydrating or for creating, at the row's opening marker, with
-/// everything it creates owned by a new scope inside `list`.
-fn row<T, V: Hydrate>(
-    view: &impl Fn(T) -> V,
+/// Bind the row's view of `value`, built for hydrating or for creating, at the row's opening
+/// marker, with everything it creates owned by a new scope inside `list`.
+fn row<T, F>(
+    view: &F,
     value: T,
     open: &Node,
     create: bool,
     list: &Scope,
-) -> Result<Scope> {
-    let (result, row) =
-        list.within(|| scope(|| bind(with_creating(create, || view(value).prepare()), open)));
-    result.map(|()| row)
+) -> Result<(Scope, Option<Signal<T>>)>
+where
+    F: ItemView<T>,
+    F::View: Hydrate,
+{
+    let ((result, item), row) = list.within(|| {
+        scope(|| {
+            let (part, item) = with_creating(create, || {
+                let (view, item) = view.build(value);
+                (view.prepare(), item)
+            });
+            (bind(part, open), item)
+        })
+    });
+    result.map(|()| (row, item))
 }
 
-fn hydrate_rows<T, Key, V: Hydrate>(
+fn hydrate_rows<T, Key, F>(
     open: &Node,
     values: Vec<T>,
     key: &impl Fn(&T) -> Key,
-    view: &impl Fn(T) -> V,
+    view: &F,
     list: &Scope,
-) -> Result<Vec<Row<Key>>> {
+) -> Result<Vec<Row<Key, T>>>
+where
+    F: ItemView<T>,
+    F::View: Hydrate,
+{
     let mut at = open.next_sibling();
     let mut rows = Vec::with_capacity(values.len());
     for value in values {
@@ -628,27 +645,34 @@ fn hydrate_rows<T, Key, V: Hydrate>(
         };
         let close = closing(&item)?;
         let key = key(&value);
-        let scope = row(view, value, &item, false, list)?;
+        let (scope, signal) = row(view, value, &item, false, list)?;
         at = close.next_sibling();
         rows.push(Row {
             key,
             open: item,
             close,
             scope,
+            item: signal,
         });
     }
     Ok(rows)
 }
 
-fn update_rows<T, Key: PartialEq, V: Hydrate>(
+fn update_rows<T: 'static, Key: PartialEq, F>(
     open: &Node,
     values: Vec<T>,
-    old: Vec<Row<Key>>,
+    old: Vec<Row<Key, T>>,
     key: &impl Fn(&T) -> Key,
-    view: &impl Fn(T) -> V,
+    view: &F,
     list: &Scope,
-) -> Result<Vec<Row<Key>>> {
-    let mut old: Vec<Option<Row<Key>>> = old.into_iter().map(Some).collect();
+) -> Result<Vec<Row<Key, T>>>
+where
+    F: ItemView<T>,
+    F::View: Hydrate,
+{
+    let mut old: Vec<Option<Row<Key, T>>> = old.into_iter().map(Some).collect();
+    // Kept rows' new items, set once the list is in place.
+    let mut updates = Vec::new();
     let mut rows = Vec::with_capacity(values.len());
     for value in values {
         let key = key(&value);
@@ -657,6 +681,9 @@ fn update_rows<T, Key: PartialEq, V: Hydrate>(
             .find(|row| row.as_ref().is_some_and(|row| row.key == key))
             .and_then(Option::take);
         if let Some(kept) = kept {
+            if let Some(item) = kept.item {
+                updates.push((item, value));
+            }
             rows.push(kept);
             continue;
         }
@@ -669,12 +696,13 @@ fn update_rows<T, Key: PartialEq, V: Hydrate>(
                 .append_child(node)
                 .map_err(|_| Mismatch("cannot create nodes"))?;
         }
-        let scope = row(view, value, &item, true, list)?;
+        let (scope, signal) = row(view, value, &item, true, list)?;
         rows.push(Row {
             key,
             open: item,
             close,
             scope,
+            item: signal,
         });
     }
     for gone in old.into_iter().flatten() {
@@ -699,6 +727,9 @@ fn update_rows<T, Key: PartialEq, V: Hydrate>(
                 .map(drop)
                 .map_err(|_| Mismatch("cannot move nodes"))
         })?;
+    }
+    for (item, value) in updates {
+        item.set(value);
     }
     Ok(rows)
 }
@@ -983,7 +1014,8 @@ number_attribute!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 ch
 /// Attach `handler` to the `event` of `element`.
 ///
 /// Inside a part that changes shape, or an [`each`](crate::each) row, the listener is removed
-/// when that part is replaced or the row goes. Elsewhere it lives as long as the page.
+/// when that part is replaced or the row goes, and with the island when a page swap removes
+/// it. Outside any island it lives as long as the page.
 pub fn on(element: &Element, event: &str, handler: impl FnMut(Event) + 'static) {
     let closure = Closure::<dyn FnMut(Event)>::new(handler);
     let _ = element.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
@@ -1020,15 +1052,26 @@ pub fn island<P>(props: P, body: impl FnOnce(P) -> View) -> View {
 
 /// Hydrate the island at `element` from the props the server wrote into it. The islands
 /// script calls this, through the export `#[island]` generates, for each island on the page.
-pub fn mount<P: DeserializeOwned>(element: Element, name: &str, island: fn(P) -> View) {
+///
+/// The island runs in a scope of its own. The returned function disposes it: its effects,
+/// listeners and [`on_cleanup`] callbacks go. The islands script calls it when a page swap
+/// removes the island. Returns `undefined` when the island did not start.
+pub fn mount<P: DeserializeOwned>(element: Element, name: &str, island: fn(P) -> View) -> JsValue {
     let json = element.get_attribute("data-props").unwrap_or_default();
     let props = match crate::json::from_str(&json) {
         Ok(props) => props,
-        Err(error) => return unreadable(name, &error),
+        Err(error) => {
+            unreadable(name, &error);
+            return JsValue::UNDEFINED;
+        }
     };
-    if let Err(Mismatch(problem)) = island(props).hydrate(Some(element.into())) {
+    let (hydrated, owner) = scope(|| island(props).hydrate(Some(element.into())));
+    if let Err(Mismatch(problem)) = hydrated {
+        owner.dispose();
         mismatch(name, problem);
+        return JsValue::UNDEFINED;
     }
+    Closure::once_into_js(move || owner.dispose())
 }
 
 // Reporting is shared by every island's `mount`, rather than copied into each.

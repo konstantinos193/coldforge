@@ -60,11 +60,17 @@ pub struct Pending {
     pub id: u32,
     /// Renders the block.
     pub future: ViewFuture,
+    /// The block whose fallback holds this one's placeholder, if any. When that block is
+    /// swapped in, the fallback is gone and this block is no longer wanted.
+    pub inside: Option<u32>,
 }
 
 impl std::fmt::Debug for Pending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pending").field("id", &self.id).finish()
+        f.debug_struct("Pending")
+            .field("id", &self.id)
+            .field("inside", &self.inside)
+            .finish_non_exhaustive()
     }
 }
 
@@ -109,6 +115,7 @@ impl View {
             next_id,
             pending,
             ready,
+            fallback_of: None,
         });
         html
     }
@@ -129,9 +136,11 @@ impl View {
                         *out.next_id += 1;
                         out.html
                             .push_str(&format!(r#"<template id="cf-a{id}"></template>"#));
+                        let inside = out.fallback_of.replace(id);
                         deferred.fallback.write_streaming(out);
+                        out.fallback_of = inside;
                         out.html.push_str(&format!("<!--/cf-a{id}-->"));
-                        out.pending.push(Pending { id, future });
+                        out.pending.push(Pending { id, future, inside });
                     }
                     None => deferred.fallback.write_streaming(out),
                 },
@@ -141,7 +150,8 @@ impl View {
 
     /// This view with every `<Await>` block rendered in place: all their futures run
     /// concurrently, and blocks inside blocks are waited for too. For responses that cannot
-    /// stream.
+    /// stream. A block whose future panics renders nothing, as when streaming; the panic is
+    /// reported by the panic hook.
     pub async fn resolve(self) -> View {
         let mut view = self;
         while view.has_awaits() {
@@ -188,6 +198,8 @@ struct Streaming<'a> {
     next_id: &'a mut u32,
     pending: &'a mut Vec<Pending>,
     ready: &'a mut dyn FnMut(&mut ViewFuture) -> Option<View>,
+    /// The block whose fallback is being written.
+    fallback_of: Option<u32>,
 }
 
 enum Part {
@@ -196,7 +208,8 @@ enum Part {
     Result(usize),
 }
 
-/// Run `futures` concurrently and collect their outputs in order.
+/// Run `futures` concurrently and collect their outputs in order. A future that panics gives
+/// an empty view, and the others go on.
 async fn join_all(futures: Vec<ViewFuture>) -> Vec<View> {
     let mut futures: Vec<Option<ViewFuture>> = futures.into_iter().map(Some).collect();
     let mut outputs: Vec<Option<View>> = futures.iter().map(|_| None).collect();
@@ -204,12 +217,19 @@ async fn join_all(futures: Vec<ViewFuture>) -> Vec<View> {
         let mut done = true;
         for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
             let Some(running) = future else { continue };
-            match running.as_mut().poll(cx) {
-                Poll::Ready(view) => {
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                running.as_mut().poll(cx)
+            }));
+            match polled {
+                Ok(Poll::Ready(view)) => {
                     *output = Some(view);
                     *future = None;
                 }
-                Poll::Pending => done = false,
+                Ok(Poll::Pending) => done = false,
+                Err(_) => {
+                    *output = Some(View::empty());
+                    *future = None;
+                }
             }
         }
         if done { Poll::Ready(()) } else { Poll::Pending }
@@ -494,6 +514,49 @@ mod tests {
         let outer = awaiting(async move { page(vec![inner]) }, "...");
         let view = block_on(page(vec![outer]).resolve());
         assert_eq!(view.into_html(), "<main><main>inner</main></main>");
+    }
+
+    #[test]
+    fn resolve_renders_a_panicking_block_as_nothing() {
+        let view = page(vec![
+            awaiting(async { text("<p>a</p>") }, "1"),
+            awaiting(
+                async {
+                    if true {
+                        panic!("a block failed on purpose");
+                    }
+                    text("never")
+                },
+                "2",
+            ),
+            awaiting(async { text("<p>c</p>") }, "3"),
+        ]);
+        let view = block_on(view.resolve());
+        assert_eq!(view.into_html(), "<main><p>a</p><p>c</p></main>");
+    }
+
+    #[test]
+    fn a_block_in_a_fallback_records_whose_fallback_it_is_in() {
+        let spinner = awaiting(std::future::pending(), "<i>spinner</i>");
+        let outer = awaiting(std::future::pending(), "");
+        let outer = {
+            // The outer block's fallback holds the spinner's block.
+            let Segment::Await(deferred) = &outer.segments[0] else {
+                unreachable!()
+            };
+            Await(
+                AwaitProps::__cf_builder()
+                    .future(deferred.take().unwrap())
+                    .children(spinner)
+                    .__cf_build(),
+            )
+        };
+        let sibling = awaiting(std::future::pending(), "<i>sibling</i>");
+        let mut next = 0;
+        let mut pending = Vec::new();
+        let _ = page(vec![outer, sibling]).into_streaming_html("", &mut next, &mut pending);
+        let found: Vec<_> = pending.iter().map(|p| (p.id, p.inside)).collect();
+        assert_eq!(found, [(1, Some(0)), (0, None), (2, None)]);
     }
 
     #[test]

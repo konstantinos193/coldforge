@@ -67,6 +67,18 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             "island names start with a capital letter, so `view!` can tell them from HTML tags",
         ));
     }
+    if !sig
+        .ident
+        .to_string()
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(syn::Error::new(
+            sig.ident.span(),
+            "island names use ASCII letters, digits and `_` only: the islands script finds \
+             islands by their export name, which is ASCII",
+        ));
+    }
     if let Some(asyncness) = sig.asyncness {
         return Err(syn::Error::new(
             asyncness.span(),
@@ -177,8 +189,10 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             wasm_bindgen = ::coldforge::__private::island::wasm_bindgen
         )]
         #[allow(non_snake_case)]
-        pub fn #export(element: ::coldforge::__private::island::web_sys::Element) {
-            ::coldforge::__private::island::dom::mount(element, #name_text, #name);
+        pub fn #export(
+            element: ::coldforge::__private::island::web_sys::Element,
+        ) -> ::coldforge::__private::island::wasm_bindgen::JsValue {
+            ::coldforge::__private::island::dom::mount(element, #name_text, #name)
         }
     })
 }
@@ -221,5 +235,18 @@ mod tests {
                 .contains("twice")
         );
         assert!(parsed("load = 3").is_err());
+    }
+
+    fn expanded(item: &str) -> Result<(), String> {
+        try_expand(TokenStream::new(), item.parse().unwrap())
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn island_names_are_ascii_so_the_boot_registry_can_find_them() {
+        assert_eq!(expanded("fn Cafe_2() -> View { todo!() }"), Ok(()));
+        let error = expanded("fn Café() -> View { todo!() }").unwrap_err();
+        assert!(error.contains("ASCII"), "{error}");
     }
 }

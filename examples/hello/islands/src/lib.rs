@@ -198,6 +198,8 @@ pub struct Task {
 /// whole list hides and shows again.
 ///
 /// Rows are matched by id, so a row that moves keeps its nodes, and whether its box is ticked.
+/// "Flag" replaces a task with an edited copy under the same id: the row shows the new text
+/// (it reads its item through `each_item`'s signal) and keeps its box as it was.
 #[island]
 pub fn Checklist(tasks: Vec<Task>) -> View {
     let next = signal(tasks.iter().map(|task| task.id).max().unwrap_or(0) + 1);
@@ -223,13 +225,14 @@ pub fn Checklist(tasks: Vec<Task>) -> View {
             </p>
             {move || shown.get().then(|| view! {
                 <ul>
-                    {each(move || tasks.get(), |task| task.id, move |task| {
-                        let id = task.id;
+                    {each_item(move || tasks.get(), |task| task.id, move |task| {
+                        let id = task.with_untracked(|task| task.id);
                         view! {
                             <li data-id={id}>
                                 <input type="checkbox" aria-label="Done" />
-                                " " {task.text} " "
+                                " " {move || task.with(|task| task.text.clone())} " "
                                 <button type="button" class="up" on:click={move |_| tasks.update(|list| move_up(list, id))}>"Up"</button>
+                                <button type="button" class="flag" on:click={move |_| tasks.update(|list| mark_urgent(list, id))}>"Flag"</button>
                                 <button type="button" class="remove" on:click={move |_| tasks.update(|list| list.retain(|task| task.id != id))}>"Remove"</button>
                             </li>
                         }
@@ -241,6 +244,14 @@ pub fn Checklist(tasks: Vec<Task>) -> View {
                 <button type="button" class="add" on:click={add}>"Add"</button>
             </form>
         </div>
+    }
+}
+
+fn mark_urgent(list: &mut [Task], id: u32) {
+    if let Some(task) = list.iter_mut().find(|task| task.id == id)
+        && !task.text.starts_with("Urgent: ")
+    {
+        task.text = format!("Urgent: {}", task.text);
     }
 }
 

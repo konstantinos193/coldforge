@@ -418,11 +418,11 @@ impl Running {
         Ok(Self { child, copy })
     }
 
-    /// Wait until the app accepts connections, or report why it never will.
+    /// Wait until the app answers requests, or report why it never will.
     async fn wait_until_listening(&mut self, address: &Address) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if TcpStream::connect(address.connect()).await.is_ok() {
+            if answers(address.connect()).await {
                 return Ok(());
             }
             if let Ok(Some(status)) = self.child.try_wait() {
@@ -445,6 +445,26 @@ impl Running {
         let _ = self.child.kill().await;
         let _ = tokio::fs::remove_file(&self.copy).await;
     }
+}
+
+/// Whether the app at `address` answers a request. The port takes connections as soon as the
+/// app binds it, but the app starts answering only after rendering its static pages, so a
+/// connection alone does not mean it is ready. Asks for `/_cf/health`; any answer counts, even
+/// a closed connection (an app serving HTTPS refuses the plain request).
+async fn answers(address: SocketAddr) -> bool {
+    let Ok(mut stream) = TcpStream::connect(address).await else {
+        return false;
+    };
+    let request =
+        format!("GET /_cf/health HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).await.is_err() {
+        // Reset by the app: something is there and handling connections.
+        return true;
+    }
+    let mut byte = [0; 1];
+    tokio::time::timeout(Duration::from_millis(250), stream.read(&mut byte))
+        .await
+        .is_ok()
 }
 
 /// Folders a rebuild depends on, watched with everything in them.
@@ -663,6 +683,47 @@ fn is_local_network(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app that has bound its port but is still rendering its static pages takes
+    /// connections without answering them: it is not ready until it answers.
+    #[tokio::test]
+    async fn an_app_is_ready_when_it_answers_not_when_its_port_is_bound() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(
+            TcpStream::connect(address).await.is_ok(),
+            "the port takes connections"
+        );
+        assert!(
+            !answers(address).await,
+            "ready while still rendering static pages"
+        );
+
+        // Prerendering is done: the app starts answering.
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut request = [0; 512];
+                    let _ = stream.read(&mut request).await;
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .await;
+                });
+            }
+        });
+        assert!(answers(address).await);
+    }
+
+    #[tokio::test]
+    async fn nothing_listening_is_not_ready() {
+        let address = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(!answers(address).await);
+    }
 
     #[test]
     fn events_are_single_line_server_sent_events() {

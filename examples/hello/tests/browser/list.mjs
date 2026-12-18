@@ -28,7 +28,7 @@ try {
   const state = () =>
     page.evaluate(() => ({
       ids: [...document.querySelectorAll(".checklist li")].map((li) => li.dataset.id),
-      texts: [...document.querySelectorAll(".checklist li")].map((li) => li.textContent.replace(/Up|Remove/g, "").trim()),
+      texts: [...document.querySelectorAll(".checklist li")].map((li) => li.textContent.replace(/Up|Flag|Remove/g, "").trim()),
       server: [...document.querySelectorAll(".checklist li")].map((li) => "server" in li.dataset),
       ticked: [...document.querySelectorAll(".checklist li input")].map((box) => box.checked),
       left: document.querySelector(".checklist .left").textContent,
@@ -53,6 +53,19 @@ try {
   assert.deepEqual(await state(), {
     ids: ["2", "1", "3"],
     texts: ["Clean the windows", "Make the beds", "Restock the minibar"],
+    server: [true, true, true],
+    ticked: [true, false, false],
+    left: "3",
+    toggle: "Hide",
+    lists: 1,
+  });
+
+  // An item edited under the same key: the row shows the new text and keeps its node and its
+  // ticked box.
+  await page.click(row(2, "flag"));
+  assert.deepEqual(await state(), {
+    ids: ["2", "1", "3"],
+    texts: ["Urgent: Clean the windows", "Make the beds", "Restock the minibar"],
     server: [true, true, true],
     ticked: [true, false, false],
     left: "3",

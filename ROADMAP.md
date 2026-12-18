@@ -183,6 +183,17 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - JavaScript modules: the relative-import check reads tokens, so comments and strings that mention `import "./x"` pass (#74). `[profile.cfislands]` keys the app sets win over Coldforge's defaults (#64).
   - `public/` files answer a single `Range: bytes=` with `206`, `416` past the end, the whole file for several ranges or with `If-Range`, and never compress a part (#69).
   - Browser tests `fields.mjs` (`/counter/fields`) and `notes.mjs` (`/notes`) cover the island and form fixes, in CI.
+- [x] Issue sweep, #84 to #99 (18/12/2026): 16 issues fixed in one pull request.
+  - Enhanced `<ActionForm>`: stylesheets both pages share follow the destination's order (#84); a field named `action`, `enctype` or `matches` no longer shadows the form's own properties, and a submitter's `formaction` and `formenctype` count (#85); a form or button aimed at another tab or frame (`target`, `formtarget`, `<base target>`) is left to the browser (#98); the destination's `lang` and `dir` replace the page's, or go when it has none (#97).
+  - Islands script: a page swap disposes the islands it removes: `mount` runs each island in a scope of its own and returns the function that disposes it, so effects, listeners and `on_cleanup` callbacks go with it (#89). A Ctrl/Cmd/Shift/Alt-click on a link in a loading island is left to the browser (#93). A "visible" island whose load failed starts when the wasm loads for another island, or when it comes into view again, with no retry loop while it stays in view (#92).
+  - `#[island]` names are ASCII, with a spanned error for others: the islands script finds islands by export name (#94).
+  - Keyed lists: `each_item(items, key, |item: Signal<T>| ...)` gives each row its item as a signal, which a kept row gets the new item through, so an edited item shows its new data and the row keeps its state (#91). `each` is unchanged, and its docs point to `each_item`.
+  - Streaming: a block whose future is ready on its first poll and renders an island loads the islands script (#87); blocks inside a fallback stop when that fallback is replaced, so a discarded spinner no longer holds the response open (#95); a panicking block renders nothing on the whole-page path too (the page cache, no nonce), not only when streaming (#96).
+  - `loading.rs` renders alongside the layouts and metadata instead of with them: a page that is ready is sent at once, and the loading view, if still rendering, is dropped (#86).
+  - Page cache: a background render that answers 404 or 410 drops the stored page; any other failure keeps the stale copy, and the next request tries again (#99).
+  - `coldforge dev` waits for the app to answer `GET /_cf/health`, not only for its port to take connections, so it no longer reports ready while static pages are still prerendering (#90).
+  - Styles: an `@layer` statement before a leading `@import` moves with it, in order, so hoisting imports keeps the layer order (#88).
+  - `boot.mjs` tests the islands script on pages it serves itself, with a stand-in for the wasm that can be slowed down or made to fail, and needs no app; it runs in CI. `list.mjs` covers an edited item under the same key.
 
 ## Later milestones
 

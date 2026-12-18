@@ -548,20 +548,23 @@ fn loading_handler(
             let mut __cf_loading_parts = __cf_parts.clone();
             #(let mut #outer_parts = __cf_parts.clone();)*
             let __cf_shell = async {
-                let (#(#outer_views,)* __cf_loading, #(#metadata_values,)*) =
+                let (#(#outer_views,)* (), #(#metadata_values,)*) =
                     ::coldforge::__private::tokio::join!(
                         #(#outer_modules::__cf_segment(&mut #outer_parts, &__cf_state),)*
-                        #loading_module::__cf_segment(&mut __cf_loading_parts, &__cf_state),
+                        async {},
                         #(#metadata_calls,)*
                     );
                 (
                     ::std::vec![#(#outer_views),*],
-                    __cf_loading,
                     ::std::vec![#((#metadata_positions, #metadata_values)),*],
                 )
             };
+            // Separate from the shell, so a page that is ready never waits for it.
+            let __cf_loading =
+                #loading_module::__cf_segment(&mut __cf_loading_parts, &__cf_state);
             ::coldforge::__private::finish_loading_page(
                 __cf_shell,
+                __cf_loading,
                 __cf_rest,
                 __CF_FALLBACKS,
                 __CF_BOUNDARY_LAYOUTS,
