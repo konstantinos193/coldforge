@@ -1,0 +1,26 @@
+[package]
+name = "coldforge-markup"
+description = "The markup compiler behind Coldforge's view!, shared by the macro and `coldforge dev`'s hot reload."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/coldforge-markup"
+authors.workspace = true
+keywords = ["html", "macro", "coldforge"]
+categories = ["web-programming"]
+
+[dependencies]
+coldforge-bridge.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+rstml.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+
+[lints]
+workspace = true

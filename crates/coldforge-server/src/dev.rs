@@ -6,10 +6,73 @@
 //! compiler's errors when one fails, and it reloads the page after a rebuild. Without the variable
 //! nothing is added: production pages never carry the script.
 
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+use coldforge_view::hot::Replaced;
 
 /// The environment variable `coldforge dev` sets to its event server's port.
 pub const ENV: &str = "COLDFORGE_DEV_RELOAD";
+
+/// The environment variable `coldforge dev` sets to the file where it writes markup edited
+/// since the build: the HTML of `view!`s whose code did not change.
+pub const TEMPLATES_ENV: &str = "COLDFORGE_DEV_TEMPLATES";
+
+/// The file of edited markup, when this process runs under `coldforge dev`.
+pub(crate) fn templates_file() -> Option<&'static Path> {
+    static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FILE.get_or_init(|| std::env::var_os(TEMPLATES_ENV).map(PathBuf::from))
+        .as_deref()
+}
+
+/// One `view!`'s new HTML, as `coldforge dev` writes it.
+#[derive(serde::Deserialize)]
+struct Edited {
+    file: String,
+    line: u32,
+    column: u32,
+    blocks: Vec<Vec<String>>,
+}
+
+/// Read the file of edited markup, and hand it to the views if it changed since the last
+/// request. It is small, and read only under `coldforge dev`. A file that is missing or does
+/// not parse means no edits.
+pub(crate) fn load_templates(file: &Path) {
+    static SEEN: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+    let bytes = std::fs::read(file).unwrap_or_default();
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if seen.as_ref() == Some(&bytes) {
+        return;
+    }
+    let edited: Vec<Edited> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let first = seen.is_none();
+    *seen = Some(bytes);
+    // Cached and static pages hold the old markup.
+    if !first {
+        crate::cache::forget_all();
+    }
+    coldforge_view::hot::replace(
+        edited
+            .into_iter()
+            .map(|edited| Replaced {
+                file: edited.file,
+                line: edited.line,
+                column: edited.column,
+                blocks: edited.blocks,
+            })
+            .collect(),
+    );
+}
+
+pub(crate) async fn templates_layer(request: Request, next: Next) -> Response {
+    if let Some(file) = templates_file() {
+        load_templates(file);
+    }
+    next.run(request).await
+}
 
 /// The event server's port, when this process runs under `coldforge dev`.
 pub(crate) fn port() -> Option<u16> {
@@ -93,6 +156,35 @@ mod tests {
             .unwrap_or_default();
         assert!(!body.to_ascii_lowercase().contains("</script"));
         assert!(!body.contains("<!--"));
+    }
+
+    #[test]
+    fn edited_markup_is_read_when_its_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("templates.json");
+        let id = "/app/src/../app/page.rs:3:5";
+        let piece = || {
+            coldforge_view::hot::piece(&coldforge_view::hot::template(id, 0, 1), 0, "old")
+                .to_owned()
+        };
+        std::fs::write(
+            &file,
+            r#"[{"file":"app/page.rs","line":3,"column":5,"blocks":[["new"]]}]"#,
+        )
+        .unwrap();
+        load_templates(&file);
+        assert_eq!(piece(), "new");
+        std::fs::write(
+            &file,
+            r#"[{"file":"app/page.rs","line":3,"column":5,"blocks":[["newer"]]}]"#,
+        )
+        .unwrap();
+        load_templates(&file);
+        assert_eq!(piece(), "newer");
+        // A rebuild empties it.
+        std::fs::write(&file, "[]").unwrap();
+        load_templates(&file);
+        assert_eq!(piece(), "old");
     }
 
     #[test]

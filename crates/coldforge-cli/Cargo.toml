@@ -21,6 +21,8 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+# The markup compiler behind `view!`: `coldforge dev` hot reloads HTML edits with it.
+coldforge-markup.workspace = true
 coldforge-router.workspace = true
 coldforge-server.workspace = true
 notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }

@@ -49,6 +49,8 @@ workspace = true
 [dev-dependencies]
 # The `#[action(client = ...)]` UI tests declare an island's stub and the form type it sends.
 coldforge-island.workspace = true
+# The hot reload test computes, as `coldforge dev` does, the new HTML of an edited view!.
+coldforge-markup.workspace = true
 serde.workspace = true
 trybuild = "=1.0.127"
 

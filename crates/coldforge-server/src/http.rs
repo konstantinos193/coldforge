@@ -266,6 +266,12 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
     let health = Router::new()
         .route("/_cf/health", get(liveness))
         .route(crate::csrf::ENDPOINT, get(crate::csrf::endpoint));
+    let router = if crate::dev::templates_file().is_some() {
+        // Under `coldforge dev`: markup edited since the build, before anything renders.
+        router.layer(from_fn(crate::dev::templates_layer))
+    } else {
+        router
+    };
     router
         // A cancelled handler drops its session changes. Liveness needs neither layer.
         .layer(from_fn(crate::session::layer))

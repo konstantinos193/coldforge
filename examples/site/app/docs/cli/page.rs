@@ -91,6 +91,12 @@ fn page() -> View {
                 "Builds and runs the app, then watches app/, src/, public/, Cargo.toml and "
                 "build.rs. On save it rebuilds, restarts the server and reloads every open tab."
             </p>
+            <p>
+                "When a save changes only the HTML inside " <code>"view!"</code> "s of app/ or "
+                "src/ (text, tags, static attributes, a component's children), the running app "
+                "takes the new HTML without a rebuild and the tab reloads, in a fraction of a "
+                "second. Any change to Rust code, a new file, or islands/ rebuilds as before."
+            </p>
             <Code lang={Lang::Plain} file="Terminal" code={DEV} />
             <ul>
                 <li>"A failed build shows the compiler's errors over the page and keeps the last good version running."</li>

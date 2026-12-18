@@ -12,7 +12,6 @@ mod component;
 mod island;
 mod props;
 mod segment;
-mod view;
 
 /// Write HTML with JSX-like markup and get a `View`.
 ///
@@ -34,7 +33,7 @@ mod view;
 ///   Elsewhere a closure renders once and `on:` does not compile.
 #[proc_macro]
 pub fn view(input: TokenStream) -> TokenStream {
-    view::expand(input.into()).into()
+    coldforge_markup::expand(input.into()).into()
 }
 
 /// The content-hashed URL of a file in `public/`, checked at compile time.

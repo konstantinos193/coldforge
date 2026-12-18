@@ -26,6 +26,8 @@ use std::sync::Arc;
 
 mod attributes;
 mod deferred;
+#[doc(hidden)]
+pub mod hot;
 mod metadata;
 pub use attributes::{Attributes, SpreadAttributes};
 use deferred::Deferred;

@@ -170,7 +170,7 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 
 **Running it** ([CLI](https://coldforge.app/docs/cli), [configuration](https://coldforge.app/docs/configuration), [testing](https://coldforge.app/docs/testing))
 
-- `coldforge dev` rebuilds on save, reloads the browser, and keeps the last good build running when one fails.
+- `coldforge dev` rebuilds on save, reloads the browser, and keeps the last good build running when one fails. An edit that changes only the HTML in `view!`s reaches the running app without a rebuild: visible in about 160 ms on Linux, against 1.6 s for a logic edit on hello.
 - `coldforge build` makes one binary with every asset inside; `coldforge new` also writes a distroless Dockerfile.
 - A package with several binaries picks its server with `--bin <name>` on `dev`, `build` and `start`, or Cargo's `default-run`. Every command answers `--help`.
 - `coldforge.toml` plus environment overrides, `GET /_cf/health` for liveness, graceful shutdown. Production refuses to start without `COLDFORGE_SECRET`.

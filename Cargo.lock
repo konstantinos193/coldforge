@@ -261,6 +261,7 @@ dependencies = [
  "axum",
  "coldforge-island",
  "coldforge-macros",
+ "coldforge-markup",
  "coldforge-router",
  "coldforge-server",
  "coldforge-view",
@@ -291,6 +292,7 @@ version = "0.0.7"
 name = "coldforge-cli"
 version = "0.0.7"
 dependencies = [
+ "coldforge-markup",
  "coldforge-router",
  "coldforge-server",
  "notify",
@@ -317,10 +319,21 @@ name = "coldforge-macros"
 version = "0.0.7"
 dependencies = [
  "coldforge-bridge",
+ "coldforge-markup",
+ "proc-macro2",
+ "quote",
+ "sha2",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "coldforge-markup"
+version = "0.0.7"
+dependencies = [
+ "coldforge-bridge",
  "proc-macro2",
  "quote",
  "rstml",
- "sha2",
  "syn 3.0.10",
 ]
 

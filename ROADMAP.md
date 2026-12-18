@@ -9,8 +9,8 @@ Last updated: 18/12/2026
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
-| M3 | Islands | In progress: step 1 done |
-| M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
+| M3 | Islands | In progress: step 1 done; actions from islands and typed JS events done; budget headroom open |
+| M4 | Dev loop | Done: rebuild and reload ([#9](https://github.com/konstantinos193/coldforge/pull/9)), markup hot reload without recompiling |
 | M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
 | M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
@@ -239,7 +239,9 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - `serde_json` was a quarter of the wasm: its reader, error messages, `Value` (built only to turn a form into fields) and float printer. The browser now reads props and action replies with `json.rs`, a small serde `Deserializer` whose errors are fixed strings and whose floats go through `parseFloat`; `form.rs` writes an action's input straight to fields. `serde_json` is a dependency on the server only. The reader is tested against `serde_json` on valid and invalid input, decoding both into `serde_json::Value`.
   - Smaller cuts: reply maps are lists rather than `BTreeMap`s, strings are sliced with `get` (indexing brings a panic message that formats with `char`'s `Debug`), and the error reporting in each island's `mount` is shared rather than copied.
   - In release builds, `wasm-opt -Oz` runs when it is installed (`COLDFORGE_WASM_OPT` names it, `off` skips it). It is optional because it saves only 3%, so nothing needs installing; when it fails, the build warns and keeps wasm-bindgen's output.
-- [ ] Smaller wasm, next: `core` is still 9.5 KB raw, mostly formatting for panic messages, which only a nightly `build-std` with immediate abort removes. dlmalloc is 7 KB, and a smaller allocator is worth measuring.
+- [x] A smaller allocator, measured (18/12/2026): `lol_alloc`'s `LockedAllocator<FreeListAllocator>` (safe to construct; the single-threaded one needs `unsafe`, which islands forbid) takes hello's wasm from 49.6 to 47.3 KB gzipped, 2.4 KB of a 58.5 KB download. Not the default: see "Decided against". An app can opt in with three lines in its islands crate (`#[global_allocator]` under `cfg(target_arch = "wasm32")`).
+- [ ] Smaller wasm, next: `core` is still 9.5 KB raw, mostly formatting for panic messages, which only a nightly `build-std` with immediate abort removes.
+- [ ] Budget headroom: hello's download is 58.5 KB of 60 (57.3 KB with `wasm-opt` 108), up from the 45.5 KB measured above as islands were added (54.7 KB at v0.0.7; `WeekPicked` and `on_js_event` add 2.5 KB). The next island in hello needs room made first.
 - [x] JavaScript from islands: `#[wasm_bindgen(inline_js = ...)]` and `#[wasm_bindgen(module = "/js/x.js")]` (a crate-relative file) work.
   - Each snippet or module is embedded as a file of its own at `/_cf/islands/snippets/<hash>.js`, with the same immutable cache headers as the other island files, and the glue's import specifiers are rewritten to those URLs. The browser loads them as the ES modules they are, so no bundler or Node is involved. The hash follows the content, so an edit changes the script's URL as well; identical modules share one file.
   - Editing a `module = "..."` file rebuilds: wasm-bindgen includes it with `include_str!`, so it is in the wasm's dep-info, which the build script already reports to cargo.
@@ -259,8 +261,12 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - `dev` serves the events itself, so the browser stays connected while the app restarts. It sets `COLDFORGE_DEV_RELOAD`, and only then do pages get the reload script. Release builds never carry it.
   - A failed build shows the compiler's errors over the page; the next good build reloads.
   - Only the app's own origin may listen: compile errors can quote source code.
-- [ ] Markup edits inside `view!` hot reload without recompiling (step 2).
-- [ ] Targets on the `rooms` example: a markup edit visible in under 300 ms, a logic edit in under 3 s. Today a logic edit takes 5 to 8 s on Windows, most of it linking.
+- [x] Markup edits inside `view!` hot reload without recompiling (step 2).
+  - The markup compiler moved from `coldforge-macros` into `coldforge-markup`, a plain library, so `coldforge dev` runs the same code as the macro. Each `view!` compiles to pieces of static HTML around parts of Rust code, in blocks: the `view!`, then the children of each component tag.
+  - In debug builds a `view!` asks, by `file!():line!():column!()`, whether it was handed new pieces (one relaxed atomic load until it has been). Release builds never ask.
+  - On save, `coldforge dev` compares each changed `.rs` file in `app/` and `src/` with the copy the running app was built from. When only HTML differs (the code of every part, the number of `view!`s and the rest of the file the same), it writes the new pieces to a file the app reads on its next request (`COLDFORGE_DEV_TEMPLATES`), drops the app's page cache, and reloads the tab. Anything else, `islands/` included (its wasm must match the HTML), rebuilds. Edits are keyed by the built file, so added lines move nothing; a rebuild compiles them in and empties the file; files saved during a build rebuild again.
+  - Tests: `coldforge-markup` (places, blocks, which edits count), `crates/coldforge/tests/hot_reload.rs` (this file edited as a string, then the compiled views write the new HTML: the macro and the parser agree on every place), the registry, the app's reader, and the CLI's state.
+- [x] Targets, measured on Linux (`examples/hello`, `/about`): a markup edit visible 160 ms after the save (150 ms of it the save debounce, 1 ms to compare), a logic edit in 1.6 s. Not measured on Windows here, where linking made a logic edit 5 to 8 s.
 
 ### M5: Streaming and errors
 
@@ -351,6 +357,8 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
 ## Decided against
 
 - **moka for the cache store (PLAN 5.8).** It brings a large dependency tree for what a mutex-guarded map with tags, TTLs and a single-flight lock per key does in a few hundred lines; revisit if contention shows up in profiles.
+- **A smaller allocator by default (M3).** `lol_alloc` saves 2.4 KB gzipped, but its author calls it a learning project and every allocation and free walks the whole free list, so islands that allocate a lot (long lists, frequent updates) get slower as the page lives; dlmalloc stays, and apps can opt in.
+- **Hot reloading markup by patching the DOM.** Reloading the tab is as fast here and keeps one code path; island state is lost either way, since islands rebuild.
 - **Keeping `cached` values in Redis too (M7).** They need only `Clone`, and requiring `Serialize` would break every existing call; `shared_cached` is the explicit opt-in for values worth computing once for all instances.
 - **Redis key sets per tag, deleted on revalidation.** A render racing the delete could write a stale copy back; versions stored with each copy rule that out without scanning keys.
 - **Pages with forms in the prerendered folder.** A static host cannot issue each visitor's CSRF token or run the action, so they stay on the server instead of shipping broken forms.

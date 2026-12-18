@@ -2,6 +2,7 @@
 
 mod cargo;
 mod dev;
+mod hot;
 mod new;
 
 use std::ffi::OsString;

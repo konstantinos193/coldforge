@@ -320,8 +320,8 @@ pub(crate) fn revalidate_here(tag: &str) {
     STORE.revalidate(tag);
 }
 
-/// Drop everything this instance keeps: it may have missed revalidations.
-#[cfg(feature = "redis")]
+/// Drop everything this instance keeps: it may have missed revalidations, or, under
+/// `coldforge dev`, the markup of its pages changed.
 pub(crate) fn forget_all() {
     let store = &*STORE;
     store.epoch.fetch_add(1, Ordering::SeqCst);
