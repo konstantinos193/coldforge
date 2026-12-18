@@ -27,7 +27,7 @@ pub fn metadata() -> Metadata {
     Metadata::new()
         .title("Notes")
         .description("Notes and the newsletter")
-        .stylesheet("/notes.css")
+        .stylesheet(coldforge::asset!("/notes.css"))
 }
 
 #[derive(serde::Deserialize)]

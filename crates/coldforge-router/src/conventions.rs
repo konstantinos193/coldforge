@@ -232,6 +232,7 @@ pub(crate) fn stylesheet(
             bytes: include_bytes!(#source),
             etag: #etag,
             immutable: true,
+            hashed: None,
         }
     };
     Ok(Some((asset, url)))
@@ -743,6 +744,19 @@ pub(crate) fn secret_kind(name: &str) -> Option<&'static str> {
     Some(kind)
 }
 
+/// `/images/card.png` with the first 16 hex digits of its SHA-256 before the extension:
+/// `/images/card.<hash>.png`. `coldforge::asset!` names files the same way.
+pub(crate) fn hashed_url(url: &str, digest: &str) -> String {
+    let hash = &digest[..16];
+    let (folder, name) = url.rsplit_once('/').unwrap_or(("", url));
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => {
+            format!("{folder}/{stem}.{hash}.{extension}")
+        }
+        _ => format!("{folder}/{name}.{hash}"),
+    }
+}
+
 fn collect_assets(
     root: &Path,
     dir: &Path,
@@ -787,9 +801,19 @@ fn collect_assets(
             let url = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
             let bytes = std::fs::read(&path)
                 .map_err(|e| RouterError::new(format!("cannot read {}: {e}", path.display())))?;
-            let etag = format!("W/\"{}\"", sha256_hex(&bytes));
+            let digest = sha256_hex(&bytes);
+            let etag = format!("W/\"{digest}\"");
+            let hashed = hashed_url(&url, &digest);
             let source = path.to_string_lossy();
-            found.push(quote! { ::coldforge::__private::StaticAsset { path: #url, bytes: include_bytes!(#source), etag: #etag, immutable: false } });
+            found.push(quote! {
+                ::coldforge::__private::StaticAsset {
+                    path: #url,
+                    bytes: include_bytes!(#source),
+                    etag: #etag,
+                    immutable: false,
+                    hashed: Some(#hashed),
+                }
+            });
         }
     }
     Ok(())
@@ -798,6 +822,27 @@ fn collect_assets(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests: panics are failures.
+
+    #[test]
+    fn hashed_urls_put_the_hash_before_the_extension() {
+        let digest = "0123456789abcdef0123";
+        assert_eq!(
+            super::hashed_url("/images/card.png", digest),
+            "/images/card.0123456789abcdef.png"
+        );
+        assert_eq!(
+            super::hashed_url("/archive.tar.gz", digest),
+            "/archive.tar.0123456789abcdef.gz"
+        );
+        assert_eq!(
+            super::hashed_url("/LICENSE", digest),
+            "/LICENSE.0123456789abcdef"
+        );
+        assert_eq!(
+            super::hashed_url("/.well-known/.hidden", digest),
+            "/.well-known/.hidden.0123456789abcdef"
+        );
+    }
 
     #[test]
     fn sha256_hex_is_lowercase_hex_of_the_digest() {

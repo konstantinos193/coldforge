@@ -43,6 +43,22 @@ pub struct StaticAsset {
     /// The URL changes whenever the contents do (`/_cf/styles.<hash>.css`), so browsers may keep
     /// it for a year without asking again.
     pub immutable: bool,
+    /// A second URL for the same file with its content hash in the name
+    /// (`/images/card.<hash>.png`), served with a year-long cache. `asset!` gives it.
+    pub hashed: Option<&'static str>,
+}
+
+impl StaticAsset {
+    /// Whether this file is served at `path`, and whether that URL is immutable.
+    fn matches(&self, path: &str) -> Option<bool> {
+        if self.path == path {
+            Some(self.immutable)
+        } else if self.hashed == Some(path) {
+            Some(true)
+        } else {
+            None
+        }
+    }
 }
 
 /// Whether `request` is for a file in `assets`, or has a path that is not valid UTF-8 once
@@ -50,7 +66,9 @@ pub struct StaticAsset {
 pub(crate) fn is_asset_request(request: &Request, assets: &[StaticAsset]) -> bool {
     percent_encoding::percent_decode_str(request.uri().path())
         .decode_utf8()
-        .map_or(true, |path| assets.iter().any(|asset| asset.path == path))
+        .map_or(true, |path| {
+            assets.iter().any(|asset| asset.matches(&path).is_some())
+        })
 }
 
 /// What a `Range` header asks of a file `len` bytes long.
@@ -114,7 +132,10 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
     let Ok(path) = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(asset) = assets.iter().find(|asset| asset.path == path) else {
+    let Some((asset, immutable)) = assets
+        .iter()
+        .find_map(|asset| asset.matches(&path).map(|immutable| (asset, immutable)))
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if request.method() != Method::GET && request.method() != Method::HEAD {
@@ -185,7 +206,7 @@ pub fn static_response(request: Request, assets: &'static [StaticAsset]) -> Resp
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(if asset.immutable {
+        HeaderValue::from_static(if immutable {
             "public, max-age=31536000, immutable"
         } else {
             "public, max-age=0, must-revalidate"
@@ -394,12 +415,14 @@ mod tests {
             bytes: b"hello",
             etag: "W/\"abc\"",
             immutable: false,
+            hashed: None,
         },
         StaticAsset {
             path: "/_cf/styles.0123.css",
             bytes: b"body{}",
             etag: "W/\"0123\"",
             immutable: true,
+            hashed: None,
         },
     ];
 
@@ -421,12 +444,45 @@ mod tests {
     }
 
     #[test]
+    fn a_public_file_is_also_served_at_its_hashed_url_for_a_year() {
+        static PUBLIC: &[StaticAsset] = &[StaticAsset {
+            path: "/images/card.png",
+            bytes: b"png",
+            etag: "W/\"1\"",
+            immutable: false,
+            hashed: Some("/images/card.0123456789abcdef.png"),
+        }];
+        let get = |path| static_response(Request::get(path).body(Body::empty()).unwrap(), PUBLIC);
+        let plain = get("/images/card.png");
+        assert_eq!(
+            plain.headers()[header::CACHE_CONTROL],
+            "public, max-age=0, must-revalidate"
+        );
+        let hashed = get("/images/card.0123456789abcdef.png");
+        assert_eq!(hashed.status(), StatusCode::OK);
+        assert_eq!(
+            hashed.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(hashed.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(
+            get("/images/card.0123456789abcdee.png").status(),
+            StatusCode::NOT_FOUND
+        );
+        let request = Request::get("/images/card.0123456789abcdef.png")
+            .body(Body::empty())
+            .unwrap();
+        assert!(is_asset_request(&request, PUBLIC));
+    }
+
+    #[test]
     fn svg_files_are_sandboxed_and_other_files_are_not() {
         static SVG: &[StaticAsset] = &[StaticAsset {
             path: "/pic.svg",
             bytes: b"<svg onload=\"alert(1)\"/>",
             etag: "W/\"1\"",
             immutable: false,
+            hashed: None,
         }];
         let get =
             |path, assets| static_response(Request::get(path).body(Body::empty()).unwrap(), assets);
@@ -594,6 +650,7 @@ mod tests {
             bytes: &[b'a'; 4096],
             etag: "W/\"big\"",
             immutable: false,
+            hashed: None,
         }];
         let router = http_layers(
             Router::new().fallback(|request: Request| async move { static_response(request, BIG) }),

@@ -152,6 +152,7 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 - Every `.css` in `styles/` is joined into one hashed, immutable stylesheet, linked by `<Head />`. Relative `url(...)`s resolve as if `styles/` were the site root, so `styles/pages/card.css` reaches `public/images/card.png` with `url(../images/card.png)` (or `url(/images/card.png)` from anywhere). Leading `@import`s move to the top of the bundle; a relative `@import` is a build error, since every file in `styles/` is in the bundle already.
 - Tailwind v3 and v4 compile at build time with Tailwind's standalone CLI. Coldforge never downloads it; it uses `COLDFORGE_TAILWIND`, `[styles] tailwind` in `coldforge.toml`, or `tailwindcss` on `PATH`.
 - `public/` is embedded in the binary and served with ETags and single byte ranges (`206`), so audio and video can seek. Nothing is read from disk at runtime.
+- `asset!("/images/card.png")` gives `/images/card.<hash>.png`, served with a year-long immutable cache, and fails to compile when the file is missing.
 
 **Secure by default** ([post-quantum HTTPS](https://coldforge.app/docs/encryption), [deploying](https://coldforge.app/docs/deploying))
 

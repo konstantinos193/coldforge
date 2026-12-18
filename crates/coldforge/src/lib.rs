@@ -24,7 +24,7 @@ pub use coldforge_router::{RouterError, build, generate};
 #[cfg(feature = "runtime")]
 pub use {
     axum,
-    coldforge_macros::{action, layout, page},
+    coldforge_macros::{action, asset, layout, page},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
         FormState, IntoSegment, Invalid, JsIsland, JsIslandProps, Multipart, PageError, Redirect,

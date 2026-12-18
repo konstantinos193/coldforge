@@ -91,6 +91,7 @@ pub(crate) fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
             bytes: include_bytes!(#source),
             etag: #etag,
             immutable: true,
+            hashed: None,
         }
     }
 }

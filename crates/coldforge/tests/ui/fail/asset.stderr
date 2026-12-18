@@ -1,0 +1,23 @@
+error: no file public/no/such/file.png: asset! names a file in public/
+ --> tests/ui/fail/asset.rs:2:31
+  |
+2 |     let _ = coldforge::asset!("/no/such/file.png");
+  |                               ^^^^^^^^^^^^^^^^^^^
+
+error: asset! URLs start with `/`: "/images/card.png"
+ --> tests/ui/fail/asset.rs:3:31
+  |
+3 |     let _ = coldforge::asset!("images/card.png");
+  |                               ^^^^^^^^^^^^^^^^^
+
+error: /../Cargo.toml is not served from public/ (empty, `..` or hidden parts)
+ --> tests/ui/fail/asset.rs:4:31
+  |
+4 |     let _ = coldforge::asset!("/../Cargo.toml");
+  |                               ^^^^^^^^^^^^^^^^
+
+error: asset! takes a string literal: the file's URL, like "/images/card.png"
+ --> tests/ui/fail/asset.rs:6:31
+  |
+6 |     let _ = coldforge::asset!(path);
+  |                               ^^^^

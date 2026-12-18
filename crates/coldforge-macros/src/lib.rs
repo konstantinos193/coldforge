@@ -7,6 +7,7 @@
 use proc_macro::TokenStream;
 
 mod action;
+mod asset;
 mod component;
 mod island;
 mod props;
@@ -34,6 +35,20 @@ mod view;
 #[proc_macro]
 pub fn view(input: TokenStream) -> TokenStream {
     view::expand(input.into()).into()
+}
+
+/// The content-hashed URL of a file in `public/`, checked at compile time.
+///
+/// ```ignore
+/// view! { <img src={asset!("/images/card.png")} alt="" /> }
+/// ```
+///
+/// Gives `"/images/card.<hash>.png"`, where the hash is the start of the file's SHA-256. The
+/// server answers that URL with a year-long, immutable cache; the plain URL stays served and
+/// revalidates. A missing file is a compile error.
+#[proc_macro]
+pub fn asset(input: TokenStream) -> TokenStream {
+    asset::expand(input.into()).into()
 }
 
 /// Turn a function into a page: the content for one route.

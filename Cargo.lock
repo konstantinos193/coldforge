@@ -284,6 +284,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rstml",
+ "sha2",
  "syn 3.0.10",
 ]
 

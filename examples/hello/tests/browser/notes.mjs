@@ -18,7 +18,7 @@ const head = (page) =>
     title: document.title,
     description: document.querySelector('meta[name="description"]')?.content,
     stylesheets: [...document.querySelectorAll('link[rel="stylesheet"]')]
-      .map((link) => new URL(link.href).pathname)
+      .map((link) => new URL(link.href).pathname.replace(/\.[0-9a-f]{16}\./, "."))
       .filter((path) => !path.startsWith("/_cf/")),
     color: getComputedStyle(document.querySelector("h1")).color,
   }));
