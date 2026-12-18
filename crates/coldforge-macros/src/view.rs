@@ -393,6 +393,9 @@ fn component_call(
     let mut props_path = path.path.clone();
     let last = props_path.segments.last_mut()?;
     let action_form = last.ident == "ActionForm";
+    if last.ident == "JsIsland" {
+        check_js_island(element, errors);
+    }
     last.ident = format_ident!("{}Props", last.ident, span = last.ident.span());
 
     let mut fields = Vec::new();
@@ -442,6 +445,60 @@ fn component_call(
         None => quote_spanned! {span=> #props_path::__cf_builder() },
     };
     Some(quote_spanned! {span=> #path(#builder #(#fields)* .__cf_build()) })
+}
+
+/// `<JsIsland>`: the build finds components by reading the source, so `src` (and `load`, which
+/// the loader reads) must be string literals, and `src` must name something it can bundle.
+fn check_js_island(element: &NodeElement<rstml::Infallible>, errors: &mut Vec<syn::Error>) {
+    let literal = |key: &str| {
+        element
+            .attributes()
+            .iter()
+            .find_map(|attribute| match attribute {
+                NodeAttribute::Attribute(attribute) if attribute.key.to_string() == key => {
+                    Some(match attribute.value() {
+                        Some(Expr::Lit(ExprLit {
+                            lit: Lit::Str(text),
+                            ..
+                        })) => Ok(text.clone()),
+                        _ => Err(attribute.key.span()),
+                    })
+                }
+                _ => None,
+            })
+    };
+    match literal("src") {
+        None => errors.push(syn::Error::new(
+            element.name().span(),
+            "a JsIsland needs `src`, the component it mounts: \
+             `src=\"package:Export\"` or `src=\"./js/File.jsx\"`",
+        )),
+        Some(Err(span)) => errors.push(syn::Error::new(
+            span,
+            "`src` must be a string literal: the build finds the components to bundle by \
+             reading the source",
+        )),
+        Some(Ok(src)) => {
+            if let Err(error) = coldforge_bridge::spec::parse(&src.value()) {
+                errors.push(syn::Error::new(src.span(), error));
+            }
+        }
+    }
+    match literal("load") {
+        Some(Err(span)) => errors.push(syn::Error::new(
+            span,
+            "`load` must be a string literal: \"now\", \"visible\", \"idle\" or \"interaction\"",
+        )),
+        Some(Ok(load))
+            if !["now", "visible", "idle", "interaction"].contains(&load.value().as_str()) =>
+        {
+            errors.push(syn::Error::new(
+                load.span(),
+                "`load` is \"now\", \"visible\", \"idle\" or \"interaction\"",
+            ));
+        }
+        _ => {}
+    }
 }
 
 /// The builder call for one prop. `action_form` says the component is `ActionForm`, whose

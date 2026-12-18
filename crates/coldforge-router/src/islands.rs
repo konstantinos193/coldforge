@@ -20,9 +20,10 @@
 
 use std::path::Path;
 
-use proc_macro2::TokenStream;
 #[cfg(any(feature = "islands", test))]
-use {crate::conventions::sha256_hex, quote::quote};
+use crate::conventions::sha256_hex;
+use proc_macro2::TokenStream;
+use quote::quote;
 
 use crate::RouterError;
 
@@ -81,8 +82,7 @@ pub(crate) fn package(
 }
 
 /// An embedded, content-hashed file.
-#[cfg(any(feature = "islands", test))]
-fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
+pub(crate) fn asset(url: &str, file: &Path, digest: &str) -> TokenStream {
     let source = file.to_string_lossy();
     let etag = format!("W/\"{digest}\"");
     quote! {

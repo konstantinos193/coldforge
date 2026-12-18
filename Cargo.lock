@@ -237,6 +237,15 @@ dependencies = [
 [[package]]
 name = "coldforge-bridge"
 version = "0.0.7"
+dependencies = [
+ "coldforge-bridge",
+ "proc-macro2",
+ "serde_json",
+ "sha2",
+ "syn 3.0.10",
+ "tempfile",
+ "toml",
+]
 
 [[package]]
 name = "coldforge-cache"
@@ -271,6 +280,7 @@ dependencies = [
 name = "coldforge-macros"
 version = "0.0.7"
 dependencies = [
+ "coldforge-bridge",
  "proc-macro2",
  "quote",
  "rstml",
@@ -293,6 +303,7 @@ dependencies = [
 name = "coldforge-router"
 version = "0.0.7"
 dependencies = [
+ "coldforge-bridge",
  "proc-macro2",
  "quote",
  "serde_json",

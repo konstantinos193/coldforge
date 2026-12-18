@@ -59,6 +59,7 @@ pub fn create(
     source: &Source,
     template: Template,
     database: Option<Database>,
+    js: bool,
 ) -> Result<(), String> {
     let name = dir
         .file_name()
@@ -76,39 +77,49 @@ pub fn create(
     let lib = name.replace('-', "_");
     let islands = template == Template::Islands;
     // The template's own parts go in first: they hold __NAME__ and __LIB__ too.
+    let when_js = |part: &'static str| if js { part } else { "" };
     let fill = |text: &str| {
-        text.replace(
-            "__ISLANDS_DEPENDENCY__",
-            if islands { ISLANDS_DEPENDENCY } else { "" },
-        )
-        .replace("__DOCKER_WASM__", if islands { DOCKER_WASM } else { "" })
-        .replace(
-            "__README_ISLANDS__",
-            if islands { README_ISLANDS } else { "" },
-        )
-        .replace(
-            "__STYLES_ISLANDS__",
-            if islands { STYLES_ISLANDS } else { "" },
-        )
-        .replace(
-            "__PAGE_ISLANDS_USE__",
-            if islands { PAGE_ISLANDS_USE } else { "" },
-        )
-        .replace(
-            "__PAGE_ISLANDS_VIEW__",
-            if islands { PAGE_ISLANDS_VIEW } else { "" },
-        )
-        .replace("__SQLX_DEPENDENCY__", SQLX_DEPENDENCY)
-        .replace("__NAME__", name)
-        .replace("__LIB__", &lib)
-        .replace("__DEPENDENCY__", &dependencies.app)
-        .replace("__BUILD_DEPENDENCY__", &dependencies.build)
-        .replace("__ISLAND_DEPENDENCY__", &dependencies.island)
+        text.replace("__DOCKER_JS_STAGE__", when_js(DOCKER_JS_STAGE))
+            .replace("__DOCKER_JS__", when_js(DOCKER_JS))
+            .replace("__README_JS__", when_js(README_JS))
+            .replace("__PAGE_JS_VIEW__", when_js(PAGE_JS_VIEW))
+            .replace("__STYLES_JS__", when_js(STYLES_JS))
+            .replace("__IGNORE_JS__", when_js("/node_modules\n"))
+            .replace(
+                "__ISLANDS_DEPENDENCY__",
+                if islands { ISLANDS_DEPENDENCY } else { "" },
+            )
+            .replace("__DOCKER_WASM__", if islands { DOCKER_WASM } else { "" })
+            .replace(
+                "__README_ISLANDS__",
+                if islands { README_ISLANDS } else { "" },
+            )
+            .replace(
+                "__STYLES_ISLANDS__",
+                if islands { STYLES_ISLANDS } else { "" },
+            )
+            .replace(
+                "__PAGE_ISLANDS_USE__",
+                if islands { PAGE_ISLANDS_USE } else { "" },
+            )
+            .replace(
+                "__PAGE_ISLANDS_VIEW__",
+                if islands { PAGE_ISLANDS_VIEW } else { "" },
+            )
+            .replace("__SQLX_DEPENDENCY__", SQLX_DEPENDENCY)
+            .replace("__NAME__", name)
+            .replace("__LIB__", &lib)
+            .replace("__DEPENDENCY__", &dependencies.app)
+            .replace("__BUILD_DEPENDENCY__", &dependencies.build)
+            .replace("__ISLAND_DEPENDENCY__", &dependencies.island)
     };
-    let files = match database {
+    let mut files = match database {
         None => FILES.to_vec(),
         Some(Database::Sqlite) => sqlite_files(),
     };
+    if js {
+        files.extend(JS_FILES);
+    }
     let files = files
         .into_iter()
         .filter_map(|(path, text)| match (path, template, database) {
@@ -224,8 +235,11 @@ const FILES: &[(&str, &str)] = &[
     ("Cargo.toml", CARGO_TOML),
     ("coldforge.toml", SERVER_TOML),
     ("Dockerfile", DOCKERFILE),
-    (".dockerignore", "/target\n/.git\n.env\n.env.*\n"),
-    (".gitignore", "/target\n.env\n.env.*\n"),
+    (
+        ".dockerignore",
+        "/target\n/.git\n__IGNORE_JS__.env\n.env.*\n",
+    ),
+    (".gitignore", "/target\n__IGNORE_JS__.env\n.env.*\n"),
     ("build.rs", BUILD_RS),
     ("src/lib.rs", LIB_RS),
     ("src/main.rs", MAIN_RS),
@@ -250,7 +264,7 @@ fn sqlite_files() -> Vec<(&'static str, &'static str)> {
                 "/target
 /.git
 /data
-.env
+__IGNORE_JS__.env
 .env.*
 ",
             ),
@@ -258,7 +272,7 @@ fn sqlite_files() -> Vec<(&'static str, &'static str)> {
                 path,
                 "/target
 /data
-.env
+__IGNORE_JS__.env
 .env.*
 ",
             ),
@@ -328,11 +342,11 @@ request_timeout_seconds = 60
 max_concurrent_requests = 64
 "#;
 
-const DOCKERFILE: &str = r#"FROM rust:1-trixie AS build
+const DOCKERFILE: &str = r#"__DOCKER_JS_STAGE__FROM rust:1-trixie AS build
 __DOCKER_WASM__WORKDIR /src
 ENV CARGO_TARGET_DIR=/build
 COPY . .
-RUN cargo build --locked --release --bin __NAME__
+__DOCKER_JS__RUN cargo build --locked --release --bin __NAME__
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 WORKDIR /app
@@ -344,11 +358,11 @@ ENTRYPOINT ["/app/server"]
 "#;
 
 /// Like the plain Dockerfile, plus a `/data` folder the non-root user can write, for SQLite.
-const SQLITE_DOCKERFILE: &str = r#"FROM rust:1-trixie AS build
+const SQLITE_DOCKERFILE: &str = r#"__DOCKER_JS_STAGE__FROM rust:1-trixie AS build
 __DOCKER_WASM__WORKDIR /src
 ENV CARGO_TARGET_DIR=/build
 COPY . .
-RUN cargo build --locked --release --bin __NAME__
+__DOCKER_JS__RUN cargo build --locked --release --bin __NAME__
 # Distroless has no shell, so the data folder is made here and copied over.
 RUN mkdir /data
 
@@ -433,7 +447,7 @@ fn page() -> View {
         <h1>"Welcome to __NAME__"</h1>
         <p>"Edit " <code>"app/page.rs"</code> " and save. " <code>"coldforge dev"</code> " rebuilds and reloads this page."</p>
         <p>"Add a page by making a folder: " <code>"app/about/page.rs"</code> " answers " <code>"/about"</code> "."</p>
-    }
+        __PAGE_JS_VIEW__}
 }
 "#;
 
@@ -480,7 +494,7 @@ code {
   body { color: #ededed; background: #0a0a0a; }
   code { background: #1c1c1c; }
 }
-__STYLES_ISLANDS__"#;
+__STYLES_ISLANDS____STYLES_JS__"#;
 
 const README_MD: &str = r#"# __NAME__
 
@@ -497,7 +511,7 @@ Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `no
 is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
 is bundled into one file that every page links through `<Head />`. Static files in `public/`
 are served from the root URL.
-__README_ISLANDS__
+__README_ISLANDS____README_JS__
 ## Deploy
 
 Generate and commit `Cargo.lock` with `cargo generate-lockfile`. Build with
@@ -610,7 +624,7 @@ async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Resul
             {form.error("body").map(|error| view! { <p>{error}</p> })}
             <button>"Add"</button>
         </ActionForm>
-        __PAGE_ISLANDS_VIEW__<ul>
+        __PAGE_ISLANDS_VIEW____PAGE_JS_VIEW__<ul>
             {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
         </ul>
     })
@@ -655,7 +669,7 @@ Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `no
 is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
 is bundled into one file that every page links through `<Head />`. Static files in `public/`
 are served from the root URL.
-__README_ISLANDS__
+__README_ISLANDS____README_JS__
 ## Database
 
 - `src/db.rs` opens the pool and applies the migrations. `src/main.rs` calls it before the
@@ -736,7 +750,7 @@ fn page() -> View {
         <p>"This counter is an island. The server rendered it, then the browser made the buttons work from a small WebAssembly file. Change it in " <code>"islands/src/lib.rs"</code> "."</p>
         <Counter start={0} />
         <p>"The rest of the page is plain HTML. Edit " <code>"app/page.rs"</code> " and save: " <code>"coldforge dev"</code> " rebuilds and reloads it."</p>
-    }
+        __PAGE_JS_VIEW__}
 }
 "#;
 
@@ -767,6 +781,80 @@ rustup target add wasm32-unknown-unknown
 ```
 
 Set `COLDFORGE_SKIP_ISLANDS=1` to build without it: islands then render but do not react.
+"#;
+
+/// The files `--js` adds: the npm packages and a component of the app's own.
+const JS_FILES: [(&str, &str); 2] = [("package.json", PACKAGE_JSON), ("js/Hello.jsx", HELLO_JSX)];
+
+/// Exact versions, so a build months from now bundles the same code. `npm install` writes the
+/// lockfile, which the Dockerfile's `npm ci` needs.
+const PACKAGE_JSON: &str = r#"{
+  "name": "__NAME__",
+  "private": true,
+  "description": "npm components for <JsIsland>. Node is needed to build only; the server never runs it.",
+  "type": "module",
+  "dependencies": {
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
+"#;
+
+const HELLO_JSX: &str = r#"// A Preact component, mounted by <JsIsland src="./js/Hello.jsx"> in app/page.rs. The server
+// sends `name`; the button works once the component is mounted. React components work too:
+// `react` is bundled as Preact's compatibility layer.
+import { useState } from "preact/hooks";
+
+export default function Hello({ name }) {
+  const [waves, setWaves] = useState(0);
+  return (
+    <p class="hello">
+      Hello from npm, {name}!{" "}
+      <button type="button" onClick={() => setWaves(waves + 1)}>
+        Wave back ({waves})
+      </button>
+    </p>
+  );
+}
+"#;
+
+/// `npm ci` in a stage of its own: the build stage takes `node_modules` from it, and the final
+/// image has no Node.
+const DOCKER_JS_STAGE: &str = r#"FROM node:22-trixie-slim AS js
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci
+
+"#;
+
+const DOCKER_JS: &str = "COPY --from=js /src/node_modules node_modules\n";
+
+const PAGE_JS_VIEW: &str = r#"<JsIsland src="./js/Hello.jsx" props={std::collections::BTreeMap::from([("name", "__NAME__")])}>
+            <p class="hello">"Hello from npm, __NAME__!"</p>
+        </JsIsland>
+    "#;
+
+const STYLES_JS: &str = r#"
+.hello button { margin-left: 8px; padding: 4px 12px; border: 1px solid #c9ccd1; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+"#;
+
+const README_JS: &str = r#"
+## npm components
+
+`<JsIsland src="./js/Hello.jsx" props={...}>` mounts a Preact or React component in the
+browser, over the fallback the server rendered inside the tag. `src` can also name a package
+from `package.json`, as `"package:Export"`. The build bundles every one it finds in `app/` and
+`src/` with esbuild, so install the packages once, and after changing `package.json`:
+
+```sh
+npm install
+```
+
+Node is needed to build only: the binary embeds the bundle and never runs Node. Commit
+`package-lock.json`; the Dockerfile installs from it with `npm ci`. Set `COLDFORGE_SKIP_JS=1`
+to build without the components: pages then show their fallbacks.
 "#;
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use coldforge::prelude::*;
+use serde::Serialize;
 
 use hello_islands::{Counter, CounterProps};
 
@@ -15,6 +16,7 @@ async fn page(
 ) -> Result<View> {
     let room = state.rooms.iter().find(|room| room.id == id).ok_or_else(Error::not_found)?;
     let requests = state.requests_for(id).len();
+    let weeks = occupancy(id);
     Ok(view! {
         <Card title={room.name.clone()}>
             <p>{&room.description}</p>
@@ -24,6 +26,13 @@ async fn page(
         <Await future={availability(state.clone(), id)}>
             <p class="availability">"Checking availability..."</p>
         </Await>
+        <h3>"Occupancy"</h3>
+        <JsIsland src="./js/Occupancy.jsx" props={Occupancy { room: &room.name, weeks: &weeks }} load="visible" class="occupancy">
+            <table>
+                <tr><th>"Week"</th><th>"Booked"</th></tr>
+                {weeks.iter().map(|week| view! { <tr><td>{&week.week}</td><td>{week.percent} "%"</td></tr> }).collect::<Vec<_>>()}
+            </table>
+        </JsIsland>
         <h3>"Guests"</h3>
         <Counter start={1} />
         <h3>"Ask to book it"</h3>
@@ -38,6 +47,30 @@ async fn page(
         </ActionForm>
         <p class="requests">{requests} " requests so far."</p>
     })
+}
+
+/// The occupancy chart's props: `<JsIsland>` sends them to the component as JSON.
+#[derive(Serialize)]
+struct Occupancy<'a> {
+    room: &'a str,
+    weeks: &'a [Week],
+}
+
+#[derive(Serialize)]
+struct Week {
+    week: String,
+    percent: u32,
+}
+
+/// The share of nights booked in each of the last eight weeks. Made up, but the same on every
+/// visit.
+fn occupancy(id: u32) -> Vec<Week> {
+    (1..=8)
+        .map(|week| Week {
+            week: format!("W{week}"),
+            percent: (id * 37 + week * 13) % 61 + 30,
+        })
+        .collect()
 }
 
 /// How many nights of the month are still free. It stands in for a slow call to a channel

@@ -2,7 +2,7 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 14/12/2026
+Last updated: 18/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
@@ -12,7 +12,7 @@ Last updated: 14/12/2026
 | M3 | Islands | In progress: step 1 done |
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
 | M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
-| M6 | npm bridge | Planned |
+| M6 | npm bridge | In progress: `<JsIsland>`, esbuild and Preact done, Recharts in `examples/hello`; typed events open |
 | M7 | Caching and static | In progress: page and data cache, tags, static pages done |
 | M8 | Ship v0.1 | Planned |
 
@@ -291,9 +291,26 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 ### M6: npm bridge
 
-- [ ] Decide the bundler (esbuild or Rolldown) and the default target (React or Preact).
-- [ ] `<JsIsland src="package:Export" props={...} />`, bundled at build time. Node is needed for the build only, never in production.
-- [ ] Recharts chart rendering in `examples/rooms`.
+The milestone's "done when", a Recharts chart rendering in an example, holds: `examples/hello` draws one at `/rooms/{id}`. Usage is in README's "npm components, where Rust has none".
+
+- [x] Decided (18/12/2026): esbuild, with Preact as the default target. esbuild is one native binary that npm installs, stable, and fast enough to run in every build script (about 10 ms for hello's components). Preact is about 5 KB gzipped against React's 45, and `preact/compat` runs React libraries unchanged; `framework = "react"` under `[js]` in `coldforge.toml` uses React itself. Rolldown is in "Decided against".
+- [x] `<JsIsland src="..." props={...} load="..." class="...">fallback</JsIsland>` (`coldforge-server`): the server renders the children inside `<cf-js-island style="display:block" data-cf-js="src" data-props="json">`, and the browser mounts the component in their place. Readers without JavaScript see the fallback.
+  - `src`: `"package"` (the default export), `"package:Export"` (scoped and subpath packages too), `"./file.jsx"` or `"./file.jsx:Export"`, from the folder of `Cargo.toml`. `coldforge-bridge::spec` parses it; `view!` refuses a `src` or `load` that is not a string literal, a `src` that names nothing bundlable (an absolute path, a URL, an export that is not an identifier) and an unknown `load`, pointing at the value (trybuild `js_island_src.rs`).
+  - `props`: any `Serialize`, as JSON in the attribute (escaped like any attribute). An object's fields become props, `null` none, anything else the `value` prop. Props that fail to serialize leave the fallback, with a warning in the log. The component also gets `emit(name, detail)`: a bubbling, composed `CustomEvent` from the island.
+  - `load`: `"now"`, `"visible"` (200 px ahead), `"idle"` or `"interaction"`, as for `#[island]`, without the click replay.
+- [x] Build (`coldforge-bridge`, feature `build`, called by `coldforge::build()`): the `.rs` files under `app/` and `src/` are read as tokens, so comments and strings never count, and every `<JsIsland ... src="...">` is collected with its file and line. None, and nothing else happens: apps without npm components need no Node, esbuild or `package.json`.
+  - The loader (`loader.js`) gets a table from each `src` to a dynamic `import()` of its module, and the framework's mount code. esbuild bundles it from stdin, from the app's folder, with `--splitting`: each component is a chunk, the framework is a chunk the first component brings, and every file is named by its hash. Release builds are minified with `NODE_ENV=production`.
+  - Output goes to a scratch folder and is copied to `OUT_DIR/coldforge_js` only when it changed, so an unchanged bundle does not recompile the app; files of an earlier bundle are removed. Every file is embedded and served under `/_cf/js/` with the immutable cache headers of the islands files.
+  - Inputs from esbuild's metafile outside `node_modules`, plus `package.json` and the lockfile, are reported to cargo, so an edit to a component or an `npm install` rebuilds. With a `package.json`, `src/` is watched too, and `coldforge dev` watches `js/`, `package.json` and the lockfiles.
+  - esbuild comes from `COLDFORGE_ESBUILD`, `[js] esbuild` in `coldforge.toml`, the nearest `node_modules` (its native binary, also on Windows), then `PATH`. Coldforge never downloads it. A missing esbuild or package fails the build saying to run `npm ci`; `COLDFORGE_SKIP_JS=1` builds without the bundle.
+- [x] Pages: only a page that renders a `<JsIsland>` loads the loader (a module script in `<Head />`, or at the end of the page without one; also from a streamed `<Await>` block and on a page shown again after a failed post). The view records it apart from wasm islands, so a page with only npm components does not load the wasm islands script, and the reverse.
+  - When the islands script swaps in a new body (an `<ActionForm>` posted with `fetch`), it imports the new page's module scripts and sends `cf:swap`; the loader unmounts components that left and mounts the new ones.
+- [x] `examples/hello`: a Recharts bar chart of a room's occupancy on `/rooms/{id}`, over a table, from `js/Occupancy.jsx`, with Preact. The loader is about 1 KB gzipped, Preact 5 KB, and Recharts with its dependencies 132 KB, fetched only on that page when the chart nears the viewport.
+- [x] `coldforge new --js`: `package.json` (Preact and esbuild, exact versions), `js/Hello.jsx` mounted on the home page, `node_modules` ignored, and a Dockerfile stage that runs `npm ci` and hands `node_modules` to the build stage, so the final image has no Node. Combines with `--islands` and `--db sqlite`.
+- [x] Tests: `src` parsing, the scan (lines, comments, strings, hidden folders), the entry, `[js]` config, esbuild lookup order, and real esbuild bundles against hello's `node_modules` (chunks, hashes, untouched files when unchanged, failures naming the package); the component's HTML and escaping; the loader only where needed (head, no head, streamed, failed post); hello's page, loader and every chunk served; `coldforge new --js` bundling for real; and in Chromium (`tests/browser/chart.mjs`, `new-js.mjs`, in CI): no chunk before the chart is near, the chart replaces the table with eight bars and no CSP error, a bar's event reaches the document, the table without JavaScript, and the chart mounting again after a body swap.
+- [ ] Typed events from JS to Rust islands: today a component's `emit` is a DOM event that a Rust island would have to listen for by hand.
+- [ ] Server rendering of npm components (out of scope for v0.1: they mount on the client).
+- [ ] A per-component size report in `coldforge build`, and a budget an app can set.
 
 ### M7: Caching and static
 
@@ -319,7 +336,7 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 ### M8: Ship v0.1
 
 - [x] One binary with every asset embedded, and a generated distroless Dockerfile.
-- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, eleven docs pages and this roadmap, with no JavaScript.
+- [ ] Docs site built with Coldforge itself. Started in `examples/site` (`cargo run -p site`): home, twelve docs pages and this roadmap, with no JavaScript.
 - [ ] Published crates and `cargo install coldforge-cli`.
   - From 0.0.4, every published crate links the website as its homepage and its docs.rs page (the CLI: its guide page) as documentation on crates.io. `tests/pipeline/tests/manifests.rs` checks each one.
 - [ ] Final name check: GitHub org, domains, trademark.
@@ -330,6 +347,9 @@ Being built ahead of M3, because nobody outside this repository can start a proj
 
 - **Leptos's `reactive_graph` for signals.** Built for multi-threaded server rendering, which islands do not need, at a cost in wasm size, and its API follows Leptos's releases. Our own core is a few hundred lines (M3).
 - **A separate CLI build step for islands (as cargo-leptos and Trunk do).** The app's build script builds them, so `cargo build` and `cargo test` alone produce a working binary.
+- **Rolldown for the npm bridge (M6).** Rust, and it could be linked in one day, but it is younger than esbuild and not a single binary npm installs everywhere. esbuild does what the bridge needs (splitting, aliases, JSX, a metafile) today.
+- **Downloading esbuild or Node from the build.** Supply chain and offline builds, as for Tailwind: the app's own `npm ci` installs esbuild, pinned in its lockfile.
+- **React as the default for npm components.** About 45 KB gzipped against Preact's 5, and `preact/compat` runs the React libraries an app reaches for (Recharts in `examples/hello`). React stays one setting away.
 
 - **ML-DSA, SLH-DSA or ML-KEM for sessions and CSRF tokens.** Both use symmetric 256-bit keys (XChaCha20-Poly1305, HMAC-SHA256), which quantum computers do not break, and the server only checks its own tokens, so no public key is involved. An ML-DSA signature (about 2.4 KB) would also crowd the 4 KB session cookie. Revisit only if a feature needs others to verify Coldforge's signatures, such as signed outgoing webhooks.
 - **HQC.** NIST's 2025 backup key-exchange pick, not offered by rustls or browsers in TLS. ML-KEM covers key exchange; revisit if browsers adopt it.

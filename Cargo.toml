@@ -19,6 +19,7 @@ coldforge-macros = { path = "crates/coldforge-macros", version = "0.0.7" }
 coldforge-view = { path = "crates/coldforge-view", version = "0.0.7" }
 coldforge-server = { path = "crates/coldforge-server", version = "0.0.7" }
 coldforge-island = { path = "crates/coldforge-island", version = "0.0.7" }
+coldforge-bridge = { path = "crates/coldforge-bridge", version = "0.0.7" }
 
 # Runtime
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "tokio", "query", "matched-path"] }

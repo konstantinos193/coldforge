@@ -27,19 +27,36 @@ use crate::FormContext;
 /// The swap function, defined once per streamed page.
 const SWAP: &str = include_str!("swap.js");
 
-/// The islands that a page needs, and whether its `<head>` already loads their script.
+/// One kind of island a page may need (wasm islands or npm components), and whether its
+/// `<head>` already loads their script.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Islands {
-    /// The islands script, when the app has islands.
+    /// The script that starts them, when the app has islands of this kind.
     pub(crate) script: Option<&'static str>,
     /// The page's `<head>` loads the script.
     pub(crate) in_head: bool,
-    /// The page outside its blocks renders an island.
+    /// The page outside its blocks renders an island of this kind.
     pub(crate) in_page: bool,
+    /// npm components (`<JsIsland>`) rather than wasm islands.
+    pub(crate) js: bool,
 }
 
+impl Islands {
+    /// Whether `view` renders an island of this kind.
+    fn rendered_by(&self, view: &View) -> bool {
+        if self.js {
+            view.has_js_islands()
+        } else {
+            view.has_islands()
+        }
+    }
+}
+
+/// Both kinds: the wasm islands, then the npm components.
+pub(crate) type PageIslands = [Islands; 2];
+
 /// Answer with `view`, whose `<Await>` blocks follow as they resolve.
-pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Response {
+pub(crate) fn respond(view: View, form: &FormContext, islands: PageIslands) -> Response {
     let dev = cfg!(debug_assertions) && !form.is_production();
     // The page cache keeps the page whole, with a mark where each visitor's form fields go.
     if form.capturing() {
@@ -96,16 +113,18 @@ pub(crate) fn respond(view: View, form: &FormContext, islands: Islands) -> Respo
 async fn whole(
     view: View,
     fields: String,
-    islands: Islands,
+    islands: PageIslands,
     dev: bool,
     nonce: Option<String>,
 ) -> Result<String, Infallible> {
     let view = view.resolve().await;
-    let needs_script = view.has_islands() && !islands.in_head;
+    let needed = islands.map(|kind| kind.rendered_by(&view) && !kind.in_head);
     let mut html = view.into_html_with_form_fields(&fields);
     let tail = split_tail(&mut html);
-    if needs_script && let Some(src) = islands.script {
-        html.push_str(&module_script(src));
+    for (kind, needed) in islands.iter().zip(needed) {
+        if needed && let Some(src) = kind.script {
+            html.push_str(&module_script(src));
+        }
     }
     html.push_str(&tail);
     if dev {
@@ -117,7 +136,7 @@ async fn whole(
 struct Streaming {
     fields: String,
     nonce: String,
-    islands: Islands,
+    islands: PageIslands,
     dev: bool,
     deadline: Option<Instant>,
 }
@@ -135,7 +154,9 @@ struct State {
     step: Step,
     running: FuturesUnordered<Block>,
     next_id: u32,
-    needs_script: bool,
+    /// For each kind of island: a block rendered one and the page's `<head>` does not load
+    /// its script, so the tail must.
+    needs_script: [bool; 2],
     /// The closing `</body></html>`, sent last.
     tail: String,
     page: Streaming,
@@ -159,7 +180,7 @@ fn blocks(
         step: Step::Shell(shell),
         running,
         next_id,
-        needs_script: page.islands.in_page && !page.islands.in_head,
+        needs_script: page.islands.map(|kind| kind.in_page && !kind.in_head),
         tail,
         page,
     };
@@ -197,10 +218,10 @@ fn blocks(
                 }
                 Step::Tail(end) => {
                     let mut chunk = String::new();
-                    if state.needs_script
-                        && let Some(src) = state.page.islands.script
-                    {
-                        chunk.push_str(&module_script(src));
+                    for (kind, needed) in state.page.islands.iter().zip(state.needs_script) {
+                        if needed && let Some(src) = kind.script {
+                            chunk.push_str(&module_script(src));
+                        }
                     }
                     chunk.push_str(&end);
                     state.step = Step::Done;
@@ -218,8 +239,10 @@ impl State {
     fn block(&mut self, id: u32, view: Option<View>) -> String {
         let mut html = String::new();
         if let Some(view) = view {
-            if view.has_islands() && !self.page.islands.in_head {
-                self.needs_script = true;
+            for (kind, needed) in self.page.islands.iter().zip(&mut self.needs_script) {
+                if kind.rendered_by(&view) && !kind.in_head {
+                    *needed = true;
+                }
             }
             let mut pending = Vec::new();
             html = view.into_streaming_html_with(
@@ -356,11 +379,20 @@ mod tests {
         (form, nonce.unwrap())
     }
 
-    const NO_ISLANDS: Islands = Islands {
-        script: None,
-        in_head: false,
-        in_page: false,
-    };
+    const NO_ISLANDS: PageIslands = [
+        Islands {
+            script: None,
+            in_head: false,
+            in_page: false,
+            js: false,
+        },
+        Islands {
+            script: None,
+            in_head: false,
+            in_page: false,
+            js: true,
+        },
+    ];
 
     async fn chunks(response: Response) -> Vec<String> {
         let mut stream = response.into_body().into_data_stream();
@@ -527,11 +559,15 @@ mod tests {
             out.raw("<cf-island></cf-island>");
             out.finish()
         };
-        let islands = Islands {
-            script: form.islands_script(),
-            in_head: false,
-            in_page: false,
-        };
+        let islands = [
+            Islands {
+                script: form.islands_script(),
+                in_head: false,
+                in_page: false,
+                js: false,
+            },
+            NO_ISLANDS[1],
+        ];
         let sent = chunks(respond(
             document(vec![awaiting(after(1, island), "wait")]),
             &form,
@@ -545,11 +581,15 @@ mod tests {
 
         // Loaded by the head already: not again.
         let (form, _) = streaming();
-        let loaded = Islands {
-            script: Some("/_cf/islands.js"),
-            in_head: true,
-            in_page: true,
-        };
+        let loaded = [
+            Islands {
+                script: Some("/_cf/islands.js"),
+                in_head: true,
+                in_page: true,
+                js: false,
+            },
+            NO_ISLANDS[1],
+        ];
         let island = {
             let mut out = HtmlWriter::new();
             out.islands();
@@ -562,5 +602,62 @@ mod tests {
         ))
         .await;
         assert_eq!(chunks.last().unwrap(), "</body></html>");
+    }
+
+    #[tokio::test]
+    async fn npm_components_in_a_block_load_their_own_script_and_not_the_islands_script() {
+        let (form, _) = streaming();
+        let islands = [
+            Islands {
+                script: Some("/_cf/islands.js"),
+                in_head: false,
+                in_page: false,
+                js: false,
+            },
+            Islands {
+                script: Some("/_cf/js/stdin.ABC.js"),
+                in_head: false,
+                in_page: false,
+                js: true,
+            },
+        ];
+        let chart = {
+            let mut out = HtmlWriter::new();
+            out.js_islands();
+            out.raw("<cf-js-island></cf-js-island>");
+            out.finish()
+        };
+        let sent = chunks(respond(
+            document(vec![awaiting(after(1, chart.clone()), "wait")]),
+            &form,
+            islands,
+        ))
+        .await;
+        assert_eq!(
+            sent.last().unwrap(),
+            r#"<script type="module" src="/_cf/js/stdin.ABC.js"></script></body></html>"#
+        );
+
+        // A page that cannot stream (the page cache keeps it whole) gets it too.
+        let (parts, ()) = Request::get("/rooms")
+            .extension(crate::cache::Capture)
+            .body(())
+            .unwrap()
+            .into_parts();
+        let capturing = FormContext::from_parts(&parts);
+        let whole = chunks(respond(
+            document(vec![awaiting(after(1, chart), "wait")]),
+            &capturing,
+            islands,
+        ))
+        .await
+        .concat();
+        assert!(
+            whole.ends_with(
+                r#"<script type="module" src="/_cf/js/stdin.ABC.js"></script></body></html>"#
+            ),
+            "{whole}"
+        );
+        assert!(!whole.contains("/_cf/islands.js"), "{whole}");
     }
 }

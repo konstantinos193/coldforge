@@ -118,7 +118,7 @@ impl View {
             match segment {
                 Segment::Html(part) => out.html.push_str(&part),
                 Segment::FormFields => out.html.push_str(out.fields),
-                Segment::Slot | Segment::Head | Segment::Islands => {}
+                Segment::Slot | Segment::Head | Segment::Islands(_) => {}
                 Segment::Await(deferred) => match deferred.take() {
                     Some(mut future) => {
                         if let Some(view) = (out.ready)(&mut future) {

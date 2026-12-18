@@ -448,7 +448,7 @@ impl Running {
 }
 
 /// Folders a rebuild depends on, watched with everything in them.
-const WATCHED_FOLDERS: [&str; 6] = [
+const WATCHED_FOLDERS: [&str; 7] = [
     "app",
     "src",
     "public",
@@ -457,14 +457,20 @@ const WATCHED_FOLDERS: [&str; 6] = [
     "islands",
     // `sqlx::migrate!()` embeds these in a project made with `--db sqlite`.
     "migrations",
+    // The app's own `<JsIsland>` components; esbuild bundles them in the build script.
+    "js",
 ];
 
 /// Files at the top of the project a rebuild depends on.
-const WATCHED_FILES: [&str; 3] = [
+const WATCHED_FILES: [&str; 6] = [
     "Cargo.toml",
     "build.rs",
     // `[server]` sets the address and `[styles] tailwind` names the Tailwind CLI.
     "coldforge.toml",
+    // npm packages for `<JsIsland>`: an install changes the lockfile, which rebuilds the bundle.
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
 ];
 
 /// Watches the files a rebuild depends on. Editor scratch files are ignored.
@@ -800,6 +806,9 @@ mod tests {
             "Cargo.toml",
             "build.rs",
             "islands/src/lib.rs",
+            "js/Chart.jsx",
+            "package.json",
+            "package-lock.json",
         ] {
             assert!(is_input(&project.join(input), project), "{input}");
         }
@@ -811,6 +820,8 @@ mod tests {
             "data/app.db",
             "app/.page.rs.swp",
             "notes/coldforge.toml",
+            "node_modules/recharts/index.js",
+            "js/.Chart.jsx.swp",
         ] {
             assert!(!is_input(&project.join(other), project), "{other}");
         }

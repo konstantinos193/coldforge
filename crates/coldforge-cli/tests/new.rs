@@ -448,4 +448,137 @@ fn new_without_islands_has_none() {
     }
     let told = String::from_utf8_lossy(&output.stdout);
     assert!(!told.contains("wasm32"), "{told}");
+    // Nor any npm.
+    assert!(!project.join("package.json").exists());
+    assert!(!project.join("js").exists());
+    assert!(!read(".gitignore").contains("node_modules"));
+    assert!(!read("Dockerfile").contains("node"));
+    assert!(!read("app/page.rs").contains("JsIsland"));
+    assert!(!told.contains("npm"), "{told}");
+}
+
+#[test]
+fn new_with_js_bundles_its_component_as_generated() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("js-app");
+    let coldforge = coldforge_crate();
+    let output = new(
+        &project,
+        &["--js", "--coldforge-path", coldforge.to_str().unwrap()],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let told = String::from_utf8_lossy(&output.stdout);
+    assert!(told.contains("npm install"), "{told}");
+
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    let package = read("package.json");
+    assert!(package.contains("\"name\": \"js-app\""), "{package}");
+    assert!(package.contains("\"preact\": \"11.3.0\""), "{package}");
+    assert!(package.contains("\"esbuild\": \"0.28.2\""), "{package}");
+    assert!(read("js/Hello.jsx").contains("export default function Hello"));
+    let page = read("app/page.rs");
+    assert!(page.contains("<JsIsland src=\"./js/Hello.jsx\""), "{page}");
+    assert!(page.contains("(\"name\", \"js-app\")"), "{page}");
+    for ignore in [".gitignore", ".dockerignore"] {
+        assert!(read(ignore).contains("/node_modules\n"), "{ignore}");
+    }
+    let dockerfile = read("Dockerfile");
+    assert!(
+        dockerfile.starts_with("FROM node:22-trixie-slim AS js\n"),
+        "{dockerfile}"
+    );
+    assert!(dockerfile.contains("RUN npm ci\n"), "{dockerfile}");
+    assert!(
+        dockerfile.contains("COPY . .\nCOPY --from=js /src/node_modules node_modules\n"),
+        "{dockerfile}"
+    );
+    assert!(read("README.md").contains("## npm components"));
+    assert!(read("styles/app.css").contains(".hello"));
+    for file in [
+        "Cargo.toml",
+        "app/page.rs",
+        "Dockerfile",
+        "README.md",
+        "package.json",
+        "styles/app.css",
+        ".gitignore",
+    ] {
+        assert!(!read(file).contains("__"), "{file} has a placeholder left");
+    }
+
+    // The build script bundles the component with esbuild and Preact: those `examples/hello`
+    // installs (run `npm ci` there), linked in where `npm install` would put them. Where links
+    // need privileges (Windows), the build skips the bundle and only the Rust is checked.
+    let hello_modules =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello/node_modules");
+    #[cfg(unix)]
+    let skip = {
+        assert!(
+            hello_modules.join("esbuild").is_dir(),
+            "run `npm ci` in examples/hello: this test bundles with its esbuild"
+        );
+        std::os::unix::fs::symlink(&hello_modules, project.join("node_modules")).unwrap();
+        "0"
+    };
+    #[cfg(not(unix))]
+    let skip = {
+        let _ = hello_modules;
+        "1"
+    };
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/coldforge-new-test");
+    let check = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["check", "--quiet"])
+        .current_dir(&project)
+        .env("CARGO_TARGET_DIR", target)
+        .env("COLDFORGE_SKIP_JS", skip)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "the generated js project does not build:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn new_with_js_islands_and_sqlite_has_every_part() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("all-app");
+    let output = new(&project, &["--js", "--islands", "--db", "sqlite"]);
+    assert!(output.status.success());
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    let page = read("app/page.rs");
+    assert!(page.contains("<Counter start={0} />"), "{page}");
+    assert!(page.contains("<JsIsland src=\"./js/Hello.jsx\""), "{page}");
+    assert!(page.contains(".bind(body)"), "{page}");
+    let ignore = read(".gitignore");
+    assert!(
+        ignore.contains("/data") && ignore.contains("/node_modules"),
+        "{ignore}"
+    );
+    let dockerfile = read("Dockerfile");
+    assert!(dockerfile.contains("RUN npm ci"), "{dockerfile}");
+    assert!(
+        dockerfile.contains("wasm32-unknown-unknown"),
+        "{dockerfile}"
+    );
+    assert!(dockerfile.contains("VOLUME /data"), "{dockerfile}");
+    let readme = read("README.md");
+    for section in ["## Islands", "## npm components", "## Database"] {
+        assert!(readme.contains(section), "{section}");
+    }
+    for file in [
+        "Cargo.toml",
+        "app/page.rs",
+        "Dockerfile",
+        "README.md",
+        ".gitignore",
+        ".dockerignore",
+    ] {
+        assert!(!read(file).contains("__"), "{file} has a placeholder left");
+    }
 }

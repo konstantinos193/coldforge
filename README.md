@@ -94,6 +94,26 @@ pub fn Counter(start: i32) -> View {
 
 A page uses it as `<Counter start={3} />`. The server renders it, and the browser hydrates that HTML from a small WebAssembly bundle: all of `examples/hello`'s islands are 49.9 KB gzipped, script included, under a 60 KB budget that CI enforces (release builds run `wasm-opt` when it is installed). Pages without an island load none of it. [Islands guide](https://coldforge.app/docs/islands).
 
+## npm components, where Rust has none
+
+```rust
+// app/rooms/[id]/page.rs
+view! {
+    <JsIsland src="./js/Occupancy.jsx" props={Occupancy { room: &room.name, weeks: &weeks }} load="visible">
+        <table>{/* the same numbers, for readers without JavaScript */}</table>
+    </JsIsland>
+}
+```
+
+Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a React or Preact component in the browser, over the fallback the server rendered inside the tag. `src` is a package (`"recharts:LineChart"`) or a file of the app's (`"./js/Occupancy.jsx"`, which can use any package). At build time, `coldforge::build()` finds every `<JsIsland>` in `app/` and `src/` and bundles it with esbuild from the app's `node_modules`, into hashed chunks embedded in the binary. Node is needed to build only; the server never runs it.
+
+- Preact by default, with `react` and `react-dom` aliased to `preact/compat`, so React libraries work unchanged: `examples/hello` draws a Recharts chart this way. `framework = "react"` under `[js]` in `coldforge.toml` uses React itself.
+- `props` is any `Serialize` value, sent as JSON. The component also gets `emit(name, detail)`, which dispatches a bubbling DOM event from the island.
+- Each component is a chunk of its own, loaded only by pages that show it, with the framework fetched with the first one: the loader is about 1 KB gzipped and Preact about 5 KB. `load` takes the same `"visible"`, `"idle"` and `"interaction"` as `#[island]`.
+- `src` must be a string literal that names something bundlable, checked by `view!` at compile time. A missing package fails the build with esbuild's message.
+- esbuild is found through `COLDFORGE_ESBUILD`, `[js] esbuild` in `coldforge.toml`, the nearest `node_modules`, then `PATH`. `COLDFORGE_SKIP_JS=1` builds without the bundle; pages then show their fallbacks.
+- `coldforge new --js` starts a project with `package.json` (Preact, esbuild), a component in `js/`, and a Dockerfile that runs `npm ci` in a stage the final image does not keep.
+
 ## What is in it
 
 **Routing and rendering** ([routing](https://coldforge.app/docs/routing), [components](https://coldforge.app/docs/components))
@@ -122,6 +142,10 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 - `signal`, `memo` and `effect`; `{move || ...}` for text, attributes or whole views that follow signals; `each(...)` for keyed lists that keep each row's state.
 - Load on page load, `"visible"`, `"idle"` or `"interaction"` (a click before the island is ready is replayed).
 - JavaScript through wasm-bindgen, with `inline_js` or `module = "/js/file.js"`, served under content hashes. No bundler and no Node.
+
+**npm components** ([npm components](#npm-components-where-rust-has-none))
+
+- `<JsIsland src="package:Export" props={...}>` mounts a Preact or React component over a server-rendered fallback, bundled by esbuild at build time and embedded in the binary.
 
 **Styles and files** ([styles and Tailwind](https://coldforge.app/docs/configuration#styles))
 
@@ -155,7 +179,7 @@ A page uses it as `<Counter start={3} />`. The server renders it, and the browse
 3. **Conventions over configuration.** The `app/` folder is the router.
 4. **No waterfalls.** Every layout and page in a route loads in parallel.
 5. **One binary.** All assets are embedded in a single executable.
-6. **Do not fight npm.** Rust by default, npm components as an escape hatch (planned, M6).
+6. **Do not fight npm.** Rust by default, npm components as an escape hatch (`<JsIsland>`).
 7. **Stand on existing crates.** Axum, Tower, Tokio and serde. Write only what is new.
 
 ## Is it the right framework for you?
@@ -173,7 +197,7 @@ Coldforge is a thin layer over Axum, aimed at server-rendered apps with forms an
 | `coldforge-view` | `View`, HTML rendering and escaping |
 | `coldforge-server` | Axum integration, request pipeline, TLS |
 | `coldforge-island` | Islands runtime: signals, hydration |
-| `coldforge-bridge` | npm islands (planned, M6) |
+| `coldforge-bridge` | npm components: finds `<JsIsland>`s and bundles them with esbuild |
 | `coldforge-cache` | Route and data cache (planned, M7) |
 
 ## Roadmap
@@ -186,7 +210,7 @@ Coldforge is a thin layer over Axum, aimed at server-rendered apps with forms an
 | M3 | Islands | Working; follow-ups open |
 | M4 | Dev loop | In progress: markup hot reload open |
 | M5 | Streaming and errors | `<Await>` and `loading.rs` done; in-order mode open |
-| M6 | npm bridge | Planned |
+| M6 | npm bridge | `<JsIsland>` with esbuild and Preact done; typed events open |
 | M7 | Caching and static | Page and data cache, tags, static pages done |
 | M8 | Ship v0.1 | In progress: crates published, website live |
 

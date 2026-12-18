@@ -2,3 +2,6 @@ body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 0 auto; p
 nav a { margin-right: 12px; }
 .error { color: #b00020; }
 .notice { padding: 8px 12px; border-radius: 6px; background: #e8f5e9; }
+cf-js-island.occupancy { min-height: 220px; }
+cf-js-island.occupancy table { border-collapse: collapse; }
+cf-js-island.occupancy td, cf-js-island.occupancy th { padding: 2px 12px; text-align: left; }

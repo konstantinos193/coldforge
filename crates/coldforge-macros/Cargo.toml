@@ -16,6 +16,7 @@ categories = ["web-programming"]
 proc-macro = true
 
 [dependencies]
+coldforge-bridge.workspace = true
 proc-macro2.workspace = true
 quote.workspace = true
 rstml.workspace = true

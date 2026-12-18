@@ -219,11 +219,16 @@ document.addEventListener("submit", async (event) => {
   }
   // A page with `<Await>` blocks arrived whole, but its swap scripts do not run here.
   for (const block of doc.querySelectorAll('template[id^="cf-r"]')) __cf_swap_in(doc, block);
+  // Nor do its module scripts, such as the npm components' loader: import them (a module the
+  // page has already loaded runs only once), then tell them the body changed.
+  const modules = [...doc.querySelectorAll('script[type="module"][src]')].map((s) => s.src);
   document.body.replaceWith(document.adoptNode(doc.body));
   tidy();
   if (res.redirected) scrollTo(0, 0);
   else document.querySelector('[aria-invalid="true"]')?.focus();
   __cf_scan();
+  for (const src of modules) import(src).catch(() => {});
+  document.dispatchEvent(new Event("cf:swap"));
 });
 // Back and forward across pages this script swapped in: load the page that belongs there.
 addEventListener("popstate", (event) => event.state?.cf && location.reload());

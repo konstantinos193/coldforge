@@ -1,0 +1,35 @@
+error: `src` must be a string literal: the build finds the components to bundle by reading the source
+ --> tests/ui/fail/js_island_src.rs:6:31
+  |
+6 |     let _ = view! { <JsIsland src={src} /> };
+  |                               ^^^
+
+error: a JsIsland needs `src`, the component it mounts: `src="package:Export"` or `src="./js/File.jsx"`
+ --> tests/ui/fail/js_island_src.rs:7:22
+  |
+7 |     let _ = view! { <JsIsland props={1} /> };
+  |                      ^^^^^^^^
+
+error: `/abs/Chart.jsx`: absolute paths and URLs are not bundled; write `package`, `package:Export`, `./file.jsx` or `./file.jsx:Export`
+ --> tests/ui/fail/js_island_src.rs:8:35
+  |
+8 |     let _ = view! { <JsIsland src="/abs/Chart.jsx" /> };
+  |                                   ^^^^^^^^^^^^^^^^
+
+error: `recharts:Line-Chart`: `Line-Chart` is not a JavaScript export name; write `package`, `package:Export`, `./file.jsx` or `./file.jsx:Export`
+ --> tests/ui/fail/js_island_src.rs:9:35
+  |
+9 |     let _ = view! { <JsIsland src="recharts:Line-Chart" /> };
+  |                                   ^^^^^^^^^^^^^^^^^^^^^
+
+error: `load` is "now", "visible", "idle" or "interaction"
+  --> tests/ui/fail/js_island_src.rs:10:51
+   |
+10 |     let _ = view! { <JsIsland src="recharts" load="later" /> };
+   |                                                   ^^^^^^^
+
+error: `load` must be a string literal: "now", "visible", "idle" or "interaction"
+  --> tests/ui/fail/js_island_src.rs:11:46
+   |
+11 |     let _ = view! { <JsIsland src="recharts" load={when} /> };
+   |                                              ^^^^

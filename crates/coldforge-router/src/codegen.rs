@@ -14,6 +14,7 @@ pub(crate) fn generate(
     assets: TokenStream,
     stylesheet: Option<&str>,
     islands_script: Option<&str>,
+    js_islands_script: Option<&str>,
 ) -> Result<TokenStream, crate::RouterError> {
     let stylesheets = stylesheet.into_iter();
     // Pages that render an island load the islands script.
@@ -21,6 +22,14 @@ pub(crate) fn generate(
         quote! {
             let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
                 ::coldforge::__private::IslandsScript(#script),
+            ));
+        }
+    });
+    // Pages that render a `<JsIsland>` load the npm components' loader.
+    let js_islands = js_islands_script.map(|script| {
+        quote! {
+            let dispatch = dispatch.layer(::coldforge::__private::axum::Extension(
+                ::coldforge::__private::JsIslandsScript(#script),
             ));
         }
     });
@@ -260,6 +269,7 @@ pub(crate) fn generate(
                 ::coldforge::__private::Stylesheets(&[#(#stylesheets),*]),
             ));
             #islands
+            #js_islands
             ::coldforge::__private::http_layers(dispatch)
         }
     })

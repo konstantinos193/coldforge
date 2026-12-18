@@ -30,7 +30,7 @@ use tower::ServiceExt;
 
 use crate::config::Mode;
 use crate::invalid::{Invalid, Submission};
-use crate::{Action, Error, IslandsScript, Session, Stylesheets, csrf};
+use crate::{Action, Error, IslandsScript, JsIslandsScript, Session, Stylesheets, csrf};
 
 /// The form field that says which page a form was on.
 const PAGE_FIELD: &str = "_cf_page";
@@ -82,6 +82,7 @@ pub struct FormContext {
     stylesheets: &'static [&'static str],
     nonce: Option<crate::CspNonce>,
     islands: Option<&'static str>,
+    js_islands: Option<&'static str>,
     deadline: Option<tokio::time::Instant>,
     capturing: bool,
 }
@@ -112,6 +113,10 @@ impl FormContext {
                 .extensions
                 .get::<IslandsScript>()
                 .map(|script| script.0),
+            js_islands: parts
+                .extensions
+                .get::<JsIslandsScript>()
+                .map(|script| script.0),
             deadline: parts
                 .extensions
                 .get::<crate::http::Deadline>()
@@ -140,6 +145,11 @@ impl FormContext {
     /// The URL of the islands script, when the app has islands.
     pub(crate) fn islands_script(&self) -> Option<&'static str> {
         self.islands
+    }
+
+    /// The URL of the npm components loader, when the app uses `<JsIsland>`.
+    pub(crate) fn js_islands_script(&self) -> Option<&'static str> {
+        self.js_islands
     }
 
     /// The app's stylesheets, which every page links.
@@ -373,6 +383,7 @@ where
         stylesheets: parts.extensions.get::<Stylesheets>().copied(),
         mode: parts.extensions.get::<Mode>().copied(),
         islands: parts.extensions.get::<IslandsScript>().copied(),
+        js_islands: parts.extensions.get::<JsIslandsScript>().copied(),
     };
     let mut response = handle(Request::from_parts(parts, body)).await;
 
@@ -470,6 +481,7 @@ struct Carried {
     stylesheets: Option<Stylesheets>,
     mode: Option<Mode>,
     islands: Option<IslandsScript>,
+    js_islands: Option<JsIslandsScript>,
 }
 
 /// Render `page` again for a failed post, as the browser would get it, with `422` instead of
@@ -510,6 +522,9 @@ where
     }
     if let Some(islands) = carried.islands {
         request.extensions_mut().insert(islands);
+    }
+    if let Some(js_islands) = carried.js_islands {
+        request.extensions_mut().insert(js_islands);
     }
 
     let Ok(mut response) = pages(state).oneshot(request).await;
@@ -604,6 +619,7 @@ Content-Disposition: form-data; name=\"photo\";                     filename=\"a
             stylesheets: None,
             mode: None,
             islands: None,
+            js_islands: None,
         };
         let submission = Submission {
             action: "test",
