@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use coldforge_bridge::build::{Options, build};
+use coldforge_bridge::build::{Options, SIZES_FILE, build};
 
 /// A project folder inside `examples/hello`, so esbuild and packages resolve from its
 /// `node_modules`.
@@ -104,6 +104,30 @@ fn bundles_each_component_into_its_own_chunk_with_a_hashed_loader() {
             .all(|p| !p.to_string_lossy().contains("node_modules"))
     );
 
+    // The size report: the loader, the framework and each component's module, with the chunks
+    // it imports. Both Greeting exports share one module; the package is its own.
+    let names: Vec<&str> = bundle.sizes.iter().map(|size| size.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "./js/Greeting.jsx, ./js/Greeting.jsx:Shout",
+            "framework",
+            "loader",
+            "preact/hooks:useState"
+        ],
+        "{:#?}",
+        bundle.sizes
+    );
+    for size in &bundle.sizes {
+        assert!(size.gzip > 0 && size.gzip < size.bytes, "{size:?}");
+    }
+    let report = std::fs::read_to_string(out.path().join(SIZES_FILE)).unwrap();
+    assert_eq!(report.lines().count(), 4, "{report}");
+    assert!(
+        report.starts_with("./js/Greeting.jsx, ./js/Greeting.jsx:Shout\t"),
+        "{report}"
+    );
+
     // Building again with nothing changed gives the same files, untouched.
     let modified = std::fs::metadata(&loader.path).unwrap().modified().unwrap();
     let again = build(root.path(), out.path(), &Options::default())
@@ -176,4 +200,33 @@ fn a_missing_package_or_file_fails_with_esbuilds_message() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("Missing.jsx"), "{error}");
+}
+
+#[test]
+fn a_component_over_the_budget_fails_the_build() {
+    let root = project();
+    write(root.path(), "app/page.rs", PAGE);
+    write(
+        root.path(),
+        "js/Greeting.jsx",
+        &format!(
+            "const words = {:?};\n\
+             export default () => <p>{{words}}</p>;\nexport const Shout = () => <b>!</b>;\n",
+            (0..4000)
+                .map(|i| format!("w{i}x{}", i * 7919 % 10007))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    );
+    write(root.path(), "coldforge.toml", "[js]\nbudget_kb = 1\n");
+    let out = tempfile::tempdir().unwrap();
+    let error = build(root.path(), out.path(), &Options::default()).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("over the 1 KB budget"), "{message}");
+    assert!(message.contains("./js/Greeting.jsx"), "{message}");
+    // The framework and the loader are not held to it.
+    assert!(!message.contains("framework"), "{message}");
+
+    write(root.path(), "coldforge.toml", "[js]\nbudget_kb = 500\n");
+    build(root.path(), out.path(), &Options::default()).unwrap();
 }

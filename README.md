@@ -108,10 +108,11 @@ view! {
 Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a React or Preact component in the browser, over the fallback the server rendered inside the tag. `src` is a package (`"recharts:LineChart"`) or a file of the app's (`"./js/Occupancy.jsx"`, which can use any package). At build time, `coldforge::build()` finds every `<JsIsland>` in `app/` and `src/` and bundles it with esbuild from the app's `node_modules`, into hashed chunks embedded in the binary. Node is needed to build only; the server never runs it.
 
 - Preact by default, with `react` and `react-dom` aliased to `preact/compat`, so React libraries work unchanged: `examples/hello` draws a Recharts chart this way. `framework = "react"` under `[js]` in `coldforge.toml` uses React itself.
-- `props` is any `Serialize` value, sent as JSON. The component also gets `emit(name, detail)`, which dispatches a bubbling DOM event from the island.
+- `props` is any `Serialize` value, sent as JSON. The component also gets `emit(name, detail)`, which dispatches a bubbling DOM event from the island; a Rust island hears it typed with `on_js_event("week", |w: PickedWeek| ...)`.
 - Each component is a chunk of its own, loaded only by pages that show it, with the framework fetched with the first one: the loader is about 1 KB gzipped and Preact about 5 KB. `load` takes the same `"visible"`, `"idle"` and `"interaction"` as `#[island]`.
 - `src` must be a string literal that names something bundlable, checked by `view!` at compile time. A missing package fails the build with esbuild's message.
 - esbuild is found through `COLDFORGE_ESBUILD`, `[js] esbuild` in `coldforge.toml`, the nearest `node_modules`, then `PATH`. `COLDFORGE_SKIP_JS=1` builds without the bundle; pages then show their fallbacks.
+- `coldforge build` prints what each component costs a page, gzipped, and `budget_kb` under `[js]` fails the build when one goes over.
 - `coldforge new --js` starts a project with `package.json` (Preact, esbuild), a component in `js/`, and a Dockerfile that runs `npm ci` in a stage the final image does not keep.
 
 ## What is in it

@@ -52,7 +52,29 @@ async fn page() -> View {
 
 const CONFIG: &str = r#"[js]
 framework = "react"            # "preact" by default
-esbuild = "tools/esbuild"      # by default: COLDFORGE_ESBUILD, node_modules, then PATH"#;
+esbuild = "tools/esbuild"      # by default: COLDFORGE_ESBUILD, node_modules, then PATH
+budget_kb = 150                # fail the build when a component costs more, gzipped"#;
+
+const EVENTS: &str = r#"// islands/src/lib.rs
+#[derive(Deserialize, Clone)]
+pub struct PickedWeek {
+    pub week: String,
+    pub percent: u32,
+}
+
+#[island]
+pub fn WeekPicked() -> impl IntoView {
+    let picked = RwSignal::new(None::<PickedWeek>);
+    on_js_event("week", move |week: PickedWeek| picked.set(Some(week)));
+    view! { <p>{move || picked.get().map(|w| format!("{}: {}% booked.", w.week, w.percent))}</p> }
+}"#;
+
+const SIZES: &str = r#"$ coldforge build
+npm chunk                 size     gzipped
+./js/Occupancy.jsx    451.6 KB    134.4 KB
+framework              13.0 KB      5.5 KB
+loader                  1.7 KB      1.0 KB
+coldforge: built target/release/app"#;
 
 const DOCKER: &str = r#"FROM node:22-trixie-slim AS js
 WORKDIR /src
@@ -127,6 +149,13 @@ fn page() -> View {
                 "island for the rest of the page to hear. Inside an " <code>"<ActionForm>"</code>
                 ", a component that renders named inputs (a date picker) posts them with the form."
             </p>
+            <p>
+                "A Rust island hears those events, typed, with " <code>"on_js_event"</code>
+                ": the detail is read into any " <code>"Deserialize"</code> " type, and one that "
+                "does not fit is logged to the console and skipped. The listener goes when the "
+                "island does."
+            </p>
+            <Code file="islands/src/lib.rs" code={EVENTS} />
 
             <h2 id="how">"How it is built"</h2>
             <ul>
@@ -152,6 +181,16 @@ fn page() -> View {
                 </li>
             </ul>
             <Code file="coldforge.toml" code={CONFIG} />
+
+            <h2 id="size">"What each component costs"</h2>
+            <p>
+                <code>"coldforge build"</code> " prints what a page that shows each component "
+                "downloads, the chunks it imports included. The loader and the framework are "
+                "listed apart, since every page with a component shares them. "
+                <code>"budget_kb"</code> " under " <code>"[js]"</code> " fails the build when one "
+                "component goes over it, gzipped, naming the component."
+            </p>
+            <Code file="terminal" code={SIZES} />
 
             <h2 id="deploy">"Deploying"</h2>
             <p>

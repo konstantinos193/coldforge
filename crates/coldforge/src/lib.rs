@@ -55,7 +55,7 @@ pub use coldforge_island::View;
 pub use {
     coldforge_island::{
         CallError, Done, Each, Event, FieldErrors, Memo, ServerAction, Signal, each, effect,
-        form_value, memo, on_cleanup, signal, spawn, untrack,
+        form_value, memo, on_cleanup, on_js_event, signal, spawn, untrack,
     },
     coldforge_macros::island,
 };
@@ -67,7 +67,7 @@ pub mod prelude {
     #[cfg(feature = "island")]
     pub use crate::{
         CallError, Event, Memo, ServerAction, Signal, each, effect, form_value, island, memo,
-        on_cleanup, signal, spawn, untrack,
+        on_cleanup, on_js_event, signal, spawn, untrack,
     };
     #[cfg(feature = "runtime")]
     pub use {

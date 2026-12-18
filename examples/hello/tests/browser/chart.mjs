@@ -68,6 +68,10 @@ try {
     );
     await page.locator("cf-js-island.occupancy .recharts-bar-rectangle").first().click();
     assert.deepEqual(await week, { week: "W1", percent: 80 });
+    // The Rust island under the chart got it as a typed `PickedWeek` (`on_js_event`).
+    await page.waitForFunction(
+      () => document.querySelector(".week-picked")?.textContent === "W1: 80% booked.",
+    );
 
     // Nothing was refused by the CSP, and nothing logged an error.
     assert.deepEqual(problems, []);

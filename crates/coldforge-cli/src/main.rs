@@ -107,7 +107,13 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode, String> {
         "build" => {
             let target = target(&rest, BUILD_USAGE)?;
             let project = absolute(&target.dir)?;
-            let executable = release(&project, target.bin.as_deref())?;
+            let (executable, sizes) =
+                cargo::build_with_sizes(&project, Profile::Release, target.bin.as_deref())
+                    .map_err(|error| error.to_string())?;
+            if !sizes.is_empty() {
+                // What each npm component costs a page that shows it, shared chunks included.
+                print!("{}", cargo::sizes_table(&sizes));
+            }
             println!("coldforge: built {}", executable.display());
             Ok(ExitCode::SUCCESS)
         }

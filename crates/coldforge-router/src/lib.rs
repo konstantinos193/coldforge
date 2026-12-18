@@ -65,6 +65,10 @@ impl fmt::Display for RouterError {
 
 impl std::error::Error for RouterError {}
 
+/// The size report of the npm components, written to the app's `OUT_DIR` by the build script
+/// (`name<TAB>bytes<TAB>gzip` per line), which `coldforge build` prints.
+pub const JS_SIZES_FILE: &str = coldforge_bridge::build::SIZES_FILE;
+
 /// The variable `coldforge dev`, `build` and `start` set to [`layout`] when they run cargo.
 ///
 /// Cargo treats a watched path that does not exist as changed on every build, so the build

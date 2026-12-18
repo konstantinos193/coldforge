@@ -12,7 +12,7 @@ Last updated: 18/12/2026
 | M3 | Islands | In progress: step 1 done |
 | M4 | Dev loop | In progress: step 1 done ([#9](https://github.com/konstantinos193/coldforge/pull/9)) |
 | M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
-| M6 | npm bridge | In progress: `<JsIsland>`, esbuild and Preact done, Recharts in `examples/hello`; typed events open |
+| M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
 | M7 | Caching and static | In progress: page and data cache, tags, static pages done |
 | M8 | Ship v0.1 | Planned |
 
@@ -308,9 +308,9 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
 - [x] `examples/hello`: a Recharts bar chart of a room's occupancy on `/rooms/{id}`, over a table, from `js/Occupancy.jsx`, with Preact. The loader is about 1 KB gzipped, Preact 5 KB, and Recharts with its dependencies 132 KB, fetched only on that page when the chart nears the viewport.
 - [x] `coldforge new --js`: `package.json` (Preact and esbuild, exact versions), `js/Hello.jsx` mounted on the home page, `node_modules` ignored, and a Dockerfile stage that runs `npm ci` and hands `node_modules` to the build stage, so the final image has no Node. Combines with `--islands` and `--db sqlite`.
 - [x] Tests: `src` parsing, the scan (lines, comments, strings, hidden folders), the entry, `[js]` config, esbuild lookup order, and real esbuild bundles against hello's `node_modules` (chunks, hashes, untouched files when unchanged, failures naming the package); the component's HTML and escaping; the loader only where needed (head, no head, streamed, failed post); hello's page, loader and every chunk served; `coldforge new --js` bundling for real; and in Chromium (`tests/browser/chart.mjs`, `new-js.mjs`, in CI): no chunk before the chart is near, the chart replaces the table with eight bars and no CSP error, a bar's event reaches the document, the table without JavaScript, and the chart mounting again after a body swap.
-- [ ] Typed events from JS to Rust islands: today a component's `emit` is a DOM event that a Rust island would have to listen for by hand.
-- [ ] Server rendering of npm components (out of scope for v0.1: they mount on the client).
-- [ ] A per-component size report in `coldforge build`, and a budget an app can set.
+- [x] Typed events from JS to Rust islands: `on_js_event("week", |w: PickedWeek| ...)` in `coldforge-island` listens on the document for a component's `emit`, reads the detail into any `Deserialize` type (a detail that does not fit is logged and skipped), and stops listening when the island goes. `examples/hello` shows the picked week in a `WeekPicked` island under the chart (`chart.mjs` clicks a bar).
+- [x] Size report and budget: the build script writes each component's cost (its chunk and every chunk it imports, raw and gzipped) to `OUT_DIR`, and `coldforge build` prints it, with the loader and the framework apart. `budget_kb` under `[js]` fails the build naming each component over it. Tested with real esbuild bundles and the CLI's parsing of cargo's messages.
+- [ ] Server rendering of npm components (out of scope for v0.1: they mount on the client; it would need Node or a JS engine in production, against "Node only to build").
 
 ### M7: Caching and static
 

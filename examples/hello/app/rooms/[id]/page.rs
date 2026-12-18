@@ -3,7 +3,7 @@ use std::time::Duration;
 use coldforge::prelude::*;
 use serde::Serialize;
 
-use hello_islands::{Counter, CounterProps};
+use hello_islands::{Counter, CounterProps, WeekPicked, WeekPickedProps};
 
 use crate::components::{Card, CardProps};
 use crate::{AppState, BookingForm};
@@ -33,6 +33,7 @@ async fn page(
                 {weeks.iter().map(|week| view! { <tr><td>{&week.week}</td><td>{week.percent} "%"</td></tr> }).collect::<Vec<_>>()}
             </table>
         </JsIsland>
+        <WeekPicked />
         <h3>"Guests"</h3>
         <Counter start={1} />
         <h3>"Ask to book it"</h3>

@@ -72,6 +72,9 @@ async fn the_room_page_renders_the_chart_over_its_fallback_and_loads_the_loader(
         "{html}"
     );
     assert!(html.contains("<td>W1</td><td>80%</td>"), "{html}");
+    // The Rust island that hears the chart's clicks (`on_js_event`) starts with its prompt.
+    assert!(html.contains(r#"data-cf="WeekPicked""#), "{html}");
+    assert!(html.contains("Click a bar for its week."), "{html}");
     // The loader is a module script in <head>, next to the islands script (the page also has a
     // counter island).
     let loader = url(html, "/_cf/js/islands.");

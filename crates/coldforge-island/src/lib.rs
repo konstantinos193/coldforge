@@ -53,6 +53,9 @@ mod render;
 mod each;
 pub use each::{Each, each};
 
+mod js_event;
+pub use js_event::on_js_event;
+
 mod action;
 pub use action::{CallError, Done, FieldErrors, ServerAction, form_value, spawn};
 

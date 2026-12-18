@@ -48,6 +48,32 @@ fn cargo() -> std::ffi::OsString {
 ///
 /// See [`BuildError`].
 pub fn build(project: &Path, profile: Profile, bin: Option<&str>) -> Result<PathBuf, BuildError> {
+    build_with_messages(project, profile, bin).map(|(executable, _)| executable)
+}
+
+/// One npm component's cost: its name, then bytes and gzipped bytes.
+pub type JsSize = (String, u64, u64);
+
+/// [`build`], and the npm components' size report the build script wrote, when the app has
+/// any: `(name, bytes, gzipped bytes)` per entry.
+///
+/// # Errors
+///
+/// See [`BuildError`].
+pub fn build_with_sizes(
+    project: &Path,
+    profile: Profile,
+    bin: Option<&str>,
+) -> Result<(PathBuf, Vec<JsSize>), BuildError> {
+    let (executable, messages) = build_with_messages(project, profile, bin)?;
+    Ok((executable, js_sizes(&messages, project)))
+}
+
+fn build_with_messages(
+    project: &Path,
+    profile: Profile,
+    bin: Option<&str>,
+) -> Result<(PathBuf, String), BuildError> {
     let manifest = project.join("Cargo.toml");
     let bin = match bin {
         Some(bin) => Some(bin.to_owned()),
@@ -111,7 +137,76 @@ pub fn build(project: &Path, profile: Profile, bin: Option<&str>) -> Result<Path
     if !status.success() {
         return Err(BuildError::Compile(compile_errors(&log)));
     }
-    executable(&messages, &manifest)
+    let executable = executable(&messages, &manifest)?;
+    Ok((executable, messages))
+}
+
+/// The size report in the `OUT_DIR` of the project's own build script, from cargo's messages.
+fn js_sizes(messages: &str, project: &Path) -> Vec<JsSize> {
+    let project = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_owned());
+    let ours = |package_id: &str| {
+        // `path+file:///home/me/app#app@0.1.0`, or `path+file:///home/me/app#0.1.0`.
+        package_id
+            .strip_prefix("path+file://")
+            .and_then(|rest| rest.split('#').next())
+            .is_some_and(|path| same_file(Path::new(path), &project))
+    };
+    for line in messages.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if message["reason"] != "build-script-executed"
+            || !message["package_id"].as_str().is_some_and(ours)
+        {
+            continue;
+        }
+        let Some(out_dir) = message["out_dir"].as_str() else {
+            continue;
+        };
+        let Ok(report) =
+            std::fs::read_to_string(Path::new(out_dir).join(coldforge_router::JS_SIZES_FILE))
+        else {
+            return Vec::new();
+        };
+        return report
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let name = fields.next()?.to_owned();
+                let bytes = fields.next()?.parse().ok()?;
+                let gzip = fields.next()?.parse().ok()?;
+                Some((name, bytes, gzip))
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+/// The size report as a table, largest gzipped first.
+pub fn sizes_table(sizes: &[JsSize]) -> String {
+    let mut sizes = sizes.to_vec();
+    sizes.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let width = sizes
+        .iter()
+        .map(|(name, ..)| name.len())
+        .max()
+        .unwrap_or(0)
+        .max(9);
+    let kb = |bytes: u64| format!("{:.1} KB", bytes as f64 / 1024.0);
+    let mut table = format!(
+        "{:<width$}  {:>10}  {:>10}\n",
+        "npm chunk", "size", "gzipped"
+    );
+    for (name, bytes, gzip) in sizes {
+        table.push_str(&format!(
+            "{name:<width$}  {:>10}  {:>10}\n",
+            kb(bytes),
+            kb(gzip)
+        ));
+    }
+    table
 }
 
 /// The package's `default-run`, read through `cargo metadata`. `None` when it is not set or
@@ -224,6 +319,65 @@ pub fn strip_ansi(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_size_report_of_the_projects_build_script_only() {
+        let project = tempfile::tempdir().unwrap();
+        let ours = tempfile::tempdir().unwrap();
+        let theirs = tempfile::tempdir().unwrap();
+        std::fs::write(
+            ours.path().join(coldforge_router::JS_SIZES_FILE),
+            "./js/Chart.jsx\t2048\t1024\nframework\t10240\t4096\nbroken line\n",
+        )
+        .unwrap();
+        std::fs::write(
+            theirs.path().join(coldforge_router::JS_SIZES_FILE),
+            "other\t1\t1\n",
+        )
+        .unwrap();
+        let project_path = project.path().canonicalize().unwrap();
+        let message = |package: &str, out_dir: &Path| {
+            serde_json::json!({
+                "reason": "build-script-executed",
+                "package_id": package,
+                "out_dir": out_dir,
+            })
+            .to_string()
+        };
+        let messages = [
+            message(
+                "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0",
+                theirs.path(),
+            ),
+            message(
+                &format!("path+file://{}#app@0.1.0", project_path.display()),
+                ours.path(),
+            ),
+        ]
+        .join("\n");
+
+        let sizes = js_sizes(&messages, project.path());
+        assert_eq!(
+            sizes,
+            [
+                ("./js/Chart.jsx".to_owned(), 2048, 1024),
+                ("framework".to_owned(), 10240, 4096)
+            ]
+        );
+        let table = sizes_table(&sizes);
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(lines[0].starts_with("npm chunk"), "{table}");
+        assert!(
+            lines[1].starts_with("framework") && lines[1].ends_with("4.0 KB"),
+            "{table}"
+        );
+        assert!(
+            lines[2].contains("2.0 KB") && lines[2].ends_with("1.0 KB"),
+            "{table}"
+        );
+
+        assert!(js_sizes("", project.path()).is_empty());
+    }
 
     #[test]
     fn strips_colours() {

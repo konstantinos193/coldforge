@@ -109,7 +109,25 @@ pub struct Bundle {
     /// The files the bundle was built from, outside `node_modules`, plus the package manifest and
     /// lockfiles: a change to one must rebuild it.
     pub inputs: Vec<PathBuf>,
+    /// What each component costs a page that shows it.
+    pub sizes: Vec<Size>,
 }
+
+/// What one component (or the framework, or the loader) costs to download: its own chunk and the
+/// chunks it imports, which components may share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Size {
+    /// The component's `src` (several when they share a module), `framework` or `loader`.
+    pub name: String,
+    /// Bytes as served, uncompressed.
+    pub bytes: u64,
+    /// Bytes gzipped, as most browsers get them.
+    pub gzip: u64,
+}
+
+/// The file in `OUT_DIR` the size report is written to, which `coldforge build` prints: one
+/// `name<TAB>bytes<TAB>gzip` line per entry.
+pub const SIZES_FILE: &str = "coldforge_js_sizes.tsv";
 
 /// The folders whose Rust files are searched for `<JsIsland>`.
 pub const SOURCES: [&str; 2] = ["app", "src"];
@@ -244,6 +262,9 @@ pub struct Config {
     pub framework: Framework,
     /// `esbuild = "path"`, relative to the app.
     pub esbuild: Option<String>,
+    /// `budget_kb = 150`: the most a component may cost gzipped, its shared chunks included, in
+    /// KB (1024 bytes). Over it, the build fails.
+    pub budget_kb: Option<u64>,
 }
 
 /// Read `[js]` from `coldforge.toml` in `root`. A missing file or section is the defaults.
@@ -278,7 +299,16 @@ pub fn config(root: &Path) -> Result<Config, Error> {
         Some(toml::Value::String(path)) if !path.is_empty() => Some(path.clone()),
         Some(_) => return Err(wrong("esbuild", "a path as a string")),
     };
-    Ok(Config { framework, esbuild })
+    let budget_kb = match js.get("budget_kb") {
+        None => None,
+        Some(toml::Value::Integer(kb)) if *kb > 0 => u64::try_from(*kb).ok(),
+        Some(_) => return Err(wrong("budget_kb", "a positive number of KB")),
+    };
+    Ok(Config {
+        framework,
+        esbuild,
+        budget_kb,
+    })
 }
 
 /// The loader's source, fed to esbuild: a table from each `src` to the import of its export,
@@ -434,7 +464,36 @@ pub fn build(root: &Path, out_dir: &Path, options: &Options) -> Result<Option<Bu
         &source,
         &esbuild_args(&scratch, &metafile, config.framework, options.release),
     )?;
-    collect(root, out_dir, &metafile)
+    let bundle = collect(root, out_dir, &metafile, &found)?;
+    if let Some(bundle) = &bundle {
+        let report: String = bundle
+            .sizes
+            .iter()
+            .map(|size| format!("{}\t{}\t{}\n", size.name, size.bytes, size.gzip))
+            .collect();
+        write_if_changed(&out_dir.join(SIZES_FILE), report.as_bytes())?;
+        if let Some(budget) = config.budget_kb {
+            check_budget(&bundle.sizes, budget)?;
+        }
+    }
+    Ok(bundle)
+}
+
+/// Fail when a component costs more than `budget_kb` gzipped.
+fn check_budget(sizes: &[Size], budget_kb: u64) -> Result<(), Error> {
+    let over: Vec<String> = sizes
+        .iter()
+        .filter(|size| size.name != "loader" && size.name != "framework")
+        .filter(|size| size.gzip > budget_kb * 1024)
+        .map(|size| format!("  {} is {} KB gzipped", size.name, size.gzip.div_ceil(1024)))
+        .collect();
+    if over.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "npm components over the {budget_kb} KB budget (`[js] budget_kb` in coldforge.toml):\n{}",
+        over.join("\n")
+    )))
 }
 
 /// esbuild's arguments: one ES module entry read from stdin, split into hashed chunks.
@@ -522,7 +581,12 @@ fn run_esbuild(esbuild: &Path, root: &Path, source: &str, args: &[OsString]) -> 
 
 /// Copy esbuild's output from the scratch folder into the bundle's folder (only what changed,
 /// so an unchanged bundle does not recompile the app), and read what was built from what.
-fn collect(root: &Path, out_dir: &Path, metafile: &Path) -> Result<Option<Bundle>, Error> {
+fn collect(
+    root: &Path,
+    out_dir: &Path,
+    metafile: &Path,
+    found: &[Found],
+) -> Result<Option<Bundle>, Error> {
     let text = std::fs::read_to_string(metafile)
         .map_err(|e| Error::new(format!("cannot read {}: {e}", metafile.display())))?;
     let meta: serde_json::Value =
@@ -532,6 +596,8 @@ fn collect(root: &Path, out_dir: &Path, metafile: &Path) -> Result<Option<Bundle
         .map_err(|e| Error::new(format!("cannot create {}: {e}", bundle_dir.display())))?;
     let mut files = Vec::new();
     let mut script = None;
+    // For the size report: each output's size, the chunks it imports, and what it is the entry of.
+    let mut chunks: BTreeMap<String, Chunk> = BTreeMap::new();
     let outputs = meta
         .get("outputs")
         .and_then(serde_json::Value::as_object)
@@ -552,6 +618,31 @@ fn collect(root: &Path, out_dir: &Path, metafile: &Path) -> Result<Option<Bundle
         if details.get("entryPoint").is_some() && name.starts_with("islands.") {
             script = Some(url.clone());
         }
+        chunks.insert(
+            name.clone(),
+            Chunk {
+                bytes: bytes.len() as u64,
+                gzip: gzip_len(&bytes),
+                entry: details
+                    .get("entryPoint")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                imports: details
+                    .get("imports")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|import| {
+                        import.get("kind").and_then(serde_json::Value::as_str)
+                            == Some("import-statement")
+                    })
+                    .filter_map(|import| import.get("path")?.as_str())
+                    .filter_map(|path| {
+                        Some(Path::new(path).file_name()?.to_string_lossy().into_owned())
+                    })
+                    .collect(),
+            },
+        );
         files.push(File {
             url,
             path,
@@ -593,11 +684,95 @@ fn collect(root: &Path, out_dir: &Path, metafile: &Path) -> Result<Option<Bundle
     }
     inputs.sort();
     inputs.dedup();
+    let sizes = sizes(&chunks, found);
     Ok(Some(Bundle {
         files,
         script,
         inputs,
+        sizes,
     }))
+}
+
+/// One output of esbuild, for the size report.
+#[derive(Debug)]
+struct Chunk {
+    bytes: u64,
+    gzip: u64,
+    /// The module it was split at: the loader's stdin, a component's file or package, or the
+    /// framework.
+    entry: Option<String>,
+    /// The chunks it imports statically (its own file names).
+    imports: Vec<String>,
+}
+
+/// Each entry chunk with every chunk it pulls in, named after the components it holds.
+fn sizes(chunks: &BTreeMap<String, Chunk>, found: &[Found]) -> Vec<Size> {
+    let mut sizes = Vec::new();
+    for (file, chunk) in chunks {
+        let Some(entry) = &chunk.entry else { continue };
+        let mut srcs: Vec<&str> = found
+            .iter()
+            .filter(|found| holds(entry, &found.spec))
+            .map(|found| found.src.as_str())
+            .collect();
+        srcs.sort_unstable();
+        srcs.dedup();
+        let package = entry.rsplit_once("node_modules/").map(|(_, path)| path);
+        let name = if file.starts_with("islands.") {
+            "loader".to_owned()
+        } else if !srcs.is_empty() {
+            srcs.join(", ")
+        } else if package.is_some_and(|path| {
+            ["preact/", "react/", "react-dom/", "scheduler/"]
+                .iter()
+                .any(|framework| path.starts_with(framework))
+        }) {
+            "framework".to_owned()
+        } else {
+            entry.clone()
+        };
+        // The chunk and everything it imports, each counted once.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![file.clone()];
+        let (mut bytes, mut gzip) = (0, 0);
+        while let Some(next) = stack.pop() {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            if let Some(chunk) = chunks.get(&next) {
+                bytes += chunk.bytes;
+                gzip += chunk.gzip;
+                stack.extend(chunk.imports.iter().cloned());
+            }
+        }
+        sizes.push(Size { name, bytes, gzip });
+    }
+    sizes.sort_by(|a, b| a.name.cmp(&b.name));
+    sizes
+}
+
+/// Whether esbuild's `entry` path (relative to the app) is the module `spec` imports: the file
+/// itself, or a file in the package folder (or subpath, like `preact/hooks`) it names.
+fn holds(entry: &str, spec: &Spec) -> bool {
+    if spec.is_file() {
+        let module = spec.module.trim_start_matches("./");
+        entry == module
+    } else {
+        entry
+            .rsplit_once("node_modules/")
+            .is_some_and(|(_, path)| path.starts_with(&format!("{}/", spec.module)))
+    }
+}
+
+fn gzip_len(bytes: &[u8]) -> u64 {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    if encoder.write_all(bytes).is_err() {
+        return bytes.len() as u64;
+    }
+    encoder
+        .finish()
+        .map_or(bytes.len() as u64, |out| out.len() as u64)
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -804,11 +979,16 @@ async fn page() -> View {
             Config {
                 framework: Framework::React,
                 esbuild: Some("tools/esbuild".to_owned()),
+                budget_kb: None,
             }
         );
+        write(root.path(), "coldforge.toml", "[js]\nbudget_kb = 150\n");
+        assert_eq!(config(root.path()).unwrap().budget_kb, Some(150));
         for bad in [
             "[js]\nframework = \"vue\"\n",
             "[js]\nesbuild = 3\n",
+            "[js]\nbudget_kb = 0\n",
+            "[js]\nbudget_kb = \"big\"\n",
             "[js\n",
         ] {
             write(root.path(), "coldforge.toml", bad);
