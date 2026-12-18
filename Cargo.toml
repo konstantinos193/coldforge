@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "examples/*", "examples/*/islands", "tests/*"]
 
 [workspace.package]
-version = "0.0.8"
+version = "0.0.9"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -14,13 +14,13 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-coldforge-router = { path = "crates/coldforge-router", version = "0.0.8" }
-coldforge-macros = { path = "crates/coldforge-macros", version = "0.0.8" }
-coldforge-view = { path = "crates/coldforge-view", version = "0.0.8" }
-coldforge-server = { path = "crates/coldforge-server", version = "0.0.8" }
-coldforge-island = { path = "crates/coldforge-island", version = "0.0.8" }
-coldforge-bridge = { path = "crates/coldforge-bridge", version = "0.0.8" }
-coldforge-markup = { path = "crates/coldforge-markup", version = "0.0.8" }
+coldforge-router = { path = "crates/coldforge-router", version = "0.0.9" }
+coldforge-macros = { path = "crates/coldforge-macros", version = "0.0.9" }
+coldforge-view = { path = "crates/coldforge-view", version = "0.0.9" }
+coldforge-server = { path = "crates/coldforge-server", version = "0.0.9" }
+coldforge-island = { path = "crates/coldforge-island", version = "0.0.9" }
+coldforge-bridge = { path = "crates/coldforge-bridge", version = "0.0.9" }
+coldforge-markup = { path = "crates/coldforge-markup", version = "0.0.9" }
 
 # Runtime
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "tokio", "query", "matched-path"] }
