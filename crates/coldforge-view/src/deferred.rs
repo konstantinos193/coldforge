@@ -139,6 +139,35 @@ impl View {
         }
     }
 
+    /// The view in document order for in-order streaming: HTML (with `fields` where a form asked
+    /// for them), and each `<Await>` block as its future and fallback. Blocks inside blocks stay
+    /// inside their block's view.
+    #[doc(hidden)]
+    pub fn into_in_order_parts(self, fields: &str) -> Vec<InOrderPart> {
+        let mut parts = Vec::new();
+        let mut html = String::new();
+        for segment in self.segments {
+            match segment {
+                Segment::Html(part) => html.push_str(&part),
+                Segment::FormFields => html.push_str(fields),
+                Segment::Slot | Segment::Head | Segment::Islands(_) => {}
+                Segment::Await(deferred) => match deferred.take() {
+                    Some(future) => {
+                        parts.push(InOrderPart::Html(std::mem::take(&mut html)));
+                        parts.push(InOrderPart::Block {
+                            future,
+                            fallback: deferred.fallback,
+                        });
+                    }
+                    None => html.push_str(&deferred.fallback.into_html_with_form_fields(fields)),
+                },
+            }
+        }
+        parts.push(InOrderPart::Html(html));
+        parts.retain(|part| !matches!(part, InOrderPart::Html(html) if html.is_empty()));
+        parts
+    }
+
     /// This view with every `<Await>` block rendered in place: all their futures run
     /// concurrently, and blocks inside blocks are waited for too. For responses that cannot
     /// stream.
@@ -179,6 +208,29 @@ impl View {
             view = out.finish();
         }
         view
+    }
+}
+
+/// One part of a view streamed in order (see [`View::into_in_order_parts`]).
+#[doc(hidden)]
+pub enum InOrderPart {
+    /// Markup to send as it is.
+    Html(String),
+    /// An `<Await>` block: send its view where it stands, once the future resolves.
+    Block {
+        /// Renders the block.
+        future: ViewFuture,
+        /// What stands there if the block cannot be waited for.
+        fallback: View,
+    },
+}
+
+impl std::fmt::Debug for InOrderPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Html(html) => f.debug_tuple("Html").field(html).finish(),
+            Self::Block { .. } => f.write_str("Block"),
+        }
     }
 }
 

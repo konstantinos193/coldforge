@@ -29,7 +29,9 @@ mod deferred;
 mod metadata;
 pub use attributes::{Attributes, SpreadAttributes};
 use deferred::Deferred;
-pub use deferred::{Await, AwaitProps, AwaitPropsBuilder, Awaitable, Pending, ViewFuture};
+pub use deferred::{
+    Await, AwaitProps, AwaitPropsBuilder, Awaitable, InOrderPart, Pending, ViewFuture,
+};
 pub use metadata::{Head, HeadProps, Metadata};
 
 #[doc(hidden)]

@@ -16,10 +16,10 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use std::task::{Context, Poll, Waker};
 
-use coldforge_view::{Pending, View, ViewFuture, escape};
+use coldforge_view::{InOrderPart, Pending, View, ViewFuture, escape};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use futures_util::stream::{FuturesUnordered, StreamExt};
+use futures_util::stream::{FuturesOrdered, FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 
 use crate::FormContext;
@@ -78,6 +78,16 @@ pub(crate) fn respond(view: View, form: &FormContext, islands: PageIslands) -> R
         String::new()
     };
     let body = match form.nonce() {
+        _ if form.in_order() => Body::from_stream(in_order(
+            view,
+            InOrder {
+                fields,
+                nonce: form.nonce().map(str::to_owned),
+                islands,
+                dev,
+                deadline: form.deadline(),
+            },
+        )),
         Some(nonce) => Body::from_stream(blocks(
             view,
             Streaming {
@@ -260,6 +270,134 @@ impl State {
     }
 }
 
+struct InOrder {
+    fields: String,
+    nonce: Option<String>,
+    islands: PageIslands,
+    dev: bool,
+    deadline: Option<Instant>,
+}
+
+/// What is left to send of a page streamed in order.
+enum Item {
+    Html(String),
+    /// The next block from `InOrderState::blocks`; the fallback stands in if it is not waited for.
+    Block(View),
+}
+
+struct InOrderState {
+    items: std::collections::VecDeque<Item>,
+    /// Every block's future, all running, yielding in document order.
+    blocks: FuturesOrdered<Block>,
+    /// The deadline passed: the remaining blocks keep their fallbacks.
+    late: bool,
+    needs_script: [bool; 2],
+    tail: Option<String>,
+    page: InOrder,
+}
+
+/// The page in document order, each `<Await>` block written where it stands once it resolves.
+/// Every block starts at once, so the page takes as long as its slowest block, not the sum. No
+/// script is needed, so readers without JavaScript see every block.
+///
+/// Blocks inside a block are waited for with it. In production, blocks still running at the
+/// deadline keep their fallbacks.
+fn in_order(
+    view: View,
+    page: InOrder,
+) -> impl futures_util::Stream<Item = Result<String, Infallible>> + Send + 'static {
+    let mut items = std::collections::VecDeque::new();
+    let mut blocks = FuturesOrdered::new();
+    let mut id = 0;
+    for part in view.into_in_order_parts(&page.fields) {
+        match part {
+            InOrderPart::Html(html) => items.push_back(Item::Html(html)),
+            InOrderPart::Block { future, fallback } => {
+                // Blocks inside the block resolve as soon as it does, not when it is reached.
+                let future: ViewFuture = Box::pin(async move { future.await.resolve().await });
+                blocks.push_back(run(Pending { id, future }));
+                id += 1;
+                items.push_back(Item::Block(fallback));
+            }
+        }
+    }
+    // The closing `</body>` is in the last piece of markup; the islands' scripts go before it.
+    let mut tail = None;
+    if let Some(Item::Html(last)) = items.back_mut() {
+        tail = Some(split_tail(last));
+    }
+    let state = InOrderState {
+        items,
+        blocks,
+        late: false,
+        needs_script: page.islands.map(|kind| kind.in_page && !kind.in_head),
+        tail,
+        page,
+    };
+    futures_util::stream::unfold(state, |mut state| async move {
+        let chunk = match state.items.pop_front() {
+            Some(Item::Html(html)) => html,
+            Some(Item::Block(fallback)) => state.next_block(fallback).await,
+            None => {
+                let mut chunk = String::new();
+                for (kind, needed) in state.page.islands.iter().zip(state.needs_script) {
+                    if needed && let Some(src) = kind.script {
+                        chunk.push_str(&module_script(src));
+                    }
+                }
+                let mut end = state.tail.take()?;
+                if state.page.dev {
+                    crate::dev::inject(&mut end, state.page.nonce.as_deref());
+                }
+                chunk.push_str(&end);
+                chunk
+            }
+        };
+        Some((Ok(chunk), state))
+    })
+}
+
+impl InOrderState {
+    /// The next block's HTML, or `fallback`'s when the deadline passes first.
+    async fn next_block(&mut self, fallback: View) -> String {
+        if !self.late {
+            let deadline = self.page.deadline;
+            let resolved = async {
+                let (_, view) = self.blocks.next().await?;
+                view
+            };
+            let resolved = match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, resolved).await,
+                None => Ok(resolved.await),
+            };
+            match resolved {
+                Ok(view) => {
+                    let view = view.unwrap_or_else(View::empty);
+                    for (kind, needed) in self.page.islands.iter().zip(&mut self.needs_script) {
+                        if kind.rendered_by(&view) && !kind.in_head {
+                            *needed = true;
+                        }
+                    }
+                    return view.into_html_with_form_fields(&self.page.fields);
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "the request deadline passed before every <Await> block resolved; \
+                         their fallbacks stay"
+                    );
+                    self.late = true;
+                }
+            }
+        }
+        for (kind, needed) in self.page.islands.iter().zip(&mut self.needs_script) {
+            if kind.rendered_by(&fallback) && !kind.in_head {
+                *needed = true;
+            }
+        }
+        fallback.into_html_with_form_fields(&self.page.fields)
+    }
+}
+
 /// A block whose future is already done (its data was cached, say) is written in place, so the
 /// visitor never sees its fallback. A future that panics on this first try renders nothing.
 fn ready_now(future: &mut ViewFuture) -> Option<View> {
@@ -430,6 +568,71 @@ mod tests {
         );
         assert!(chunks[2].starts_with(r#"<template id="cf-r0"><p>slow</p></template>"#));
         assert_eq!(chunks[3], "</body></html>");
+    }
+
+    fn in_order_context(deadline: Option<Instant>) -> FormContext {
+        let mut builder = Request::get("/rooms")
+            .extension(crate::config::StreamOrder::InOrder)
+            .extension(CspNonce::generate().unwrap());
+        if let Some(deadline) = deadline {
+            builder = builder.extension(crate::http::Deadline(deadline));
+        }
+        let (parts, ()) = builder.body(()).unwrap().into_parts();
+        FormContext::from_parts(&parts)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn in_order_writes_blocks_in_place_and_runs_them_together() {
+        let form = in_order_context(None);
+        let inner = awaiting(after(10, html("<b>inner</b>")), "wait inner");
+        let mut nested = HtmlWriter::new();
+        nested.raw("<p>");
+        nested.view(inner);
+        nested.raw("</p>");
+        let view = document(vec![
+            awaiting(after(200, html("<p>slow</p>")), "<i>a</i>"),
+            awaiting(after(100, html("<p>fast</p>")), "<i>b</i>"),
+            awaiting(after(50, nested.finish()), "<i>c</i>"),
+        ]);
+        let start = Instant::now();
+        let response = respond(view, &form, NO_ISLANDS);
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        let chunks = chunks(response).await;
+        assert_eq!(
+            chunks,
+            [
+                "<html><body><main>",
+                "<p>slow</p>",
+                "<p>fast</p>",
+                "<p><b>inner</b></p>",
+                "</main>",
+                "</body></html>",
+            ]
+        );
+        // All three ran at once: the slowest decides.
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn in_order_keeps_fallbacks_past_the_deadline() {
+        let form = in_order_context(Some(Instant::now() + Duration::from_millis(150)));
+        let view = document(vec![
+            awaiting(after(100, html("<p>fast</p>")), "<i>a</i>"),
+            awaiting(after(200, html("<p>slow</p>")), "<i>b</i>"),
+            awaiting(after(10, html("<p>quick</p>")), "<i>c</i>"),
+        ]);
+        let chunks = chunks(respond(view, &form, NO_ISLANDS)).await;
+        assert_eq!(
+            chunks,
+            [
+                "<html><body><main>",
+                "<p>fast</p>",
+                "<i>b</i>",
+                "<i>c</i>",
+                "</main>",
+                "</body></html>",
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

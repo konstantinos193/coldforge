@@ -37,12 +37,22 @@ use crate::{FormContext, Invalid, respond_with_metadata};
 pub struct PageError {
     status: StatusCode,
     message: Option<String>,
+    url: String,
 }
+
+/// The URL a request for a missing page asked for, kept while `not_found.rs` renders on its
+/// folder's URL.
+#[derive(Clone, Debug)]
+struct RequestedUrl(String);
 
 impl PageError {
     pub(crate) fn new(status: StatusCode, message: Option<String>) -> Self {
         let message = message.filter(|_| !status.is_server_error());
-        Self { status, message }
+        Self {
+            status,
+            message,
+            url: String::new(),
+        }
     }
 
     /// The `404` shown for a URL that matches no page.
@@ -67,6 +77,13 @@ impl PageError {
             .unwrap_or("Error")
     }
 
+    /// The URL that was asked for, path and query: for `not_found.rs`, the address that matched
+    /// no page (not its folder's), and for `error.rs`, the page that failed.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub(crate) fn of(response: &Response) -> Self {
         response
             .extensions()
@@ -80,12 +97,20 @@ impl<S: Send + Sync> FromRequestParts<S> for PageError {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
-        parts.extensions.get::<PageError>().cloned().ok_or_else(|| {
+        let mut error = parts.extensions.get::<PageError>().cloned().ok_or_else(|| {
             tracing::error!(
                 "PageError is only available in not_found.rs and error.rs, while they show an error"
             );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        })
+        })?;
+        error.url = match parts.extensions.get::<RequestedUrl>() {
+            Some(requested) => requested.0.clone(),
+            None => parts
+                .uri
+                .path_and_query()
+                .map_or_else(|| parts.uri.path().to_owned(), ToString::to_string),
+        };
+        Ok(error)
     }
 }
 
@@ -308,6 +333,11 @@ where
         return static_response(request, assets);
     };
     let (mut parts, body) = request.into_parts();
+    let requested = parts
+        .uri
+        .path_and_query()
+        .map_or_else(|| parts.uri.path().to_owned(), ToString::to_string);
+    parts.extensions.insert(RequestedUrl(requested));
     let target = match parts.uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path,

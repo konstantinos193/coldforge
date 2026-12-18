@@ -88,6 +88,7 @@ pub struct FormContext {
     js_islands: Option<&'static str>,
     deadline: Option<tokio::time::Instant>,
     capturing: bool,
+    in_order: bool,
 }
 
 impl FormContext {
@@ -131,6 +132,8 @@ impl FormContext {
                 .get::<crate::http::Deadline>()
                 .map(|deadline| deadline.0),
             capturing: parts.extensions.get::<crate::cache::Capture>().is_some(),
+            in_order: parts.extensions.get::<crate::config::StreamOrder>()
+                == Some(&crate::config::StreamOrder::InOrder),
         }
     }
 
@@ -138,6 +141,11 @@ impl FormContext {
     /// fields.
     pub(crate) fn capturing(&self) -> bool {
         self.capturing
+    }
+
+    /// `<Await>` blocks are sent in document order, in place (`streaming = "in-order"`).
+    pub(crate) fn in_order(&self) -> bool {
+        self.in_order
     }
 
     /// When the request must be answered by, in production: `<Await>` blocks still running then

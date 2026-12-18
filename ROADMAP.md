@@ -285,8 +285,8 @@ Being built ahead of M3, because nobody outside this repository can start a proj
   - The page cache waits for the page, so a cached or static page under a `loading.rs` is kept whole.
   - `coldforge routes` lists `loading.rs` files with the URLs they cover.
   - `examples/hello`: `/report` (500 ms) shows "Adding up the month..." first. Tests: `tests/pipeline/tests/loading.rs` (first chunk, ready pages, early and late failures, redirects, layouts below the folder, static pages), `examples/hello/tests/streaming.rs`, `crates/coldforge-cli/tests/routes.rs`.
-- [ ] Out-of-order streaming needs JavaScript; readers without it see the fallbacks. An in-order mode (blocks written in place as the page streams) could serve them.
-- [ ] Left over from step 1: a `not_found.rs` page does not see the URL that was requested (its request carries the folder's URL).
+- [x] In-order streaming, for readers without JavaScript: `streaming = "in-order"` under `[server]` (or `COLDFORGE_STREAMING=in-order`). Every block starts at once; the page is written in document order, each block in place once it resolves (blocks inside it resolve with it), with no placeholder or script. The page takes as long as its slowest block. Blocks still running at the production deadline keep their fallbacks. Out of order stays the default.
+- [x] Left over from step 1: `PageError::url()` gives `not_found.rs` the URL that was requested (path and query), not its folder's, and `error.rs` the page that failed. `examples/hello` shows it.
 - [x] `coldforge routes` lists the `not_found.rs` and `error.rs` boundaries, each with the URLs it covers (`not_found  /rooms/*  app/rooms/not_found.rs`).
 
 ### M6: npm bridge

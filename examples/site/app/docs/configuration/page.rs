@@ -24,6 +24,7 @@ const VARIABLES: &[(&str, &str, &str)] = &[
     ("COLDFORGE_REQUEST_TIMEOUT", "60", "Seconds a production request can spend waiting for the app to return a response."),
     ("COLDFORGE_MAX_CONCURRENT_REQUESTS", "64", "Maximum concurrent application handlers per production process."),
     ("COLDFORGE_MAX_UPLOAD_BYTES", "10485760", "Largest upload an action takes, in bytes, all fields together. Larger ones answer 413."),
+    ("COLDFORGE_STREAMING", "out-of-order", "How <Await> blocks are sent. in-order writes each in place, in page order, without a script."),
     ("COLDFORGE_ACTION_BURST", "20", "Action posts a visitor may send at once. 0 turns the action limit off."),
     ("COLDFORGE_ACTION_PER_SECOND", "1.0", "Action posts per second a visitor gets back."),
     ("COLDFORGE_HANDLER_BURST", "0", "Requests to route.rs handlers a visitor may send at once. 0, the default, is no limit."),
@@ -39,6 +40,7 @@ shutdown_timeout_seconds = 30
 request_timeout_seconds = 60
 max_concurrent_requests = 64
 max_upload_bytes = 10485760
+streaming = "out-of-order"   # or "in-order", for readers without JavaScript
 
 [rate_limit]
 action_burst = 20

@@ -17,6 +17,32 @@ pub struct ServerConfig {
     pub(crate) max_concurrent_requests: usize,
     pub(crate) max_upload_bytes: usize,
     pub(crate) rate_limits: crate::rate_limit::RateLimits,
+    pub(crate) streaming: StreamOrder,
+}
+
+/// How a page's `<Await>` blocks are sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum StreamOrder {
+    /// The page first with every fallback, then each block as it resolves, put in place by a
+    /// small script. The page shows sooner; readers without JavaScript keep the fallbacks.
+    #[default]
+    OutOfOrder,
+    /// The page in document order, each block written where it stands once it resolves (all of
+    /// them run at once). Needs no script; the page stops at a slow block until it is done.
+    InOrder,
+}
+
+impl FromStr for StreamOrder {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "out-of-order" => Ok(Self::OutOfOrder),
+            "in-order" => Ok(Self::InOrder),
+            _ => Err("expected out-of-order or in-order"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -101,6 +127,7 @@ struct FileServer {
     request_timeout_seconds: u32,
     max_concurrent_requests: NonZeroU16,
     max_upload_bytes: u64,
+    streaming: StreamOrder,
 }
 
 impl Default for FileServer {
@@ -113,6 +140,7 @@ impl Default for FileServer {
             request_timeout_seconds: 60,
             max_concurrent_requests: NonZeroU16::new(64).unwrap_or(NonZeroU16::MIN),
             max_upload_bytes: crate::multipart::UPLOAD_LIMIT as u64,
+            streaming: StreamOrder::OutOfOrder,
         }
     }
 }
@@ -196,9 +224,11 @@ impl ServerConfig {
                 rate_limit.handler_per_second,
             )?,
         };
+        let streaming = override_value(&env, "COLDFORGE_STREAMING", file.streaming)?;
         Ok(Self {
             address: SocketAddr::new(ip, port),
             rate_limits,
+            streaming,
             mode,
             shutdown_timeout: timeout(
                 &env,
@@ -409,6 +439,27 @@ handler_per_second = 5.0",
             );
         }
         assert!(toml::from_str::<ConfigFile>("[rate_limit]\nburst = 3").is_err());
+    }
+
+    #[test]
+    fn streaming_order_comes_from_the_file_or_the_environment() {
+        let defaults =
+            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |_| {
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(defaults.streaming, StreamOrder::OutOfOrder);
+        let file = toml::from_str::<ConfigFile>("[server]\nstreaming = \"in-order\"").unwrap();
+        let config =
+            ServerConfig::resolve(file.server, FileRateLimit::default(), |_| Ok(None)).unwrap();
+        assert_eq!(config.streaming, StreamOrder::InOrder);
+        let config =
+            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |name| {
+                Ok((name == "COLDFORGE_STREAMING").then(|| "in-order".to_owned()))
+            })
+            .unwrap();
+        assert_eq!(config.streaming, StreamOrder::InOrder);
+        assert!(toml::from_str::<ConfigFile>("[server]\nstreaming = \"sideways\"").is_err());
     }
 
     #[test]
