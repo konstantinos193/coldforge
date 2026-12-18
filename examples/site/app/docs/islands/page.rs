@@ -136,7 +136,8 @@ fn page() -> View {
                 "One bundle holds every island of the app. " <code>"examples/hello"</code>
                 "'s six islands are about 58 KB gzipped, script included, under a 60 KB budget "
                 "that CI enforces. Release builds run " <code>"wasm-opt"</code>
-                " when it is installed."
+                " when it is installed, version 116 or later: older ones break the wasm, so "
+                "the build skips them with a warning."
             </p>
         </DocPage>
     }

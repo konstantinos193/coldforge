@@ -647,7 +647,48 @@ mod wasm {
         optimize_with(&program, wasm, dir)
     }
 
+    /// The oldest binaryen whose `wasm-opt -Oz` keeps current Rust's wasm working: 108, which
+    /// Ubuntu ships, breaks its reference-typed function table and no island loads.
+    const WASM_OPT_MIN: u32 = 116;
+
+    /// The release number `wasm-opt --version` prints, as in `wasm-opt version 123 (version_123)`.
+    fn wasm_opt_version(output: &str) -> Option<u32> {
+        let rest = output.trim().strip_prefix("wasm-opt version ")?;
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..digits].parse().ok()
+    }
+
     fn optimize_with(program: &OsStr, wasm: Vec<u8>, dir: &Path) -> Vec<u8> {
+        let skipped = |problem: &str| {
+            println!(
+                "cargo:warning=wasm-opt skipped ({problem}); the islands are built without it"
+            );
+        };
+        match Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+        {
+            // Not installed: the usual case, and no reason to warn.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return wasm,
+            Err(error) => {
+                skipped(&error.to_string());
+                return wasm;
+            }
+            Ok(run) => match wasm_opt_version(&String::from_utf8_lossy(&run.stdout)) {
+                Some(version) if version >= WASM_OPT_MIN => {}
+                Some(version) => {
+                    skipped(&format!("version {version} is older than {WASM_OPT_MIN}"));
+                    return wasm;
+                }
+                None => {
+                    skipped("its version is unknown");
+                    return wasm;
+                }
+            },
+        }
         let input = dir.join("islands.bindgen.wasm");
         let output = dir.join("islands.opt.wasm");
         let _ = std::fs::remove_file(&output);
@@ -669,8 +710,6 @@ mod wasm {
             println!("cargo:warning=wasm-opt failed ({problem}); the islands are built without it");
         };
         match result {
-            // Not installed: the usual case, and no reason to warn.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => wasm,
             Err(error) => {
                 failed(&error.to_string());
                 wasm
@@ -841,24 +880,48 @@ pub fn run() -> String {
             let wasm = b"\0asm-unoptimized".to_vec();
             let work = dir.path().join("work");
 
-            // Called as `wasm-opt -Oz <input> -o <output>`.
+            // Asked `wasm-opt --version`, then called as `wasm-opt -Oz <input> -o <output>`.
+            let version =
+                r#"[ "$1" = --version ] && echo 'wasm-opt version 123 (version_123)' && exit"#;
             let shrink = script(
                 "shrink",
-                r#"[ "$1" = -Oz ] && [ -f "$2" ] && printf small > "$4""#,
+                &format!(r#"{version}; [ "$1" = -Oz ] && [ -f "$2" ] && printf small > "$4""#),
             );
             assert_eq!(
                 optimize_with(shrink.as_os_str(), wasm.clone(), &work),
                 b"small"
             );
 
-            let fail = script("fail", "echo 'unknown feature' >&2; exit 1");
+            let fail = script(
+                "fail",
+                &format!("{version}\necho 'unknown feature' >&2; exit 1"),
+            );
             assert_eq!(optimize_with(fail.as_os_str(), wasm.clone(), &work), wasm);
 
             let grow = script(
                 "grow",
-                r#"printf 'a much larger output than before' > "$4""#,
+                &format!(r#"{version}; printf 'a much larger output than before' > "$4""#),
             );
             assert_eq!(optimize_with(grow.as_os_str(), wasm.clone(), &work), wasm);
+
+            // Binaryen 108 would shrink the wasm, and break it.
+            let old = script(
+                "old",
+                r#"[ "$1" = --version ] && echo 'wasm-opt version 108' && exit
+printf small > "$4""#,
+            );
+            assert_eq!(optimize_with(old.as_os_str(), wasm.clone(), &work), wasm);
+        }
+
+        #[test]
+        fn reads_the_wasm_opt_release() {
+            assert_eq!(
+                wasm_opt_version("wasm-opt version 123 (version_123)\n"),
+                Some(123)
+            );
+            assert_eq!(wasm_opt_version("wasm-opt version 108"), Some(108));
+            assert_eq!(wasm_opt_version("wasm-opt version 124-dev"), Some(124));
+            assert_eq!(wasm_opt_version("something else"), None);
         }
     }
 }

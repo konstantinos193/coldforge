@@ -9,16 +9,26 @@ async fn every_page_is_written_to_a_folder() {
     coldforge::cache::export_static(site::router(), dir.path())
         .await
         .unwrap();
-    let pages: Vec<_> = ["index.html", "roadmap/index.html", "docs/index.html"]
+    let docs = [
+        "routing",
+        "route-handlers",
+        "components",
+        "streaming",
+        "actions",
+        "sessions",
+        "islands",
+        "npm",
+        "caching",
+        "testing",
+        "configuration",
+        "encryption",
+        "deploying",
+        "cli",
+    ];
+    let pages: Vec<String> = ["index.html", "roadmap/index.html", "docs/index.html"]
+        .map(str::to_owned)
         .into_iter()
-        .chain(
-            [
-                "routing", "route-handlers", "components", "streaming", "actions", "sessions",
-                "islands", "npm", "caching", "testing", "configuration", "encryption",
-                "deploying", "cli",
-            ]
-            .map(|name| Box::leak(format!("docs/{name}/index.html").into_boxed_str()) as &str),
-        )
+        .chain(docs.map(|name| format!("docs/{name}/index.html")))
         .collect();
     for page in &pages {
         let html = std::fs::read_to_string(dir.path().join(page))

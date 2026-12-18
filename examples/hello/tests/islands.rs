@@ -117,7 +117,8 @@ async fn the_script_and_wasm_are_served_under_content_hashes() {
         "const __cf_islands = { BookingFields: __cf_island_BookingFields, \
          Checklist: __cf_island_Checklist, ClickCounter: __cf_island_ClickCounter, Counter: __cf_island_Counter, \
          Fields: __cf_island_Fields, IconCounter: __cf_island_IconCounter, \
-         IdleCounter: __cf_island_IdleCounter, VisibleCounter: __cf_island_VisibleCounter };"
+         IdleCounter: __cf_island_IdleCounter, VisibleCounter: __cf_island_VisibleCounter, \
+         WeekPicked: __cf_island_WeekPicked };"
     ));
 
     let wasm_url = url(js, "/_cf/islands.").to_owned();
