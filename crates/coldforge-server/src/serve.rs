@@ -62,7 +62,14 @@ pub async fn serve(router: Router) -> io::Result<()> {
     let tls = tls_paths()?;
     #[cfg(feature = "tls")]
     let tls = match tls {
-        Some((cert, key)) => Some(crate::tls::config(cert.as_ref(), key.as_ref())?),
+        Some((cert, key)) => {
+            let certificates =
+                Arc::new(crate::tls::Certificates::load(cert.as_ref(), key.as_ref())?);
+            let config = certificates.server_config()?;
+            // Renewed certificates are picked up without a restart.
+            tokio::spawn(certificates.watch());
+            Some(config)
+        }
         None => None,
     };
 

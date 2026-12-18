@@ -55,3 +55,4 @@ tls = ["hyper-util/http2", "dep:rustls", "dep:tokio-rustls"]
 tokio = { workspace = true, features = ["io-util", "time", "test-util"] }
 # Already in the tree through hyper: an HTTP/2 client for the HTTPS tests.
 h2 = "=0.4.21"
+tempfile.workspace = true

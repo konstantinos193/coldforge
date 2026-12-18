@@ -97,6 +97,13 @@ fn page() -> View {
                 "always marks framework cookies " <code>"Secure"</code> "."
             </p>
             <Code lang={Lang::Plain} file="nginx" code={PROXY} />
+            <p>
+                "Or serve HTTPS directly: build with the " <code>"tls"</code> " feature and set "
+                <code>"COLDFORGE_TLS_CERT"</code> " and " <code>"COLDFORGE_TLS_KEY"</code>
+                " to PEM files. A renewed certificate is picked up without a restart: the files "
+                "are checked every minute, and on SIGHUP. A pair that does not fit is logged and "
+                "the current one kept."
+            </p>
 
             <h2 id="shutdown">"Restarts and shutdown"</h2>
             <p>

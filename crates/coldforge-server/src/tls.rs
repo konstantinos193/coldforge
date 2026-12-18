@@ -8,14 +8,16 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::ServerConfig;
+use rustls::server::{ClientHello, ResolvesServerCert, ServerConfig};
+use rustls::sign::CertifiedKey;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -81,6 +83,158 @@ pub fn config_from_der(
         .map_err(|error| invalid(format!("TLS certificate or key: {error}")))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// The certificate and key `serve()` uses over HTTPS, read again from their files while the
+/// server runs: when they change (checked every [`RELOAD_EVERY`]), and on `SIGHUP` on Unix.
+///
+/// A renewed certificate (Let's Encrypt every 60 to 90 days, say) is picked up without a
+/// restart. Open connections keep the certificate they were made with. A file that does not
+/// parse, or a key that does not fit the certificate, is logged and the current pair is kept,
+/// so a renewal caught halfway written does no harm: the next check reads it whole.
+#[derive(Debug)]
+pub struct Certificates {
+    cert_path: PathBuf,
+    key_path: PathBuf,
+    current: RwLock<Arc<CertifiedKey>>,
+    stamp: Mutex<Option<Stamp>>,
+}
+
+/// How often the certificate files are checked for changes.
+pub const RELOAD_EVERY: Duration = Duration::from_secs(60);
+
+/// What the files looked like when last read: changed size or modification time means a reload.
+type Stamp = [(Option<SystemTime>, u64); 2];
+
+impl Certificates {
+    /// Read the pair from its files.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file cannot be read, holds no certificate or key, or the key does not fit.
+    pub fn load(cert_path: &Path, key_path: &Path) -> io::Result<Self> {
+        let stamp = stamp(cert_path, key_path);
+        let key = certified_key(cert_path, key_path)?;
+        Ok(Self {
+            cert_path: cert_path.to_owned(),
+            key_path: key_path.to_owned(),
+            current: RwLock::new(Arc::new(key)),
+            stamp: Mutex::new(stamp),
+        })
+    }
+
+    /// A server config that takes its certificate from `self`, with [`provider`] and ALPN as
+    /// in [`config`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if rustls refuses the protocol versions (it does not with its own provider).
+    pub fn server_config(self: &Arc<Self>) -> io::Result<ServerConfig> {
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|error| invalid(error.to_string()))?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(config)
+    }
+
+    /// Read the files again if they changed since the last read (or always, with `force`).
+    /// Returns whether a new pair is in use.
+    ///
+    /// # Errors
+    ///
+    /// Fails, keeping the current pair, if the new files do not make a valid pair.
+    pub fn reload(&self, force: bool) -> io::Result<bool> {
+        let stamp = stamp(&self.cert_path, &self.key_path);
+        {
+            let last = self.stamp.lock().unwrap_or_else(PoisonError::into_inner);
+            if !force && *last == stamp {
+                return Ok(false);
+            }
+        }
+        let key = certified_key(&self.cert_path, &self.key_path)?;
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(key);
+        *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = stamp;
+        Ok(true)
+    }
+
+    /// The pair new connections get.
+    #[must_use]
+    pub fn current(&self) -> Arc<CertifiedKey> {
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Reload every [`RELOAD_EVERY`] and on `SIGHUP`, logging what happens, until the task is
+    /// dropped.
+    pub(crate) async fn watch(self: Arc<Self>) {
+        let mut every = tokio::time::interval(RELOAD_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        every.tick().await;
+        #[cfg(unix)]
+        let mut hangup =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+        loop {
+            #[cfg(unix)]
+            let force = match hangup.as_mut() {
+                Some(hangup) => tokio::select! {
+                    _ = every.tick() => false,
+                    _ = hangup.recv() => true,
+                },
+                None => {
+                    every.tick().await;
+                    false
+                }
+            };
+            #[cfg(not(unix))]
+            let force = {
+                every.tick().await;
+                false
+            };
+            match self.reload(force) {
+                Ok(true) => tracing::info!(
+                    cert = %self.cert_path.display(),
+                    "TLS certificate reloaded"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::error!(
+                    %error,
+                    "TLS certificate not reloaded; the current one stays in use"
+                ),
+            }
+        }
+    }
+}
+
+impl ResolvesServerCert for Certificates {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.current())
+    }
+}
+
+fn stamp(cert_path: &Path, key_path: &Path) -> Option<Stamp> {
+    let one = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()))
+    };
+    Some([one(cert_path)?, one(key_path)?])
+}
+
+fn certified_key(cert_path: &Path, key_path: &Path) -> io::Result<CertifiedKey> {
+    let certs = CertificateDer::pem_file_iter(cert_path)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|error| invalid(format!("{}: {error}", cert_path.display())))?;
+    if certs.is_empty() {
+        return Err(invalid(format!(
+            "{}: no certificate found",
+            cert_path.display()
+        )));
+    }
+    let key = PrivateKeyDer::from_pem_file(key_path)
+        .map_err(|error| invalid(format!("{}: {error}", key_path.display())))?;
+    CertifiedKey::from_der(certs, key, &provider())
+        .map_err(|error| invalid(format!("TLS certificate or key: {error}")))
 }
 
 fn invalid(message: String) -> io::Error {
@@ -547,5 +701,108 @@ mod tests {
             swapped.to_string().contains("tls-test-cert.pem"),
             "{swapped}"
         );
+    }
+
+    const CERT_2: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tls-test-cert-2.pem"
+    );
+    const KEY_2: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tls-test-key-2.pem"
+    );
+
+    /// A folder with `cert.pem` and `key.pem` copied from `cert` and `key`.
+    fn pair_in(dir: &Path, cert: &str, key: &str) -> (PathBuf, PathBuf) {
+        let (cert_path, key_path) = (dir.join("cert.pem"), dir.join("key.pem"));
+        // A new file, renamed into place, as renewal tools do: its stamp always changes.
+        for (from, to) in [(cert, &cert_path), (key, &key_path)] {
+            let fresh = dir.join("fresh.pem");
+            std::fs::copy(from, &fresh).unwrap();
+            std::fs::rename(&fresh, to).unwrap();
+        }
+        (cert_path, key_path)
+    }
+
+    fn served_cert(certificates: &Certificates) -> Vec<u8> {
+        certificates.current().cert[0].to_vec()
+    }
+
+    #[test]
+    fn a_changed_pair_is_reloaded_and_a_broken_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert_path, key_path) = pair_in(dir.path(), CERT, KEY);
+        let certificates = Certificates::load(&cert_path, &key_path).unwrap();
+        let first = served_cert(&certificates);
+        assert!(!certificates.reload(false).unwrap(), "nothing changed");
+
+        pair_in(dir.path(), CERT_2, KEY_2);
+        // Some filesystems keep modification times in whole seconds; the size differs anyway.
+        assert!(certificates.reload(false).unwrap());
+        let second = served_cert(&certificates);
+        assert_ne!(first, second);
+
+        // Half a renewal: the new certificate with the old key. Refused, and the pair stays.
+        std::fs::copy(CERT, &cert_path).unwrap();
+        let error = certificates.reload(true).unwrap_err();
+        assert!(
+            error.to_string().contains("TLS certificate or key"),
+            "{error}"
+        );
+        assert_eq!(served_cert(&certificates), second);
+        // Finished: picked up.
+        std::fs::copy(KEY, &key_path).unwrap();
+        assert!(certificates.reload(true).unwrap());
+        assert_eq!(served_cert(&certificates), first);
+    }
+
+    #[tokio::test]
+    async fn new_connections_get_the_reloaded_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert_path, key_path) = pair_in(dir.path(), CERT, KEY);
+        let certificates = Arc::new(Certificates::load(&cert_path, &key_path).unwrap());
+        let config = certificates.server_config().unwrap();
+        let router = Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(listener, router, config, async {
+            let _ = stopped.await;
+        }));
+
+        let mut roots = RootCertStore::empty();
+        for file in [CERT, CERT_2] {
+            for cert in CertificateDer::pem_file_iter(file).unwrap() {
+                roots.add(cert.unwrap()).unwrap();
+            }
+        }
+        let client = tokio_rustls::TlsConnector::from(Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        ));
+        let presented = || async {
+            let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+            let name = ServerName::try_from("localhost").unwrap();
+            let tls = client.connect(name, tcp).await.unwrap();
+            tls.get_ref().1.peer_certificates().unwrap()[0].to_vec()
+        };
+        let expected = |file: &str| {
+            CertificateDer::pem_file_iter(file)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(presented().await, expected(CERT));
+        pair_in(dir.path(), CERT_2, KEY_2);
+        assert!(certificates.reload(false).unwrap());
+        assert_eq!(presented().await, expected(CERT_2));
+
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 }
