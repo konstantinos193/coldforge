@@ -34,6 +34,8 @@ use tokio::time::Instant;
 
 use crate::{CspNonce, FormContext, Session};
 
+mod export;
+
 /// The most entries the cache holds, pages and data together.
 pub const MAX_ENTRIES: usize = 10_000;
 
@@ -681,7 +683,7 @@ async fn find_page(store: &Store, key: &str, config: PageCache) -> Option<(Arc<S
     #[cfg(feature = "redis")]
     if let Some(shared) = crate::shared::get() {
         let epoch = store.now();
-        let (record, age) = shared.load(key, config.tags).await?;
+        let (record, age) = shared.load_page(key, config.tags).await?;
         let record: PageRecord = serde_json::from_str(&record).ok()?;
         let mut headers = HeaderMap::new();
         for (name, value) in record.headers {
@@ -722,7 +724,7 @@ async fn forget_page(store: &Store, key: &str) {
     lock(&store.entries).remove(key);
     #[cfg(feature = "redis")]
     if let Some(shared) = crate::shared::get() {
-        shared.remove(key).await;
+        shared.remove_page(key).await;
     }
 }
 
@@ -853,26 +855,156 @@ where
     }
 }
 
-/// What a static page's `params` function becomes: a list of its URLs.
+/// What a static page's `params` function becomes: a list of its URLs, or why there is none.
 #[doc(hidden)]
-pub type ParamsFuture = std::pin::Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
+pub type ParamsFuture = std::pin::Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send>>;
 
-/// `#[page(static(params = f))]`'s `f`, wrapped by [`static_params`].
+/// `#[page(static(params = f))]`'s `f`, wrapped by [`static_params`]. It is given the app's
+/// state, whose type only the generated code knows.
 #[doc(hidden)]
-pub type ParamsFn = fn() -> ParamsFuture;
+pub type ParamsFn = fn(&(dyn Any + Send + Sync)) -> ParamsFuture;
 
-/// Call a static page's `params` function: an `async fn` returning any list of URLs, such as
-/// `Vec<Route>`.
+/// A function that lists a static page's URLs: an `async fn` without arguments, or with
+/// `State<T>`, where `T` is the app's state or a part of it (`FromRef`), as pages take it.
+/// `Marker` only tells the two apart.
 #[doc(hidden)]
-pub fn static_params<F, Fut, I>(list: F) -> ParamsFuture
+#[diagnostic::on_unimplemented(
+    message = "`params` must be an `async fn` that takes nothing or `State<T>`, and returns a \
+               list of URLs or a `Result` with one",
+    label = "not a function that lists URLs for this app's state",
+    note = "for example: `async fn rooms(State(db): State<Db>) -> Result<Vec<Route>>`"
+)]
+pub trait ListParams<S, Marker> {
+    /// Call it with the app's state.
+    fn list(self, state: &S) -> ParamsFuture;
+}
+
+impl<S, F, Fut, M> ListParams<S, ((), M)> for F
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = I> + Send + 'static,
+    Fut: Future + Send + 'static,
+    Fut::Output: ParamsList<M>,
+{
+    fn list(self, _: &S) -> ParamsFuture {
+        let list = self();
+        Box::pin(async move { list.await.urls() })
+    }
+}
+
+impl<S, T, F, Fut, M> ListParams<S, (axum::extract::State<T>, M)> for F
+where
+    T: axum::extract::FromRef<S>,
+    F: FnOnce(axum::extract::State<T>) -> Fut,
+    Fut: Future + Send + 'static,
+    Fut::Output: ParamsList<M>,
+{
+    fn list(self, state: &S) -> ParamsFuture {
+        let list = self(axum::extract::State(T::from_ref(state)));
+        Box::pin(async move { list.await.urls() })
+    }
+}
+
+/// What a `params` function returns: any list of URLs, such as `Vec<Route>`, or a `Result` with
+/// one and an error that can be shown.
+#[doc(hidden)]
+pub trait ParamsList<Marker> {
+    /// The URLs, or the error's text.
+    fn urls(self) -> Result<Vec<String>, String>;
+}
+
+/// Marks a `params` function that cannot fail.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Infallibly;
+
+/// Marks one that returns a `Result`.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Fallibly;
+
+impl<I> ParamsList<Infallibly> for I
+where
     I: IntoIterator,
     I::Item: std::fmt::Display,
 {
-    let urls = list();
-    Box::pin(async move { urls.await.into_iter().map(|url| url.to_string()).collect() })
+    fn urls(self) -> Result<Vec<String>, String> {
+        Ok(self.into_iter().map(|url| url.to_string()).collect())
+    }
+}
+
+impl<I, E> ParamsList<Fallibly> for Result<I, E>
+where
+    I: IntoIterator,
+    I::Item: std::fmt::Display,
+    E: std::fmt::Display,
+{
+    fn urls(self) -> Result<Vec<String>, String> {
+        match self {
+            Ok(list) => Ok(list.into_iter().map(|url| url.to_string()).collect()),
+            // The alternate form is the one that shows the causes, where an error type has it.
+            Err(error) => Err(format!("{error:#}")),
+        }
+    }
+}
+
+/// Call a static page's `params` function with the app's state, of type `S`.
+#[doc(hidden)]
+pub fn static_params<S, F, Marker>(list: F, state: &(dyn Any + Send + Sync)) -> ParamsFuture
+where
+    S: 'static,
+    F: ListParams<S, Marker>,
+{
+    match state.downcast_ref::<S>() {
+        Some(state) => list.list(state),
+        None => Box::pin(std::future::ready(Err(
+            "the router was given another state than the app's".to_owned(),
+        ))),
+    }
+}
+
+/// Put on a request that asks the generated router to call a `params` function: only the router
+/// has the app's state. It is an extension, so no request from outside can carry one.
+#[derive(Clone)]
+struct ParamsRequest {
+    params: ParamsFn,
+    list: Arc<Mutex<Option<ParamsFuture>>>,
+}
+
+/// Whether `request` asks for a static page's URLs; if so, its `params` function has been called
+/// with `state`, and this is the answer. The generated `router()` calls it first.
+#[doc(hidden)]
+pub fn answer_params<S: Send + Sync + 'static>(request: &Request, state: &S) -> Option<Response> {
+    let asked = request.extensions().get::<ParamsRequest>()?;
+    *lock(&asked.list) = Some((asked.params)(state));
+    Some(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The URLs the `params` function of `route` lists, asked for through `router`.
+async fn list_params(
+    router: &axum::Router,
+    route: &str,
+    params: ParamsFn,
+) -> Result<Vec<String>, String> {
+    use tower::ServiceExt;
+    let asked = ParamsRequest {
+        params,
+        list: Arc::default(),
+    };
+    // Shaped like a request for the page, for layers that look at the path.
+    let path = route.replace('{', "%7B").replace('}', "%7D");
+    let request = Request::get(path)
+        .extension(asked.clone())
+        .body(Body::empty())
+        .map_err(|error| error.to_string())?;
+    let Ok(response) = router.clone().oneshot(request).await;
+    let list = lock(&asked.list).take();
+    match list {
+        Some(list) => list.await,
+        None => Err(format!(
+            "a layer around the router answered {} before the app's state was reached",
+            response.status()
+        )),
+    }
 }
 
 /// A static page `serve` renders at start: a URL, or a function listing them.
@@ -909,36 +1041,54 @@ pub fn prerender_on_start(
 }
 
 /// The URLs of the static pages to render: those without parameters, then every one the
-/// `params` functions list.
-async fn prerender_urls() -> Vec<String> {
+/// `params` functions list. Then the routes whose function failed, with why.
+async fn prerender_urls(router: &axum::Router) -> (Vec<String>, Vec<(&'static str, String)>) {
     let pages = lock(&PRERENDER).0.clone();
     let mut urls = Vec::new();
+    let mut failed = Vec::new();
     for page in pages {
         match page {
             Prerender::Url(path) => urls.push(path.to_owned()),
-            Prerender::Params(route, params) => {
-                let listed = params().await;
-                if listed.is_empty() {
-                    tracing::warn!(route, "`params` listed no URLs for this static page");
+            Prerender::Params(route, params) => match list_params(router, route, params).await {
+                Ok(listed) => {
+                    if listed.is_empty() {
+                        tracing::warn!(route, "`params` listed no URLs for this static page");
+                    }
+                    urls.extend(listed);
                 }
-                urls.extend(listed);
-            }
+                Err(error) => {
+                    tracing::error!(
+                        route,
+                        error,
+                        "`params` failed: the pages render on their first visit"
+                    );
+                    failed.push((route, error));
+                }
+            },
         }
     }
-    urls
+    (urls, failed)
+}
+
+/// What [`prerender`] rendered.
+#[derive(Debug, Default)]
+pub(crate) struct Prerendered {
+    /// The pages kept, each with the copy it rendered.
+    kept: Vec<(String, Arc<StoredPage>)>,
+    /// The URLs that did not render, or whose page is not kept.
+    failed: Vec<String>,
+    /// The routes whose `params` function failed, with why.
+    unlisted: Vec<(&'static str, String)>,
 }
 
 /// Render every page [`prerender_on_start`] noted through `router`, which keeps them: its first
 /// visitors get the copy. A page that fails is only logged, and renders on its first visit.
-/// Returns the pages kept, each with the copy it rendered, then the URLs that were not.
 ///
 /// The copies are taken as each page renders, since the cache is bounded: a site larger than
 /// it evicts early pages while later ones render, and an export must still write them.
-pub(crate) async fn prerender(
-    router: &axum::Router,
-) -> (Vec<(String, Arc<StoredPage>)>, Vec<String>) {
+pub(crate) async fn prerender(router: &axum::Router) -> Prerendered {
     use tower::ServiceExt;
-    let urls = prerender_urls().await;
+    let (urls, unlisted) = prerender_urls(router).await;
     let renders = urls.into_iter().map(|url| {
         let router = router.clone();
         async move {
@@ -962,15 +1112,17 @@ pub(crate) async fn prerender(
             }
         }
     });
-    let mut kept = Vec::new();
-    let mut failed = Vec::new();
+    let mut rendered = Prerendered {
+        unlisted,
+        ..Prerendered::default()
+    };
     for result in futures_util::future::join_all(renders).await {
         match result {
-            Ok(page) => kept.push(page),
-            Err(url) => failed.push(url),
+            Ok(page) => rendered.kept.push(page),
+            Err(url) => rendered.failed.push(url),
         }
     }
-    (kept, failed)
+    rendered
 }
 
 /// Render the app's static pages through `router` and write them under `dir` as plain files,
@@ -983,49 +1135,45 @@ pub(crate) async fn prerender(
 /// `blog/first/index.html`. A page with a form is left out, since its CSRF token belongs to one
 /// visitor and its action to the server.
 ///
+/// Exporting again into the same folder replaces the earlier export: files it wrote that are no
+/// longer part of the app are removed. It knows them from `.coldforge-export.json`, a list it
+/// keeps in the folder, so files put there by anything else stay.
+///
 /// # Errors
 ///
-/// When a page does not render (or is not kept), a URL cannot be a file name, or a file
-/// cannot be written.
+/// When a `params` function fails, a page does not render (or is not kept), a URL cannot be a
+/// file name, two pages or files would be written to one place, or a file cannot be written.
+/// Nothing is written until everything has rendered and has a place of its own.
 pub async fn export_static(router: axum::Router, dir: &std::path::Path) -> std::io::Result<()> {
     export(&router, dir).await
 }
 
-/// Render the static pages and write them under `dir` as plain files, with every embedded file
-/// of the app beside them: a folder a CDN or any static host can serve.
-///
-/// `/` becomes `index.html` and `/blog/first` `blog/first/index.html`. A page with a form is
-/// left out, since its CSRF token belongs to one visitor and its action to the server.
-///
-/// # Errors
-///
-/// When a page does not render (or is not kept), a URL cannot be a file name, or a file
-/// cannot be written.
+/// [`export_static`], for `serve`.
 pub(crate) async fn export(router: &axum::Router, dir: &std::path::Path) -> std::io::Result<()> {
     use std::io;
-    let (kept, failed) = prerender(router).await;
-    if !failed.is_empty() {
-        return Err(io::Error::other(format!(
-            "these static pages did not render: {}",
-            failed.join(", ")
-        )));
-    }
-    let write = |url: &str, file: &str, bytes: &[u8]| -> io::Result<()> {
-        let path = dir.join(export_path(url, file).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{url} cannot be written as a file"),
-            )
-        })?);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+    let rendered = prerender(router).await;
+    if !rendered.unlisted.is_empty() || !rendered.failed.is_empty() {
+        let mut problems: Vec<String> = rendered
+            .unlisted
+            .iter()
+            .map(|(route, error)| format!("the `params` function of {route} failed: {error}"))
+            .collect();
+        if !rendered.failed.is_empty() {
+            problems.push(format!(
+                "these static pages did not render: {}",
+                rendered.failed.join(", ")
+            ));
         }
-        std::fs::write(&path, bytes)
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
-    };
+        // The app's `main` may print the error as Rust debug text: say it plainly too.
+        for problem in &problems {
+            eprintln!("coldforge: {problem}");
+        }
+        return Err(io::Error::other(problems.join("; ")));
+    }
+
+    let mut plan = export::Plan::default();
     let mut pages = 0;
-    for (url, page) in &kept {
-        let url = url.as_str();
+    for (url, page) in &rendered.kept {
         if page.body.contains(FIELDS_MARK) {
             tracing::warn!(
                 url,
@@ -1034,49 +1182,26 @@ pub(crate) async fn export(router: &axum::Router, dir: &std::path::Path) -> std:
             println!("coldforge: {url} not exported: it has a form, which needs the server");
             continue;
         }
-        write(
-            url,
-            "index.html",
-            page.body.replace(NONCE_MARK, "").as_bytes(),
-        )?;
+        let html = page.body.replace(NONCE_MARK, "").into_bytes();
+        plan.add(format!("the page {url}"), url, "index.html", html.into())?;
         pages += 1;
     }
     let assets = lock(&PRERENDER).1;
     for asset in assets {
-        write(asset.path, "", asset.bytes)?;
-        if let Some(hashed) = asset.hashed {
-            write(hashed, "", asset.bytes)?;
+        for path in std::iter::once(asset.path).chain(asset.hashed) {
+            plan.add(format!("the file {path}"), path, "", asset.bytes.into())?;
         }
     }
+    let removed = plan.write(dir)?;
     println!(
         "coldforge: exported {pages} pages and {} files to {}",
         assets.len(),
         dir.display()
     );
+    if removed > 0 {
+        println!("coldforge: removed {removed} files of the previous export");
+    }
     Ok(())
-}
-
-/// The relative file for `url`: `index` appended to a page's folder, or the asset's own path.
-/// `None` for a URL with a query, a parent or hidden segment that a file name cannot hold.
-fn export_path(url: &str, index: &str) -> Option<std::path::PathBuf> {
-    let path = url.strip_prefix('/')?;
-    if path.contains(['?', '#', '\\']) {
-        return None;
-    }
-    let mut file = std::path::PathBuf::new();
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        let segment = percent_encoding::percent_decode_str(segment)
-            .decode_utf8()
-            .ok()?;
-        if segment == ".." || segment == "." || segment.contains(['/', '\\', '\0']) {
-            return None;
-        }
-        file.push(&*segment);
-    }
-    if !index.is_empty() {
-        file.push(index);
-    }
-    (!file.as_os_str().is_empty()).then_some(file)
 }
 
 /// Whether the cache may keep `response`: a `200` that sets no cookie and is not private.
@@ -1513,18 +1638,75 @@ mod tests {
         assert_eq!(how(&get_page(&app, "/static").await), "hit");
     }
 
-    fn listed_rooms() -> ParamsFuture {
-        static_params(|| async { ["/prerendered/1", "/prerendered/b%20c"] })
+    /// The state of the test's app: what a database would list, or why it cannot.
+    #[derive(Clone)]
+    struct Listing(Result<&'static [&'static str], &'static str>);
+
+    #[derive(Clone)]
+    struct Rooms(Listing);
+
+    impl axum::extract::FromRef<Listing> for Rooms {
+        fn from_ref(state: &Listing) -> Self {
+            Self(state.clone())
+        }
     }
 
-    fn listed_nothing() -> ParamsFuture {
-        static_params(|| async { Vec::<String>::new() })
+    /// `app`, asking `params` functions with `state` as the generated router does.
+    fn with_listing(app: Router, state: Listing) -> Router {
+        app.layer(axum::middleware::from_fn(
+            move |request: Request, next: axum::middleware::Next| {
+                let answer = answer_params(&request, &state);
+                async move {
+                    match answer {
+                        Some(response) => response,
+                        None => next.run(request).await,
+                    }
+                }
+            },
+        ))
+    }
+
+    async fn from_a_part_of_the_state(
+        axum::extract::State(Rooms(rooms)): axum::extract::State<Rooms>,
+    ) -> crate::Result<Vec<&'static str>> {
+        rooms.0.map(<[_]>::to_vec).map_err(crate::Error::internal)
+    }
+
+    fn listed_rooms(state: &(dyn Any + Send + Sync)) -> ParamsFuture {
+        static_params::<Listing, _, _>(from_a_part_of_the_state, state)
+    }
+
+    fn listed_nothing(state: &(dyn Any + Send + Sync)) -> ParamsFuture {
+        static_params::<Listing, _, _>(|| async { Vec::<String>::new() }, state)
+    }
+
+    #[tokio::test]
+    async fn params_functions_take_state_or_nothing_and_may_fail() {
+        use axum::extract::State;
+        let state = Listing(Ok(&["/a"]));
+        let state: &(dyn Any + Send + Sync) = &state;
+        let list = static_params::<Listing, _, _>(|| async { ["/x", "/y"] }, state).await;
+        assert_eq!(list.unwrap(), ["/x", "/y"]);
+        let list = static_params::<Listing, _, _>(
+            |State(all): State<Listing>| async move { all.0.map(<[_]>::to_vec) },
+            state,
+        );
+        assert_eq!(list.await.unwrap(), ["/a"]);
+        assert_eq!(listed_rooms(state).await.unwrap(), ["/a"]);
+        let list = static_params::<Listing, _, _>(
+            || async { Err::<Vec<String>, _>(std::io::Error::other("no such table")) },
+            state,
+        );
+        assert_eq!(list.await.unwrap_err(), "no such table");
+        // The router of an app with another state.
+        assert!(listed_rooms(&3_u8).await.is_err());
     }
 
     // One test, since what `serve` renders is noted once per process.
     #[tokio::test]
     async fn static_pages_are_rendered_before_their_first_visit_and_can_be_exported() {
-        let app = app(&[]);
+        let rooms = Listing(Ok(&["/prerendered/1", "/prerendered/b%20c"]));
+        let app = with_listing(app(&[]), rooms);
         static ASSETS: &[crate::StaticAsset] = &[crate::StaticAsset {
             path: "/images/logo.svg",
             bytes: b"<svg/>",
@@ -1546,15 +1728,20 @@ mod tests {
             ASSETS,
         );
         assert_eq!(
-            prerender_urls().await,
-            [
-                "/prerendered",
-                "/prerendered/1",
-                "/prerendered/b%20c",
-                "/prerendered-form"
-            ]
+            prerender_urls(&app).await,
+            (
+                [
+                    "/prerendered",
+                    "/prerendered/1",
+                    "/prerendered/b%20c",
+                    "/prerendered-form"
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                Vec::new()
+            )
         );
-        let (kept, failed) = prerender(&app).await;
+        let Prerendered { kept, failed, .. } = prerender(&app).await;
         assert_eq!(
             kept.len(),
             4,
@@ -1594,26 +1781,52 @@ mod tests {
         export(&app, dir.path()).await.unwrap();
         assert!(dir.path().join("prerendered/1/index.html").exists());
         assert!(dir.path().join("prerendered-evicts/index.html").exists());
-    }
 
-    #[test]
-    fn urls_become_files_inside_the_folder_only() {
-        let path =
-            |url: &str, index: &str| export_path(url, index).map(|p| p.display().to_string());
-        assert_eq!(path("/", "index.html").as_deref(), Some("index.html"));
-        assert_eq!(
-            path("/a/b", "index.html").as_deref(),
-            Some("a/b/index.html")
+        // Exported again without `/prerendered-evicts`: its file goes.
+        prerender_on_start(&[("/prerendered/{id}", STATIC.0, Some(listed_rooms))], &[]);
+        export(&app, dir.path()).await.unwrap();
+        assert!(dir.path().join("prerendered/1/index.html").exists());
+        assert!(!dir.path().join("prerendered-evicts").exists());
+
+        // A public file where a page goes: neither is written over the other.
+        static CLASH: &[crate::StaticAsset] = &[crate::StaticAsset {
+            path: "/prerendered/index.html",
+            bytes: b"<p>a public file</p>",
+            etag: "W/\"2\"",
+            immutable: false,
+            hashed: None,
+        }];
+        prerender_on_start(&[("/prerendered", STATIC.0, None)], CLASH);
+        let clash = tempfile::tempdir().unwrap();
+        let error = export(&app, clash.path()).await.unwrap_err().to_string();
+        assert!(
+            error.contains("the page /prerendered")
+                && error.contains("the file /prerendered/index.html"),
+            "{error}"
         );
-        assert_eq!(
-            path("/a/b/", "index.html").as_deref(),
-            Some("a/b/index.html")
+        assert!(std::fs::read_dir(clash.path()).unwrap().next().is_none());
+
+        // A `params` function that fails says which one and why, and what was exported stays.
+        prerender_on_start(
+            &[
+                ("/prerendered", STATIC.0, None),
+                ("/prerendered/{id}", STATIC.0, Some(listed_rooms)),
+            ],
+            &[],
         );
-        assert_eq!(path("/_cf/x.js", "").as_deref(), Some("_cf/x.js"));
-        assert_eq!(path("/caf%C3%A9", "").as_deref(), Some("café"));
-        for bad in ["a", "/a?b=1", "/../etc", "/%2e%2e/x", "/a%2Fb", "/"] {
-            assert_eq!(path(bad, ""), None, "{bad}");
-        }
+        let down = with_listing(self::app(&[]), Listing(Err("the database is down")));
+        let error = export(&down, dir.path()).await.unwrap_err().to_string();
+        assert!(
+            error.contains("the `params` function of /prerendered/{id} failed")
+                && error.contains("the database is down"),
+            "{error}"
+        );
+        assert!(dir.path().join("prerendered/1/index.html").exists());
+        // The server starts all the same, with the pages it could list.
+        assert_eq!(prerender(&down).await.kept.len(), 1);
+        // A layer that answers before the router is named as the reason.
+        let error = export(&self::app(&[]), dir.path()).await.unwrap_err();
+        assert!(error.to_string().contains("404"), "{error}");
     }
 
     fn app_settings() -> Option<PageCache> {

@@ -5,8 +5,9 @@
 //! and reloads after each successful rebuild, or shows the compiler's errors after a failed one.
 //! The event server lives in this process, so the browser stays connected while the app restarts.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -194,6 +195,8 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
 
     let (changes_tx, mut changes) = mpsc::unbounded_channel();
     let mut watch = Watch::start(&project, changes_tx)?;
+    // Components may be anywhere: watch the ones the source names, also while nothing builds.
+    watch.follow(&coldforge_router::js_components(&project))?;
     println!(
         "coldforge dev: watching app/, src/ and public/ in {}",
         project.display()
@@ -218,13 +221,15 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
             let project = project.clone();
             let bin = bin.map(str::to_owned);
             tokio::task::spawn_blocking(move || {
-                cargo::build(&project, Profile::Dev, bin.as_deref())
+                cargo::build_with_js_inputs(&project, Profile::Dev, bin.as_deref())
             })
             .await
             .map_err(|error| format!("the build task failed: {error}"))?
         };
         match built {
-            Ok(executable) => 'start: {
+            Ok((executable, components)) => 'start: {
+                // What the bundle was really made of, with every file the components import.
+                watch.follow(&components)?;
                 // `coldforge.toml` may have changed the port. A bad setting keeps the app running.
                 let next = match Address::for_project(&project)
                     .and_then(|next| address.changed_to(next))
@@ -288,6 +293,8 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
                 }
             }
             Err(BuildError::Compile(log)) => {
+                // The broken file may be a component this edit added.
+                watch.follow(&coldforge_router::js_components(&project))?;
                 eprintln!("coldforge dev: the build failed. Fix the errors and save.");
                 hub.send(Event::Failed(log));
             }
@@ -525,26 +532,54 @@ const WATCHED_FOLDERS: [&str; 7] = [
 ];
 
 /// Files at the top of the project a rebuild depends on.
-const WATCHED_FILES: [&str; 6] = [
+const WATCHED_FILES: [&str; 3] = [
     "Cargo.toml",
     "build.rs",
     // `[server]` sets the address and `[styles] tailwind` names the Tailwind CLI.
     "coldforge.toml",
-    // npm packages for `<JsIsland>`: an install changes the lockfile, which rebuilds the bundle.
-    "package.json",
-    "package-lock.json",
-    "pnpm-lock.yaml",
 ];
+
+/// The files a component can be made of. One that appears next to a component is a change even
+/// before a build has read it: it may be the import the last build was missing.
+const COMPONENT_EXTENSIONS: [&str; 9] =
+    ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "css"];
 
 /// Watches the files a rebuild depends on. Editor scratch files are ignored.
 ///
 /// The project folder itself is watched without its subfolders, so creating `public/`,
 /// `styles/`, `migrations/` or `coldforge.toml` is a change too. [`Watch::refresh`] then starts
-/// watching a folder that appeared.
+/// watching a folder that appeared, and [`Watch::follow`] the files of components kept elsewhere.
 struct Watch {
     watcher: notify::RecommendedWatcher,
     project: PathBuf,
     folders: Vec<&'static str>,
+    components: Arc<Mutex<Components>>,
+}
+
+/// Files of `<JsIsland>` components outside the watched folders (`./widgets/Chart.jsx`,
+/// `../shared/Map.tsx`), and the folders they are in, by absolute path.
+#[derive(Debug, Default)]
+struct Components {
+    files: HashSet<PathBuf>,
+    folders: HashSet<PathBuf>,
+}
+
+impl Components {
+    /// Whether a changed `path` is one of the files, or could be one of their imports.
+    fn contains(&self, path: &Path) -> bool {
+        if self.files.contains(path) {
+            return true;
+        }
+        let script = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| COMPONENT_EXTENSIONS.contains(&extension));
+        script
+            && !is_scratch(path)
+            && path
+                .parent()
+                .is_some_and(|folder| self.folders.contains(folder))
+    }
 }
 
 impl Watch {
@@ -552,6 +587,8 @@ impl Watch {
         use notify::{EventKind, RecursiveMode, Watcher};
 
         let root = project.to_path_buf();
+        let components = Arc::new(Mutex::new(Components::default()));
+        let followed = Arc::clone(&components);
         let mut watcher =
             notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
                 let Ok(event) = result else {
@@ -561,7 +598,13 @@ impl Watch {
                     return;
                 }
                 for path in event.paths {
-                    if is_input(&path, &root) {
+                    let component = || {
+                        followed
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains(&path)
+                    };
+                    if is_input(&path, &root) || component() {
                         let _ = changes.send(path);
                     }
                 }
@@ -574,9 +617,41 @@ impl Watch {
             watcher,
             project: project.to_path_buf(),
             folders: Vec::new(),
+            components,
         };
         watch.refresh()?;
         Ok(watch)
+    }
+
+    /// Watch `files` too, named relative to the project: what the npm components are made of.
+    /// Those in a watched folder already are.
+    fn follow(&mut self, files: &[PathBuf]) -> Result<(), String> {
+        use notify::{RecursiveMode, Watcher};
+
+        for file in files {
+            let path = resolve(&self.project, file);
+            let Some(folder) = path.parent() else {
+                continue;
+            };
+            if is_input(&path, &self.project) || !folder.is_dir() {
+                continue;
+            }
+            let new = {
+                let mut components = self
+                    .components
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                components.files.insert(path.clone());
+                components.folders.insert(folder.to_path_buf())
+            };
+            // The project folder itself is watched from the start.
+            if new && folder != self.project {
+                self.watcher
+                    .watch(folder, RecursiveMode::NonRecursive)
+                    .map_err(|error| format!("cannot watch {}: {error}", folder.display()))?;
+            }
+        }
+        Ok(())
     }
 
     /// Watch the folders that exist now and were not watched yet, and forget the ones that
@@ -599,6 +674,26 @@ impl Watch {
     }
 }
 
+/// `file`, relative to `project`, as the watcher names it: without `.` and `..`, and by the real
+/// folder when a link leads there.
+fn resolve(project: &Path, file: &Path) -> PathBuf {
+    let mut path = project.to_path_buf();
+    for part in file.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    let real = path.parent().and_then(|dir| crate::absolute(dir).ok());
+    match (real, path.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => path,
+    }
+}
+
 /// Whether a changed `path` can change the build: inside a watched folder, or one of the
 /// watched folders and files themselves. Other entries at the top of the project (`target/`,
 /// `Cargo.lock`, `.git/`) and editor scratch files are not.
@@ -614,7 +709,14 @@ fn is_input(path: &Path, project: &Path) -> bool {
         return false;
     };
     let nested = parts.next().is_some();
-    WATCHED_FOLDERS.contains(&first) || (!nested && WATCHED_FILES.contains(&first))
+    // npm packages for `<JsIsland>`: an install changes the manifest or its lockfile.
+    let file = || {
+        WATCHED_FILES
+            .iter()
+            .chain(&coldforge_router::JS_PACKAGE_FILES)
+            .any(|name| *name == first)
+    };
+    WATCHED_FOLDERS.contains(&first) || (!nested && file())
 }
 
 /// Swap, backup and lock files that editors write next to the real one.
@@ -912,7 +1014,13 @@ mod tests {
             "islands/src/lib.rs",
             "js/Chart.jsx",
             "package.json",
+            // Every lockfile the bundle is rebuilt for.
             "package-lock.json",
+            "npm-shrinkwrap.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "bun.lock",
+            "bun.lockb",
         ] {
             assert!(is_input(&project.join(input), project), "{input}");
         }
@@ -926,6 +1034,8 @@ mod tests {
             "notes/coldforge.toml",
             "node_modules/recharts/index.js",
             "js/.Chart.jsx.swp",
+            "widgets/Chart.jsx",
+            "widgets/yarn.lock",
         ] {
             assert!(!is_input(&project.join(other), project), "{other}");
         }
@@ -1000,6 +1110,57 @@ mod tests {
         let target = project.join("target");
         let seen = next_change(&mut changes, |path| path == config || path == target).await;
         assert_eq!(seen, Some(config));
+    }
+
+    #[tokio::test]
+    async fn components_outside_js_and_their_imports_are_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::absolute(dir.path()).unwrap();
+        let project = root.join("web");
+        for folder in ["web/app", "web/widgets/parts", "shared"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let chart = project.join("widgets/Chart.jsx");
+        let axis = project.join("widgets/parts/axis.js");
+        let map = root.join("shared/Map.tsx");
+        for file in [&chart, &axis, &map] {
+            std::fs::write(file, "").unwrap();
+        }
+        let (tx, mut changes) = mpsc::unbounded_channel();
+        let mut watch = Watch::start(&project, tx).unwrap();
+        // The component from the source, then with its imports from the build.
+        watch
+            .follow(&[PathBuf::from("./widgets/Chart.jsx")])
+            .unwrap();
+        let built = [
+            "app/page.rs",
+            "widgets/Chart.jsx",
+            "widgets/parts/axis.js",
+            "../shared/Map.tsx",
+            "gone/Missing.jsx",
+        ];
+        watch.follow(&built.map(PathBuf::from)).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while changes.try_recv().is_ok() {}
+
+        let missing = project.join("widgets/helper.ts");
+        for file in [&chart, &axis, &map, &missing] {
+            std::fs::write(file, "export default 1;").unwrap();
+            let seen = next_change(&mut changes, |path| path == file).await;
+            assert!(
+                seen.is_some(),
+                "editing {} was not reported",
+                file.display()
+            );
+        }
+
+        // Other files beside them are not part of a component.
+        std::fs::write(root.join("shared/notes.md"), "x").unwrap();
+        std::fs::write(root.join("shared/.Map.tsx.swp"), "x").unwrap();
+        std::fs::write(&map, "export default 2;").unwrap();
+        let outside = root.join("shared");
+        let seen = next_change(&mut changes, |path| path.starts_with(&outside)).await;
+        assert_eq!(seen, Some(map));
     }
 
     #[test]

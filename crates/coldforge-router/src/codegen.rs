@@ -263,8 +263,13 @@ pub(crate) fn generate(
                 move |::coldforge::__private::axum::extract::State(state):
                     ::coldforge::__private::axum::extract::State<__CfAppState>,
                     request: ::coldforge::__private::axum::extract::Request| {
+                    // A static page's `params` function, asked for its URLs with the state.
+                    let __cf_listed = ::coldforge::__private::answer_params(&request, &state);
                     #dispatch
                     async move {
+                        if let ::core::option::Option::Some(response) = __cf_listed {
+                            return response;
+                        }
                         match ::coldforge::__private::tower::ServiceExt::oneshot(routes, request).await {
                             Ok(response) => response,
                             Err(never) => match never {},

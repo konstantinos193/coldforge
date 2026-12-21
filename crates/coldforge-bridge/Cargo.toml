@@ -28,6 +28,7 @@ build = ["dep:flate2", "dep:proc-macro2", "dep:serde_json", "dep:sha2", "dep:syn
 [dev-dependencies]
 # The tests cover the bundling too, also when this crate is tested on its own.
 coldforge-bridge = { path = ".", features = ["build"] }
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

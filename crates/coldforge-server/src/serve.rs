@@ -29,8 +29,8 @@ use crate::http::ProductionLimits;
 /// `revalidate_tag` reaches them all.
 ///
 /// With `COLDFORGE_PRERENDER` set to a folder, it serves nothing: it renders the static pages
-/// and writes them there with the app's embedded files, then returns. `coldforge build
-/// --prerender <dir>` runs it.
+/// and writes them there with the app's embedded files, in place of an earlier export, then
+/// returns. `coldforge build --prerender <dir>` runs it.
 ///
 /// With `COLDFORGE_TLS_CERT` and `COLDFORGE_TLS_KEY` (paths to a PEM certificate chain and
 /// private key) it serves HTTPS instead, accepting hybrid post-quantum key exchange

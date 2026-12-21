@@ -118,7 +118,9 @@ fn page() -> View {
             <p>
                 "What you put inside the tag is the fallback: the server renders it, readers "
                 "without JavaScript and search engines see it, and the browser replaces it with "
-                "the component."
+                "the component. If the component fails to load or throws on its first render, the "
+                "fallback stays, and the component tries again when another one on the page mounts "
+                "or, with " <code>"load=\"visible\""</code> ", when it comes back into view."
             </p>
             <Code file="app/rooms/page.rs" code={PAGE} />
             <p>
@@ -126,6 +128,15 @@ fn page() -> View {
                 <code>"\"now\""</code> " (the default), " <code>"\"visible\""</code> ", "
                 <code>"\"idle\""</code> " or " <code>"\"interaction\""</code> ". Pages without a "
                 <code>"<JsIsland>"</code> " load no JavaScript for them."
+            </p>
+
+            <p>
+                "CSS a component imports (" <code>"import \"./chart.css\""</code> ", or a "
+                "package's own) comes with it: the page links it before the component shows. "
+                "Components that import the same files share one stylesheet. When two components "
+                "import the same CSS and override it differently, give their rules class names of "
+                "their own, or use " <code>".module.css"</code> " files: a page that shows both has "
+                "both stylesheets."
             </p>
 
             <h2 id="src">"What src names"</h2>
@@ -172,8 +183,10 @@ fn page() -> View {
                     "builds are minified."
                 </li>
                 <li>
-                    "Editing a component, or " <code>"npm install"</code> ", rebuilds; "
-                    <code>"coldforge dev"</code> " watches " <code>"js/"</code> " and the lockfile."
+                    "Editing a component, or a package install, rebuilds. "
+                    <code>"coldforge dev"</code> " watches every file the components are made of, "
+                    "in " <code>"js/"</code> " or anywhere else, and the lockfile of npm, pnpm, "
+                    "Yarn or Bun."
                 </li>
                 <li>
                     "Coldforge never downloads esbuild. " <code>"COLDFORGE_SKIP_JS=1"</code>

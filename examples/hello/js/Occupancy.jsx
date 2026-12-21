@@ -2,6 +2,7 @@
 // table the server rendered. Recharts is a React library; Coldforge bundles it with Preact
 // (`react` is aliased to `preact/compat`).
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import "./occupancy.css";
 
 export default function Occupancy({ room, weeks, emit }) {
   return (

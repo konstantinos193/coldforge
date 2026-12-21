@@ -123,7 +123,7 @@ pub mod __private {
         coldforge_server::{
             Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
             IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer, PageError,
-            ParamsFn, ParamsFuture, Rendering, StaticAsset, Stylesheets, UrlPattern,
+            ParamsFn, ParamsFuture, Rendering, StaticAsset, Stylesheets, UrlPattern, answer_params,
             assert_mounted, extract_metadata, fallback_response, finish_loading_page, finish_page,
             http_layers, limit_handler, prerender_on_start, respond, respond_with_metadata,
             run_action, same_name, static_params, static_response, tower, trace_routes,

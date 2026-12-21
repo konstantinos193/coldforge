@@ -13,8 +13,15 @@ use sha2::{Digest, Sha256};
 
 use crate::spec::{self, Spec};
 
-/// The loader template: the components' table and the framework go in its placeholders.
+/// The loader template: the components' table and the framework go in its placeholders. The
+/// stylesheets' placeholder is filled after esbuild has named them.
 const LOADER: &str = include_str!("loader.js");
+
+/// Where the loader lists the components' stylesheets: a free identifier, which esbuild keeps.
+const CSS_PLACEHOLDER: &str = "__CF_JS_CSS__";
+
+/// What the loader's source is called in esbuild's metafile.
+const LOADER_SOURCE: &str = "coldforge-js-islands.js";
 
 /// The folder, under `OUT_DIR`, that holds the bundle as it is embedded.
 const BUNDLE_DIR: &str = "coldforge_js";
@@ -107,7 +114,7 @@ pub struct Bundle {
     /// The loader's URL, which pages with a `<JsIsland>` load.
     pub script: String,
     /// The files the bundle was built from, outside `node_modules`, plus the package manifest and
-    /// lockfiles: a change to one must rebuild it.
+    /// lockfiles ([`PACKAGE_FILES`]): a change to one must rebuild it.
     pub inputs: Vec<PathBuf>,
     /// What each component costs a page that shows it.
     pub sizes: Vec<Size>,
@@ -128,6 +135,22 @@ pub struct Size {
 /// The file in `OUT_DIR` the size report is written to, which `coldforge build` prints: one
 /// `name<TAB>bytes<TAB>gzip` line per entry.
 pub const SIZES_FILE: &str = "coldforge_js_sizes.tsv";
+
+/// The file in `OUT_DIR` that lists the app's own files the bundle was built from, which
+/// `coldforge dev` watches: a JSON array of paths relative to the app.
+pub const INPUTS_FILE: &str = "coldforge_js_inputs.json";
+
+/// The package manifest and every lockfile that can say which packages are installed: a change
+/// to one rebuilds the bundle.
+pub const PACKAGE_FILES: [&str; 7] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+];
 
 /// The folders whose Rust files are searched for `<JsIsland>`.
 pub const SOURCES: [&str; 2] = ["app", "src"];
@@ -202,21 +225,18 @@ fn rust_files(folder: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Collect `(src, line)` for every `< JsIsland ... src = "..."` in `tokens`, at any depth. The
-/// tag's attributes run to its closing `>`; values in braces are groups, so a `>` inside one
-/// does not end it.
+/// Collect `(src, line)` for every `< JsIsland ... src = "..."` in `tokens`, at any depth, also
+/// when the tag names it by a path (`<coldforge::JsIsland ...`). The tag's attributes run to its
+/// closing `>`; values in braces are groups, so a `>` inside one does not end it.
 fn find_in(tokens: TokenStream, out: &mut Vec<(String, usize)>) {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     for (i, token) in tokens.iter().enumerate() {
         match token {
             TokenTree::Group(group) => find_in(group.stream(), out),
             TokenTree::Ident(ident) if ident == "JsIsland" => {
-                let opens_tag = i
+                let opens_tag = path_start(&tokens, i)
                     .checked_sub(1)
-                    .and_then(|before| tokens.get(before))
-                    .is_some_and(
-                        |before| matches!(before, TokenTree::Punct(p) if p.as_char() == '<'),
-                    );
+                    .is_some_and(|before| is_punct(tokens.get(before), '<'));
                 if opens_tag && let Some(found) = src_attribute(&tokens[i + 1..]) {
                     out.push(found);
                 }
@@ -224,6 +244,24 @@ fn find_in(tokens: TokenStream, out: &mut Vec<(String, usize)>) {
             _ => {}
         }
     }
+}
+
+fn is_punct(token: Option<&TokenTree>, char: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == char)
+}
+
+/// The first token of the path that ends at `tokens[name]`: `coldforge` in
+/// `coldforge::JsIsland`, or the name itself when nothing qualifies it.
+fn path_start(tokens: &[TokenTree], name: usize) -> usize {
+    let mut start = name;
+    while start >= 3
+        && is_punct(tokens.get(start - 1), ':')
+        && is_punct(tokens.get(start - 2), ':')
+        && matches!(tokens.get(start - 3), Some(TokenTree::Ident(_)))
+    {
+        start -= 3;
+    }
+    start
 }
 
 /// The `src = "..."` among a tag's attributes, up to the `>` that closes it.
@@ -320,7 +358,7 @@ pub fn entry(found: &[Found], framework: Framework) -> String {
         .iter()
         .map(|(src, spec)| {
             format!(
-                "\n  {}: () => import({}).then((m) => m[{}])",
+                "\n  {}: () => import({}).then((m) => __cf_export(m, {}))",
                 json(src),
                 json(&spec.module),
                 json(&spec.export)
@@ -329,31 +367,12 @@ pub fn entry(found: &[Found], framework: Framework) -> String {
         .collect::<Vec<_>>()
         .join(",");
     let framework = match framework {
-        Framework::Preact => {
-            "() =>\n  import(\"preact\").then(({ h, render }) => ({\n    \
-             mount: (component, props, island) => {\n      \
-             island.replaceChildren();\n      \
-             render(h(component, props), island);\n    },\n    \
-             unmount: (island) => render(null, island),\n  }))"
-        }
-        Framework::React => {
-            "() =>\n  Promise.all([import(\"react\"), import(\"react-dom/client\")]).then(\n    \
-             ([{ createElement }, { createRoot }]) => {\n      \
-             const roots = new WeakMap();\n      \
-             return {\n        \
-             mount: (component, props, island) => {\n          \
-             island.replaceChildren();\n          \
-             const root = createRoot(island);\n          \
-             roots.set(island, root);\n          \
-             root.render(createElement(component, props));\n        },\n        \
-             unmount: (island) => {\n          \
-             roots.get(island)?.unmount();\n          \
-             roots.delete(island);\n        },\n      };\n    },\n  )"
-        }
+        Framework::Preact => include_str!("preact.js"),
+        Framework::React => include_str!("react.js"),
     };
     LOADER
         .replace("__CF_JS_ISLANDS__", &format!("{table}\n"))
-        .replace("__CF_FRAMEWORK__", framework)
+        .replace("__CF_FRAMEWORK__", framework.trim_end())
 }
 
 /// `text` as a JavaScript string literal.
@@ -444,10 +463,11 @@ fn on_path(path: &OsStr) -> Option<PathBuf> {
 /// module lacks), or a file cannot be written.
 pub fn build(root: &Path, out_dir: &Path, options: &Options) -> Result<Option<Bundle>, Error> {
     let found = find(root)?;
-    if found.is_empty() {
-        return Ok(None);
-    }
-    if options.skip {
+    if found.is_empty() || options.skip {
+        // An earlier build in this folder may have left what it reported.
+        for report in [SIZES_FILE, INPUTS_FILE] {
+            remove_if_there(&out_dir.join(report))?;
+        }
         return Ok(None);
     }
     let config = config(root)?;
@@ -472,6 +492,14 @@ pub fn build(root: &Path, out_dir: &Path, options: &Options) -> Result<Option<Bu
             .map(|size| format!("{}\t{}\t{}\n", size.name, size.bytes, size.gzip))
             .collect();
         write_if_changed(&out_dir.join(SIZES_FILE), report.as_bytes())?;
+        let inputs: Vec<String> = bundle
+            .inputs
+            .iter()
+            .map(|input| input.strip_prefix(root).unwrap_or(input))
+            .map(|input| input.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let inputs = serde_json::to_string(&inputs).unwrap_or_default();
+        write_if_changed(&out_dir.join(INPUTS_FILE), inputs.as_bytes())?;
         if let Some(budget) = config.budget_kb {
             check_budget(&bundle.sizes, budget)?;
         }
@@ -503,13 +531,14 @@ fn esbuild_args(
     framework: Framework,
     release: bool,
 ) -> Vec<OsString> {
+    let sourcefile = format!("--sourcefile={LOADER_SOURCE}");
     let mut args: Vec<OsString> = [
         "--bundle",
         "--splitting",
         "--format=esm",
         "--platform=browser",
         "--target=es2020",
-        "--sourcefile=coldforge-js-islands.js",
+        sourcefile.as_str(),
         "--entry-names=islands.[hash]",
         "--chunk-names=chunk.[hash]",
         "--asset-names=asset.[hash]",
@@ -602,20 +631,38 @@ fn collect(
         .get("outputs")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| Error::new("esbuild's metafile lists no outputs"))?;
+    let styles = Styles::read(&meta, outputs, found);
     for (output, details) in outputs {
+        // esbuild also joins the CSS of every component into one file for the loader. Nothing
+        // loads it: each component links its own.
+        if styles.unused.as_deref() == Some(output) {
+            continue;
+        }
         let from = root.join(output);
-        let Some(name) = from
+        let Some(mut name) = from
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
         else {
             continue;
         };
-        let bytes = std::fs::read(&from)
+        let mut bytes = std::fs::read(&from)
             .map_err(|e| Error::new(format!("cannot read {}: {e}", from.display())))?;
+        let is_loader = details
+            .get("entryPoint")
+            .and_then(serde_json::Value::as_str)
+            == Some(LOADER_SOURCE);
+        if is_loader {
+            // The stylesheets' names are known only now. The loader changes with them, and so
+            // must its name.
+            let source = String::from_utf8_lossy(&bytes).replace(CSS_PLACEHOLDER, &styles.json());
+            bytes = source.into_bytes();
+            let digest = sha256_hex(&bytes);
+            name = format!("islands.{}.js", digest.get(..10).unwrap_or(&digest));
+        }
         let path = bundle_dir.join(&name);
         write_if_changed(&path, &bytes)?;
         let url = format!("{URL_PREFIX}{name}");
-        if details.get("entryPoint").is_some() && name.starts_with("islands.") {
+        if is_loader {
             script = Some(url.clone());
         }
         chunks.insert(
@@ -637,9 +684,8 @@ fn collect(
                             == Some("import-statement")
                     })
                     .filter_map(|import| import.get("path")?.as_str())
-                    .filter_map(|path| {
-                        Some(Path::new(path).file_name()?.to_string_lossy().into_owned())
-                    })
+                    .map(file_name)
+                    .chain(styles.of_output.get(output).into_iter().flatten().cloned())
                     .collect(),
             },
         );
@@ -668,15 +714,7 @@ fn collect(
         .map(|input| root.join(input))
         .filter(|path| path.is_file())
         .collect();
-    for manifest in [
-        "package.json",
-        "package-lock.json",
-        "npm-shrinkwrap.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "bun.lock",
-        "bun.lockb",
-    ] {
+    for manifest in PACKAGE_FILES {
         let path = root.join(manifest);
         if path.is_file() {
             inputs.push(path);
@@ -691,6 +729,121 @@ fn collect(
         inputs,
         sizes,
     }))
+}
+
+/// The file name at the end of one of esbuild's output paths.
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+/// The stylesheets esbuild wrote for components that import CSS. Its JavaScript does not load
+/// them, so the loader does, from this.
+#[derive(Debug, Default)]
+struct Styles {
+    /// The file names each `src` needs, for those that need any.
+    of_src: BTreeMap<String, Vec<String>>,
+    /// The same by the component's output path, for the size report.
+    of_output: BTreeMap<String, Vec<String>>,
+    /// Every file name, in the order the page links them: the ones made of the fewest files
+    /// first. A stylesheet that is only what several components share then never comes after
+    /// one that overrides it.
+    order: Vec<String>,
+    /// The output path of the loader's own stylesheet, which nothing loads.
+    unused: Option<String>,
+}
+
+impl Styles {
+    fn read(
+        meta: &serde_json::Value,
+        outputs: &serde_json::Map<String, serde_json::Value>,
+        found: &[Found],
+    ) -> Self {
+        let text = |value: &serde_json::Value, key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let list = |value: Option<&serde_json::Value>, key: &str| {
+            value
+                .and_then(|value| value.get(key))
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut styles = Self::default();
+        let mut entries: BTreeMap<String, &str> = BTreeMap::new();
+        for (output, details) in outputs {
+            let Some(entry) = text(details, "entryPoint") else {
+                continue;
+            };
+            if entry == LOADER_SOURCE {
+                styles.unused = text(details, "cssBundle");
+            }
+            entries.insert(entry, output);
+        }
+        // What the loader imports: each module as a `src` writes it, and the file it is.
+        let loader = meta
+            .get("inputs")
+            .and_then(|inputs| inputs.get(LOADER_SOURCE));
+        let modules: BTreeMap<String, String> = list(loader, "imports")
+            .iter()
+            .filter_map(|import| Some((text(import, "original")?, text(import, "path")?)))
+            .collect();
+        for found in found {
+            let Some(output) = modules
+                .get(&found.spec.module)
+                .and_then(|file| entries.get(file))
+            else {
+                continue;
+            };
+            // The component's own CSS, then that of what it may import later.
+            let mut files = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut queue = std::collections::VecDeque::from([(*output).to_owned()]);
+            while let Some(next) = queue.pop_front() {
+                if !seen.insert(next.clone()) {
+                    continue;
+                }
+                let Some(details) = outputs.get(&next) else {
+                    continue;
+                };
+                if let Some(css) = text(details, "cssBundle") {
+                    let file = file_name(&css);
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+                let imports = list(Some(details), "imports");
+                queue.extend(imports.iter().filter_map(|import| text(import, "path")));
+            }
+            if !files.is_empty() {
+                styles.of_output.insert((*output).to_owned(), files.clone());
+                styles.of_src.insert(found.src.clone(), files);
+            }
+        }
+        let parts: BTreeMap<String, usize> = outputs
+            .iter()
+            .map(|(output, details)| {
+                let parts = details
+                    .get("inputs")
+                    .and_then(serde_json::Value::as_object)
+                    .map_or(0, serde_json::Map::len);
+                (file_name(output), parts)
+            })
+            .collect();
+        styles.order = styles.of_src.values().flatten().cloned().collect();
+        styles
+            .order
+            .sort_by_key(|file| (parts.get(file).copied(), file.clone()));
+        styles.order.dedup();
+        styles
+    }
+
+    /// The object the loader reads.
+    fn json(&self) -> String {
+        serde_json::json!({ "of": self.of_src, "order": self.order }).to_string()
+    }
 }
 
 /// One output of esbuild, for the size report.
@@ -773,6 +926,15 @@ fn gzip_len(bytes: &[u8]) -> u64 {
     encoder
         .finish()
         .map_or(bytes.len() as u64, |out| out.len() as u64)
+}
+
+fn remove_if_there(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::new(format!("cannot remove {}: {e}", path.display())))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -875,6 +1037,31 @@ async fn page() -> View {
     }
 
     #[test]
+    fn a_qualified_tag_is_found_like_an_unqualified_one() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "app/page.rs",
+            r#"fn p() -> View { view! {
+    <JsIsland src="./js/Greeting.jsx" />
+    <coldforge::JsIsland src="./js/Greeting.jsx" />
+    <crate::ui::npm::JsIsland load="visible" src="recharts:LineChart"><p>"x"</p></crate::ui::npm::JsIsland>
+} }
+fn not_tags(a: Vec<coldforge::JsIsland>) { coldforge::JsIsland(p); x::JsIsland { src: "no" }; }
+"#,
+        );
+        let at = |src: &str, line: usize| (src.to_owned(), format!("app/page.rs:{line}"));
+        assert_eq!(
+            srcs(root.path()),
+            [
+                at("./js/Greeting.jsx", 2),
+                at("./js/Greeting.jsx", 3),
+                at("recharts:LineChart", 4),
+            ]
+        );
+    }
+
+    #[test]
     fn an_invalid_src_fails_naming_where_it_is() {
         let root = tempfile::tempdir().unwrap();
         write(
@@ -940,17 +1127,19 @@ async fn page() -> View {
             found("./js/Quote\".jsx:Q"),
         ];
         let preact = entry(&all, Framework::Preact);
-        assert!(!preact.contains("__CF_"), "{preact}");
+        // Only the stylesheets are left to fill in, once esbuild has named them.
+        assert_eq!(preact.matches("__CF_").count(), 1, "{preact}");
+        assert!(preact.contains(CSS_PLACEHOLDER), "{preact}");
         assert_eq!(
             preact.matches("import(\"recharts\")").count(),
             1,
             "{preact}"
         );
         assert!(preact.contains(
-            "\"./js/Chart.jsx\": () => import(\"./js/Chart.jsx\").then((m) => m[\"default\"])"
+            "\"./js/Chart.jsx\": () => import(\"./js/Chart.jsx\").then((m) => __cf_export(m, \"default\"))"
         ));
         assert!(preact.contains(
-            "\"recharts:LineChart\": () => import(\"recharts\").then((m) => m[\"LineChart\"])"
+            "\"recharts:LineChart\": () => import(\"recharts\").then((m) => __cf_export(m, \"LineChart\"))"
         ));
         // A quote in a path cannot end the string it is written in.
         assert!(preact.contains(r#"import("./js/Quote\".jsx")"#), "{preact}");
