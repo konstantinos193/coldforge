@@ -48,7 +48,7 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Current state
 
-- Version 0.0.9 on crates.io. M0 to M2 and M4 done; M3 and M5 to M8 in progress; "Ready for a first app" items being worked through.
+- Version 0.1.0. M0 to M8 are done for v0.1. Releases within 0.1 must not break apps: only the `coldforge` crate is public API (README, "Stability"), internal crates are pinned with `=`, and code only generated code calls is `#[doc(hidden)]`.
 - Latest (the "make them all" pull request): view! markup hot reload (M4): the generator lives in the new `coldforge-markup` crate; `coldforge dev` sends markup-only edits to the running app through the JSON file named by `COLDFORGE_DEV_TEMPLATES` (160 ms instead of a 1.6 s rebuild). M7: `#[page(static(params = fn))]`, `coldforge build --prerender <dir>` (or `COLDFORGE_PRERENDER`) exports static pages, and the `redis` feature shares the page cache, `revalidate_tag` and sessions between instances (`COLDFORGE_REDIS_URL`; its test needs `redis-server` and `COLDFORGE_REQUIRE_REDIS=1`). M6: typed events from JS to Rust islands (`on_js_event`) and a size report in `coldforge build`. Also: configurable rate limits, hashed `public/` files and `asset!`, `Session::renew()` and session stores, TLS certificate reload, in-order streaming, and docs site pages for islands, streaming and HTTPS (every site page is `#[page(static)]`).
 - Then the issue sweep #107 to #119, mostly the npm bridge: imported CSS, retries, nested and failing components, exports that replace the last one, Redis pages per build, and `params` with `State` and `Result`.
 - Before that: the issue sweep #84 to #99 (#102): enhanced forms, islands disposed on page swaps, `each_item`, streaming and cache fixes; npm components (`<JsIsland src="./js/Occupancy.jsx" props={...}>`, bundled by `coldforge-bridge` with esbuild under `/_cf/js/`), `loading.rs`, `#[page(static)]`, and islands calling server actions.
@@ -57,4 +57,4 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Next
 
-See ROADMAP.md: publish 0.0.9 (`coldforge-bridge` and `coldforge-markup` are new: publish them before `coldforge-macros` and `coldforge`), the islands budget headroom, and the open items left in M3 to M8.
+See ROADMAP.md: the islands budget headroom, smaller wasm, `SecP384r1MLKEM1024` once rustls has it, and the trademark search for the name.

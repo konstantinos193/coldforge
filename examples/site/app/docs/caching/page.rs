@@ -57,7 +57,7 @@ coldforge: built /home/me/my-app/target/release/my-app
 coldforge: exported 3 pages and 9 files to /home/me/my-app/dist";
 
 const REDIS: &str = r#"# Cargo.toml
-coldforge = { version = "0.0.9", features = ["redis"] }
+coldforge = { version = "0.1.0", features = ["redis"] }
 
 # every instance
 COLDFORGE_REDIS_URL=redis://cache.internal:6379"#;

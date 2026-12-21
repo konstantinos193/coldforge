@@ -14,7 +14,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: pre-alpha, version 0.0.9** ([what is new](https://github.com/konstantinos193/coldforge/pull/105)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, npm components, streaming with `<Await>` and `loading.rs`, caching (with Redis across instances), static pages and prerendering, markup hot reload and the dev loop work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Expect breaking changes before 0.1.
+> **Status: 0.1.0** ([what is new](https://coldforge.app/blog/coldforge-0-1-0)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, npm components, streaming, caching (with Redis across instances), static pages and prerendering, and markup hot reload work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Releases within 0.1 do not break apps (see [Stability](#stability)). It is new: few apps run on it yet.
 
 ## Quick start
 
@@ -219,7 +219,7 @@ Coldforge is a thin layer over Axum, aimed at server-rendered apps with forms an
 | M5 | Streaming and errors | Done: `<Await>` (out of order or in order), `loading.rs`, error and not-found pages |
 | M6 | npm bridge | Done for v0.1: `<JsIsland>` with esbuild and Preact, typed events |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages, prerendering, Redis |
-| M8 | Ship v0.1 | In progress: crates published, website live |
+| M8 | Ship v0.1 | Done |
 
 Details, open items and rejected ideas are in [ROADMAP.md](ROADMAP.md); the design is in [PLAN.md](PLAN.md).
 
