@@ -69,6 +69,32 @@ impl std::error::Error for RouterError {}
 /// (`name<TAB>bytes<TAB>gzip` per line), which `coldforge build` prints.
 pub const JS_SIZES_FILE: &str = coldforge_bridge::build::SIZES_FILE;
 
+/// The app's own files the npm components were bundled from, written to the app's `OUT_DIR` by
+/// the build script (a JSON array of paths relative to the app), which `coldforge dev` watches.
+pub const JS_INPUTS_FILE: &str = coldforge_bridge::build::INPUTS_FILE;
+
+/// The package manifest and the lockfiles that rebuild the npm components when they change.
+pub const JS_PACKAGE_FILES: [&str; 7] = coldforge_bridge::build::PACKAGE_FILES;
+
+/// The files the `<JsIsland>`s of the app at `root` name, relative to it, from reading its
+/// source: what is known of the components before (or without) a build that works.
+#[must_use]
+pub fn js_components(root: &Path) -> Vec<PathBuf> {
+    coldforge_bridge::build::find(root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|found| found.spec.is_file())
+        .map(|found| PathBuf::from(found.spec.module))
+        .collect()
+}
+
+/// Whether the app at `root` has a Tailwind stylesheet, whose classes come from scanning the
+/// app's source during a build.
+#[must_use]
+pub fn uses_tailwind(root: &Path) -> bool {
+    conventions::uses_tailwind(&root.join("styles"))
+}
+
 /// The variable `coldforge dev`, `build` and `start` set to [`layout`] when they run cargo.
 ///
 /// Cargo treats a watched path that does not exist as changed on every build, so the build
@@ -78,13 +104,12 @@ pub const LAYOUT_ENV: &str = "COLDFORGE_LAYOUT";
 
 /// Optional inputs of the build, relative to the project: when one appears or goes, the build
 /// script must run again.
-const OPTIONAL_INPUTS: [&str; 6] = [
+const OPTIONAL_INPUTS: [&str; 5] = [
     "public",
     "styles",
     "islands/Cargo.toml",
     "migrations",
     "coldforge.toml",
-    "package.json",
 ];
 
 /// Which of the build's optional inputs exist in the project at `root`, such as
@@ -93,6 +118,7 @@ const OPTIONAL_INPUTS: [&str; 6] = [
 pub fn layout(root: &Path) -> String {
     OPTIONAL_INPUTS
         .iter()
+        .chain(&JS_PACKAGE_FILES)
         .filter(|input| root.join(input).exists())
         .copied()
         .collect::<Vec<_>>()
@@ -322,6 +348,31 @@ mod tests {
             "{watched:?}"
         );
         assert!(watched.contains(&"cargo:rerun-if-changed=package.json".to_owned()));
+
+        // Moving to another package manager only adds its lockfile.
+        let before = layout(project.path());
+        std::fs::write(project.path().join("yarn.lock"), "").unwrap();
+        assert_ne!(layout(project.path()), before);
+    }
+
+    #[test]
+    fn components_named_by_a_path_are_known_without_a_build() {
+        let project = tempfile::tempdir().unwrap();
+        assert!(js_components(project.path()).is_empty());
+        std::fs::create_dir(project.path().join("app")).unwrap();
+        std::fs::write(
+            project.path().join("app/page.rs"),
+            "fn p() -> View { view! { <JsIsland src=\"./widgets/Chart.jsx:Bar\" />\n\
+             <JsIsland src=\"recharts:LineChart\" /><JsIsland src=\"../shared/Map.tsx\" /> } }",
+        )
+        .unwrap();
+        assert_eq!(
+            js_components(project.path()),
+            [
+                PathBuf::from("./widgets/Chart.jsx"),
+                PathBuf::from("../shared/Map.tsx")
+            ]
+        );
     }
 
     #[test]

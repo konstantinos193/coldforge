@@ -55,6 +55,12 @@ try {
       "Occupancy of Garden room, by week",
     );
     assert.ok(chunks.length >= 2, `expected the component and Preact, got ${chunks}`);
+    // The stylesheet the component imports came with it: a <figure> has a margin otherwise.
+    assert.equal(
+      await page.$eval("cf-js-island.occupancy figure", (el) => getComputedStyle(el).marginLeft),
+      "0px",
+    );
+    assert.equal(chunks.filter((url) => url.endsWith(".css")).length, 1, `${chunks}`);
     // Preact stands in for React: React's own code was not bundled.
     const scripts = await Promise.all(chunks.map((url) => fetch(url).then((r) => r.text())));
     assert.ok(!scripts.some((js) => js.includes("react.production")), "React was bundled");
@@ -97,6 +103,11 @@ try {
     assert.equal(await page.evaluate(() => window.cfMarker), 1, "the page reloaded");
     await mounted(page);
     assert.equal(await page.locator("cf-js-island.occupancy").count(), 1);
+    assert.equal(
+      await page.$eval("cf-js-island.occupancy figure", (el) => getComputedStyle(el).marginLeft),
+      "0px",
+      "the swap took the chart's stylesheet out",
+    );
     // The form's answer is `422`, which the browser logs.
     assert.deepEqual(problems.filter((p) => !p.includes("status of 422")), []);
     await context.close();

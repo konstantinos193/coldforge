@@ -13,8 +13,14 @@
 //! served, so a message lost while an instance reconnects cannot bring back a stale page; after
 //! a reconnection the instance also drops its whole in-memory cache, since it may have missed
 //! some.
+//!
+//! Pages belong to the build that rendered them: their HTML names that build's stylesheet and
+//! scripts, which another build does not have. Their keys hold the build's identity
+//! ([`release`]), so a new release renders its own pages, while instances of the old one that
+//! still run keep theirs. Values, sessions and revalidations are shared across releases.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ::redis::aio::ConnectionManager;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::session::{SessionStore, StoreFuture};
 
@@ -156,6 +163,8 @@ fn now_millis() -> u64 {
 pub(crate) struct Shared {
     connection: ConnectionManager,
     prefix: String,
+    /// This build of the app, in the key of every page.
+    release: String,
     /// Tags revalidated here whose new version is not yet in Redis: copies with them are not
     /// read from Redis meanwhile, since they may be the ones just dropped.
     pending: Mutex<HashMap<String, usize>>,
@@ -176,6 +185,57 @@ struct Envelope {
     value: String,
 }
 
+/// What tells this build of the app from another: the start of the SHA-256 of its executable.
+/// Instances of one release run the same file, so they agree without being told.
+async fn release() -> String {
+    let error = match tokio::task::spawn_blocking(executable_digest).await {
+        Ok(Ok(digest)) => return digest,
+        Ok(Err(error)) => error.to_string(),
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(
+        error,
+        "redis: cannot read the app's executable to tell its release: this instance shares no \
+         pages with the others"
+    );
+    format!("{}-{}", std::process::id(), now_millis())
+}
+
+fn executable_digest() -> io::Result<String> {
+    // On Linux this opens the running file even after a deploy has replaced it on disk.
+    let mut file = match File::open("/proc/self/exe") {
+        Ok(file) => file,
+        Err(_) => File::open(std::env::current_exe()?)?,
+    };
+    digest(&mut file)
+}
+
+/// The first 16 hex digits of the SHA-256 of what `file` holds.
+fn digest(file: &mut impl io::Read) -> io::Result<String> {
+    use std::fmt::Write as _;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(buffer.get(..read).unwrap_or_default());
+    }
+    let mut out = String::with_capacity(16);
+    for byte in hash.finalize().iter().take(8) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+/// The key of the page the in-memory cache calls `page:<url>`, for this build only:
+/// `page:<release>:<url>`.
+fn page_key(release: &str, key: &str) -> String {
+    let url = key.strip_prefix("page:").unwrap_or(key);
+    format!("page:{release}:{url}")
+}
+
 /// Connect the cache to Redis and listen for revalidations from the other instances. Returns
 /// once the listener is subscribed.
 pub(crate) async fn connect(url: &str) -> io::Result<()> {
@@ -189,6 +249,7 @@ pub(crate) async fn connect(url: &str) -> io::Result<()> {
     let shared = Shared {
         connection,
         prefix,
+        release: release().await,
         pending: Mutex::new(HashMap::new()),
     };
     if SHARED.set(shared).is_err() {
@@ -354,17 +415,23 @@ impl Shared {
         }
     }
 
+    /// The page this build of the app kept under `key`, and its age. See [`Shared::load`].
+    pub(crate) async fn load_page(&self, key: &str, tags: &[&str]) -> Option<(String, Duration)> {
+        self.load(&page_key(&self.release, key), tags).await
+    }
+
     /// Keep a page: for [`PAGE_TTL`], whatever its own settings, since a stale page is still
     /// served while it renders again.
     pub(crate) async fn save_page(&self, key: &str, value: String, versions: Vec<u64>) {
-        self.save(key, value, versions, PAGE_TTL).await;
+        let key = page_key(&self.release, key);
+        self.save(&key, value, versions, PAGE_TTL).await;
     }
 
-    /// Drop the value under `key`.
-    pub(crate) async fn remove(&self, key: &str) {
+    /// Drop the page under `key`.
+    pub(crate) async fn remove_page(&self, key: &str) {
         let mut connection = self.connection.clone();
         let removed = ::redis::cmd("DEL")
-            .arg(self.key(key))
+            .arg(self.key(&page_key(&self.release, key)))
             .query_async::<()>(&mut connection)
             .await;
         if let Err(e) = removed {
@@ -409,5 +476,24 @@ impl Shared {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_are_keyed_by_the_build_that_rendered_them() {
+        let old = digest(&mut &b"the old build"[..]).unwrap();
+        let new = digest(&mut &b"the new build"[..]).unwrap();
+        assert_ne!(old, new);
+        assert_eq!(old.len(), 16);
+        assert_eq!(
+            page_key(&new, "page:/rooms?page=2"),
+            format!("page:{new}:/rooms?page=2")
+        );
+        // Every instance of a build gives the same answer.
+        assert_eq!(executable_digest().unwrap(), executable_digest().unwrap());
     }
 }

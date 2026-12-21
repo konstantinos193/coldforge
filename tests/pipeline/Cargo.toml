@@ -23,6 +23,7 @@ coldforge = { path = "../../crates/coldforge", default-features = false, feature
 futures-util = { version = "=0.3.34", default-features = false }
 tokio = { workspace = true, features = ["sync", "time"] }
 serde_urlencoded.workspace = true
+tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

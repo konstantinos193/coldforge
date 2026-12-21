@@ -17,7 +17,7 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::routing::get;
 use coldforge_server::cache::{self, PageCache, PageCacheLayer};
-use coldforge_server::{RedisStore, SessionStore};
+use coldforge_server::{RedisStore, SessionStore, StaticAsset};
 use tower::ServiceExt;
 
 struct Server(Child);
@@ -80,11 +80,35 @@ fn app() -> Router {
         revalidate: Some(Duration::from_secs(60)),
         tags: &["rooms"],
     }));
+    let kept_for_good = PageCacheLayer(Some(PageCache {
+        revalidate: None,
+        tags: &[],
+    }));
     coldforge_server::http_layers(
         Router::new()
             .route("/rooms", get(page).layer(cached))
             .route("/other", get(page).layer(cached))
-            .route("/deleted", get(deleted).layer(cached)),
+            .route("/deleted", get(deleted).layer(cached))
+            .route("/release", get(release).layer(kept_for_good))
+            .fallback(|request: Request| async {
+                coldforge_server::static_response(request, ASSETS)
+            }),
+    )
+}
+
+/// What this build embeds: the stylesheet the previous release had is not in it.
+const ASSETS: &[StaticAsset] = &[StaticAsset {
+    path: "/_cf/app.2222222222222222.css",
+    bytes: b"h1{color:green}",
+    etag: "W/\"2\"",
+    immutable: true,
+    hashed: None,
+}];
+
+/// A static page without tags, inside this release's layout.
+async fn release() -> axum::response::Html<&'static str> {
+    axum::response::Html(
+        "<link rel=\"stylesheet\" href=\"/_cf/app.2222222222222222.css\"><h1>release 2</h1>",
     )
 }
 
@@ -165,8 +189,19 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
         (how.as_str(), body.as_str()),
         ("miss", "<p>/rooms render 0</p>")
     );
+    // Its key names this build: `cf:page:<release>:/rooms`.
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg("cf:page:*")
+        .query_async(&mut other)
+        .await
+        .unwrap();
+    let [key] = keys.as_slice() else {
+        panic!("one page is kept: {keys:?}");
+    };
+    let pages = key.strip_suffix("/rooms").unwrap().to_owned();
+    assert_eq!(pages.len(), "cf:page:0123456789abcdef:".len(), "{pages}");
     let kept: Option<String> = redis::cmd("GET")
-        .arg("cf:page:/rooms")
+        .arg(key)
         .query_async(&mut other)
         .await
         .unwrap();
@@ -185,7 +220,7 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
             .to_string()
     };
     redis::cmd("SET")
-        .arg("cf:page:/other")
+        .arg(format!("{pages}/other"))
         .arg(envelope(vec![0]))
         .query_async::<()>(&mut other)
         .await
@@ -216,7 +251,7 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
     assert_eq!(visit("/rooms").await.0, "hit");
     // A copy stored before that revalidation is never served.
     redis::cmd("SET")
-        .arg("cf:page:/other")
+        .arg(format!("{pages}/other"))
         .arg(envelope(vec![0]))
         .query_async::<()>(&mut other)
         .await
@@ -285,7 +320,7 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
         .await
         .unwrap();
     redis::cmd("SET")
-        .arg("cf:page:/deleted")
+        .arg(format!("{pages}/deleted"))
         .arg(envelope(vec![version]))
         .query_async::<()>(&mut other)
         .await
@@ -293,11 +328,47 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
     assert_eq!(visit("/deleted").await.0, "stale");
     eventually(async || {
         let kept: Option<String> = redis::cmd("GET")
-            .arg("cf:page:/deleted")
+            .arg(format!("{pages}/deleted"))
             .query_async(&mut other)
             .await
             .unwrap();
         kept.is_none()
     })
     .await;
+
+    // A release rolled out beside the previous one: Redis holds that one's copy of a static
+    // page, under its own key (and under the one 0.0.9 used). This build
+    // renders its own, and has every file it names.
+    let previous = serde_json::json!({
+        "status": 200,
+        "headers": [["content-type", "text/html; charset=utf-8"]],
+        "body": "<link rel=\"stylesheet\" href=\"/_cf/app.1111111111111111.css\"><h1>release 1</h1>",
+        "anonymous_only": false,
+    });
+    let previous =
+        serde_json::json!({ "versions": [], "at": 0, "value": previous.to_string() }).to_string();
+    for key in ["cf:page:1111111111111111:/release", "cf:page:/release"] {
+        redis::cmd("SET")
+            .arg(key)
+            .arg(&previous)
+            .query_async::<()>(&mut other)
+            .await
+            .unwrap();
+    }
+    let (how, body) = visit("/release").await;
+    assert_eq!(how, "miss");
+    assert!(body.contains("release 2"), "{body}");
+    let stylesheet = body.split('"').nth(3).unwrap();
+    let response = app()
+        .oneshot(Request::get(stylesheet).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{stylesheet}");
+    // The previous release's instances still find theirs.
+    let kept: Option<String> = redis::cmd("GET")
+        .arg("cf:page:1111111111111111:/release")
+        .query_async(&mut other)
+        .await
+        .unwrap();
+    assert!(kept.unwrap().contains("release 1"));
 }

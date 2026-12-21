@@ -47,6 +47,11 @@ async fn guides() -> Vec<crate::Route> {
         .into()
 }"#;
 
+const PARAMS: &str = r#"async fn products(State(db): State<Db>) -> Result<Vec<crate::Route>> {
+    let slugs = db.product_slugs().await?;
+    Ok(slugs.into_iter().map(|slug| crate::Route::ProductsSlug { slug }).collect())
+}"#;
+
 const EXPORT: &str = "coldforge build --prerender dist
 coldforge: built /home/me/my-app/target/release/my-app
 coldforge: exported 3 pages and 9 files to /home/me/my-app/dist";
@@ -108,6 +113,13 @@ fn page() -> View {
                 "URLs render on their first visit and are kept too."
             </p>
             <Code file="app/guides/[slug]/page.rs" code={STATIC} />
+            <p>
+                "The list can come from the database the pages read: " <code>"params"</code>
+                " may take " <code>"State"</code> ", as a page does, and return a "
+                <code>"Result"</code> ". If it fails, the server logs why and starts all the same, "
+                "with those pages rendered on their first visit; an export stops and says so."
+            </p>
+            <Code code={PARAMS} />
 
             <h2 id="export">"A folder of HTML"</h2>
             <p>
@@ -116,6 +128,13 @@ fn page() -> View {
                 "public/, islands, npm chunks) at its URL: a folder any CDN or static host "
                 "serves. A page with a form is left out, since its token and action need the "
                 "server. Tests can call " <code>"coldforge::cache::export_static"</code> "."
+            </p>
+            <p>
+                "Exporting into the same folder again replaces the last export: pages and files "
+                "that are gone from the app go from the folder too. The export lists what it "
+                "wrote in " <code>".coldforge-export.json"</code> " there, so files you added "
+                "yourself stay. A page and a public file that would land on the same path stop "
+                "the export before it writes anything, naming both."
             </p>
             <Code lang={Lang::Plain} file="Terminal" code={EXPORT} />
 
@@ -127,6 +146,11 @@ fn page() -> View {
                 "keeps its in-memory copies in front of Redis; a revalidation bumps the tag's "
                 "version in Redis and is published to the others, and a copy stored under an "
                 "older version is never served."
+            </p>
+            <p>
+                "Pages are shared between instances of the same build only. A new release renders "
+                "its own, with its own stylesheet and scripts, while the instances it replaces "
+                "keep serving theirs. Values, sessions and revalidations carry over."
             </p>
             <Code lang={Lang::Shell} code={REDIS} />
             <p>

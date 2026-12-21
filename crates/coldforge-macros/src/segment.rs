@@ -277,8 +277,15 @@ fn try_expand(kind: Kind, args: TokenStream, item: TokenStream) -> syn::Result<T
             Some(path) => {
                 // Parsed from tokens a moment ago: it parses again.
                 let path: TokenStream = path.parse().unwrap_or_default();
+                // `coldforge::app!()` names the state's type where it includes the pages, one
+                // module up from this one.
                 quote! {
-                    ::core::option::Option::Some(|| ::coldforge::__private::static_params(#path))
+                    ::core::option::Option::Some(|__cf_state| {
+                        ::coldforge::__private::static_params::<super::__CfAppState, _, _>(
+                            #path,
+                            __cf_state,
+                        )
+                    })
                 }
             }
             None => quote! { ::core::option::Option::None },

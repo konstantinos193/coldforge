@@ -24,6 +24,9 @@ pub struct Hot {
     built: HashMap<String, String>,
     /// The sources being built now: they become `built` once the new app runs.
     building: HashMap<String, String>,
+    /// Whether the app has a Tailwind stylesheet, which holds only the classes its last build
+    /// found in the source.
+    tailwind: bool,
     /// The HTML edited since: for each file, its `view!`s by line and column in `built`.
     edits: BTreeMap<String, Vec<coldforge_markup::hot::Change>>,
 }
@@ -35,6 +38,7 @@ impl Hot {
             file,
             built: HashMap::new(),
             building: HashMap::new(),
+            tailwind: false,
             edits: BTreeMap::new(),
         }
     }
@@ -47,6 +51,7 @@ impl Hot {
     /// A build starts: remember the sources it compiles.
     pub fn build_started(&mut self) {
         self.building = sources(&self.project);
+        self.tailwind = coldforge_router::uses_tailwind(&self.project);
     }
 
     /// The app from that build runs now: the edits were compiled in, so forget them.
@@ -59,7 +64,7 @@ impl Hot {
     /// Hand the running app the HTML of `paths`, if every one of them changed only that.
     /// Returns how many `view!`s now differ from the build, or `None` when the app must be
     /// rebuilt: a file other than a `.rs` file in `app/` or `src/` changed, a new file
-    /// appeared, or code changed.
+    /// appeared, code changed, or the HTML has a class that Tailwind has not compiled yet.
     pub fn apply(&mut self, paths: &[PathBuf]) -> Option<usize> {
         if self.built.is_empty() {
             return None;
@@ -69,7 +74,11 @@ impl Hot {
             let relative = self.relative(path)?;
             let built = self.built.get(&relative)?;
             let now = std::fs::read_to_string(path).ok()?;
-            edited.insert(relative, coldforge_markup::hot::changes(built, &now)?);
+            let changes = coldforge_markup::hot::changes(built, &now)?;
+            if self.tailwind && !self.styled(&changes) {
+                return None;
+            }
+            edited.insert(relative, changes);
         }
         for (file, changes) in edited {
             if changes.is_empty() {
@@ -80,6 +89,16 @@ impl Hot {
         }
         self.write().ok()?;
         Some(self.edits.values().map(Vec::len).sum())
+    }
+
+    /// Whether the stylesheet has every class in `changes`: Tailwind writes the rules of the
+    /// classes it finds in the source, so those are the ones the built source has somewhere.
+    fn styled(&self, changes: &[coldforge_markup::hot::Change]) -> bool {
+        changes
+            .iter()
+            .flat_map(|change| &change.blocks)
+            .flat_map(|block| classes(&block.concat()))
+            .all(|class| self.built.values().any(|source| has_word(source, &class)))
     }
 
     /// `path` relative to the project, with `/`, if it is a `.rs` file under `app/` or `src/`.
@@ -114,6 +133,32 @@ impl Hot {
             .and_then(|()| std::fs::rename(&partial, &self.file))
             .map_err(|error| format!("cannot write {}: {error}", self.file.display()))
     }
+}
+
+/// The classes in the `class="..."` attributes of `html`, as `view!` writes them.
+fn classes(html: &str) -> Vec<String> {
+    html.split(" class=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .flat_map(str::split_whitespace)
+        .map(|class| {
+            class
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&amp;", "&")
+        })
+        .collect()
+}
+
+/// Whether `source` has `class` as a word of its own: `p-4` is not in `sm:p-4` or `p-40`.
+fn has_word(source: &str, class: &str) -> bool {
+    let edge =
+        |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
+    source.match_indices(class).any(|(at, _)| {
+        edge(source[..at].chars().next_back()) && edge(source[at + class.len()..].chars().next())
+    })
 }
 
 /// Every `.rs` file under `app/` and `src/`, by path relative to the project.
@@ -218,5 +263,66 @@ mod tests {
         hot.app_started().unwrap();
         assert_eq!(edits(&hot), serde_json::json!([]));
         assert_eq!(hot.apply(std::slice::from_ref(&page)), Some(0));
+    }
+
+    #[test]
+    fn a_class_tailwind_has_not_compiled_rebuilds() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("styles")).unwrap();
+        let page = root.join("app/page.rs");
+        std::fs::write(&page, PAGE.replace("<h1>", "<h1 class=\"p-4 sm:p-8\">")).unwrap();
+        std::fs::write(
+            root.join("src/ui.rs"),
+            "const TONE: &str = \"bg-red-500 [&>p]:mt-2\";\n",
+        )
+        .unwrap();
+        let edit = |class: &str| {
+            let tag = format!("<h1 class=\"{class}\">");
+            std::fs::write(&page, PAGE.replace("<h1>", &tag)).unwrap();
+        };
+        let started = || {
+            let mut hot = Hot::new(root, root.join("templates.json"));
+            hot.build_started();
+            hot.app_started().unwrap();
+            hot
+        };
+
+        // A plain stylesheet does not depend on the markup: any class is a markup edit.
+        std::fs::write(root.join("styles/app.css"), "h1 { color: red }").unwrap();
+        let mut hot = started();
+        edit("bg-fuchsia-600");
+        assert_eq!(hot.apply(std::slice::from_ref(&page)), Some(1));
+
+        std::fs::write(&page, PAGE.replace("<h1>", "<h1 class=\"p-4 sm:p-8\">")).unwrap();
+        std::fs::write(root.join("styles/app.css"), "@import \"tailwindcss\";").unwrap();
+        let mut hot = started();
+        // Classes the build saw anywhere are in the stylesheet, and so is one less.
+        for known in ["sm:p-8", "bg-red-500 p-4", "[&>p]:mt-2", ""] {
+            edit(known);
+            assert_eq!(hot.apply(std::slice::from_ref(&page)), Some(1), "{known}");
+        }
+        // Others are not, also when they are part of one that is.
+        for new in ["bg-fuchsia-600", "p-4 p-8", "bg-red-50", "[&>p]:mt-20"] {
+            edit(new);
+            assert_eq!(hot.apply(std::slice::from_ref(&page)), None, "{new}");
+        }
+        // Text can change freely.
+        std::fs::write(
+            &page,
+            PAGE.replace("<h1>", "<h1 class=\"p-4 sm:p-8\">")
+                .replace("Hello", "class of 2026"),
+        )
+        .unwrap();
+        assert_eq!(hot.apply(std::slice::from_ref(&page)), Some(1));
+        // The rebuild compiled the new class.
+        edit("bg-fuchsia-600");
+        let mut hot = started();
+        edit("bg-fuchsia-600 p-0");
+        assert_eq!(hot.apply(std::slice::from_ref(&page)), None);
+        edit("");
+        assert_eq!(hot.apply(std::slice::from_ref(&page)), Some(1));
     }
 }

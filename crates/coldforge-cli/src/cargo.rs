@@ -141,8 +141,51 @@ fn build_with_messages(
     Ok((executable, messages))
 }
 
+/// Like [`build`], returning also the app's own files its npm components were bundled from,
+/// relative to the project: `coldforge dev` watches them.
+///
+/// # Errors
+///
+/// See [`BuildError`].
+pub fn build_with_js_inputs(
+    project: &Path,
+    profile: Profile,
+    bin: Option<&str>,
+) -> Result<(PathBuf, Vec<PathBuf>), BuildError> {
+    let (executable, messages) = build_with_messages(project, profile, bin)?;
+    Ok((executable, js_inputs(&messages, project)))
+}
+
+/// What the project's own build script wrote about its npm bundle's sources, from cargo's
+/// messages. Empty when it bundled nothing.
+fn js_inputs(messages: &str, project: &Path) -> Vec<PathBuf> {
+    out_dir(messages, project)
+        .and_then(|dir| std::fs::read_to_string(dir.join(coldforge_router::JS_INPUTS_FILE)).ok())
+        .and_then(|inputs| serde_json::from_str(&inputs).ok())
+        .unwrap_or_default()
+}
+
 /// The size report in the `OUT_DIR` of the project's own build script, from cargo's messages.
 fn js_sizes(messages: &str, project: &Path) -> Vec<JsSize> {
+    let Some(report) = out_dir(messages, project)
+        .and_then(|dir| std::fs::read_to_string(dir.join(coldforge_router::JS_SIZES_FILE)).ok())
+    else {
+        return Vec::new();
+    };
+    report
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next()?.to_owned();
+            let bytes = fields.next()?.parse().ok()?;
+            let gzip = fields.next()?.parse().ok()?;
+            Some((name, bytes, gzip))
+        })
+        .collect()
+}
+
+/// The `OUT_DIR` of the project's own build script, from cargo's messages.
+fn out_dir(messages: &str, project: &Path) -> Option<PathBuf> {
     let project = project
         .canonicalize()
         .unwrap_or_else(|_| project.to_owned());
@@ -151,6 +194,11 @@ fn js_sizes(messages: &str, project: &Path) -> Vec<JsSize> {
         package_id
             .strip_prefix("path+file://")
             .and_then(|rest| rest.split('#').next())
+            // On Windows the URL's path is `/C:/app`.
+            .map(|path| match path.strip_prefix('/') {
+                Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive,
+                _ => path,
+            })
             .is_some_and(|path| same_file(Path::new(path), &project))
     };
     for line in messages.lines() {
@@ -162,26 +210,11 @@ fn js_sizes(messages: &str, project: &Path) -> Vec<JsSize> {
         {
             continue;
         }
-        let Some(out_dir) = message["out_dir"].as_str() else {
-            continue;
-        };
-        let Ok(report) =
-            std::fs::read_to_string(Path::new(out_dir).join(coldforge_router::JS_SIZES_FILE))
-        else {
-            return Vec::new();
-        };
-        return report
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split('\t');
-                let name = fields.next()?.to_owned();
-                let bytes = fields.next()?.parse().ok()?;
-                let gzip = fields.next()?.parse().ok()?;
-                Some((name, bytes, gzip))
-            })
-            .collect();
+        if let Some(out_dir) = message["out_dir"].as_str() {
+            return Some(PathBuf::from(out_dir));
+        }
     }
-    Vec::new()
+    None
 }
 
 /// The size report as a table, largest gzipped first.
@@ -377,6 +410,29 @@ mod tests {
         );
 
         assert!(js_sizes("", project.path()).is_empty());
+
+        // What the bundle was built from is beside it.
+        assert!(js_inputs(&messages, project.path()).is_empty());
+        std::fs::write(
+            ours.path().join(coldforge_router::JS_INPUTS_FILE),
+            "[\"package.json\",\"widgets/Chart.jsx\",\"../shared/Map.tsx\"]",
+        )
+        .unwrap();
+        assert_eq!(
+            js_inputs(&messages, project.path()),
+            ["package.json", "widgets/Chart.jsx", "../shared/Map.tsx"].map(PathBuf::from)
+        );
+        #[cfg(windows)]
+        {
+            // As cargo writes it there: a URL, with `/` before the drive.
+            let url = crate::absolute(project.path())
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            let messages = message(&format!("path+file:///{url}#app@0.1.0"), ours.path());
+            assert_eq!(js_sizes(&messages, project.path()).len(), 2);
+        }
     }
 
     #[test]

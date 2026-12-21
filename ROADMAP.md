@@ -196,6 +196,20 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Styles: an `@layer` statement before a leading `@import` moves with it, in order, so hoisting imports keeps the layer order (#88).
   - `boot.mjs` tests the islands script on pages it serves itself, with a stand-in for the wasm that can be slowed down or made to fail, and needs no app; it runs in CI. `list.mjs` covers an edited item under the same key.
 
+- [x] Issue sweep, #107 to #119 (21/12/2026): 13 issues fixed in one pull request, most of them in the npm bridge.
+  - CSS a component imports is loaded: esbuild writes it apart and nothing linked it. The loader has a list of each component's stylesheets, links them before the component mounts (a stylesheet that fails to load is a failed mount), shares files between components, and links them again after a page swap (#107). The CSS counts in the size report and the budget.
+  - A failed component gets another try when any other mounts, and a "visible" one when it comes back into view, with no retry loop while it stays there (#108).
+  - Mounting a component unmounts the ones inside the fallback it replaces, and one still loading there never mounts (#109).
+  - A component that throws on its first render keeps the fallback, the very nodes the server sent, and can mount later. React renders after `render()` returns, so a small error boundary says whether the first render worked (#118).
+  - Found on the way: `framework = "react"` never mounted anything, and `"package:Export"` failed for a CommonJS package. esbuild gives such a module's exports under `default` to a dynamic `import()`; the loader looks there too.
+  - `<coldforge::JsIsland ...>` is bundled like `<JsIsland ...>` (#110).
+  - `coldforge build --prerender` into the same folder replaces the last export, through a list of its files in `.coldforge-export.json`; other files stay (#111). Two outputs for one path, or a file where a page needs a folder, stop it before anything is written, naming both (#112).
+  - `coldforge dev`: a markup edit with a class the last build did not see rebuilds an app with Tailwind (#113); components and their imports are watched wherever they are, from the bundle's own list of inputs (#114); every lockfile the build reads is watched, from one shared list (#115).
+  - The npm size report goes when the last `<JsIsland>` does, or when bundling is skipped (#116). On Windows it is now printed at all: cargo writes the package's path there as `/C:/app`.
+  - Redis keeps pages per build, keyed by a digest of the running executable, so a release never serves the last one's HTML with stylesheets it no longer has (#117).
+  - `params` functions may take `State<T>` and return a `Result`; the generated router calls them with the app's state, and an export names the route and the error (#119).
+  - `js-loader.mjs` runs the loader in Chromium with Preact and with React, and needs no app; it runs in CI.
+
 ## Later milestones
 
 ### M3: Islands
