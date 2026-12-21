@@ -68,6 +68,7 @@ impl coldforge::__private::Mounted for save {}
 
 fn main() {
     let _ = view! { <Card title="Hello">"Content"</Card> };
+    let _ = view! { <ActionForm action={save} enhance={false}><button>"Save"</button></ActionForm> };
     let _ = view! { <ActionForm action={save}>"Submit"</ActionForm> };
     assert_eq!(save::call(), "Saved");
 }

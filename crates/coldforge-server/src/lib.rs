@@ -1,5 +1,8 @@
 //! Axum integration and request pipeline for Coldforge.
 //!
+//! Internal to Coldforge: apps depend on the `coldforge` crate, and only that crate's API is
+//! covered by its stability promise.
+//!
 //! The router that `coldforge-router` generates calls into this crate: every layout and the page
 //! of a route run concurrently as segments ([`IntoSegment`]), then [`respond`] composes them from
 //! the inside out and sends the HTML.

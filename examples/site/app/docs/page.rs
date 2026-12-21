@@ -65,8 +65,8 @@ fn page() -> View {
             next={Some((Route::DocsRouting, "Routing"))}>
             <p class="lede">
                 "Install the " <code>"coldforge"</code> " command, create a project, and run it "
-                "with live reload. Coldforge is pre-alpha, so expect the API to change between "
-                "releases."
+                "with live reload. Every 0.1.x release keeps your app working: a breaking change "
+                "waits for 0.2."
             </p>
 
             <h2 id="requirements">"Requirements"</h2>

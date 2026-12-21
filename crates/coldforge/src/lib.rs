@@ -17,6 +17,15 @@
 //! `coldforge::build()` for `build.rs`; depend on it there with `default-features = false`.
 //! `island` is for the app's `islands/` crate, which also compiles to WebAssembly, and
 //! `build-islands` makes `coldforge::build()` compile that crate and embed it.
+//!
+//! # Stability
+//!
+//! From 0.1 on, everything documented in this crate keeps working through every 0.1.x release;
+//! a breaking change waits for 0.2. The same goes for the file names in `app/`, the settings in
+//! `coldforge.toml` and the `COLDFORGE_*` variables. Items hidden from these docs, the code the
+//! build script generates and the other `coldforge-*` crates are internals and may change in any
+//! release. Raising the minimum Rust version, or a dependency whose types appear here (axum,
+//! multer, web-sys, and rustls in `tls`) to a breaking version, also waits for 0.2.
 
 #[cfg(feature = "build")]
 pub use coldforge_router::{RouterError, build, generate};
@@ -29,10 +38,31 @@ pub use {
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
         FormState, IntoSegment, Invalid, JsIsland, JsIslandProps, MemoryStore, Multipart,
         PageError, Redirect, Result, ServerConfig, Session, SessionStore, Sessions, StoreFuture,
-        cache, multipart, serve,
+        multipart, serve,
     },
     coldforge_view::{Await, AwaitProps, Awaitable, Head, HeadProps, Metadata},
 };
+
+/// A cache for data and whole pages, emptied by tag.
+///
+/// - [`cached`](cache::cached) and [`try_cached`](cache::try_cached) keep the result of an async
+///   computation for a while, under a key and tags.
+/// - `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` and `#[page(static)]` keep pages.
+/// - [`revalidate_tag`](cache::revalidate_tag) drops everything with a tag, pages and data alike:
+///   call it from the action that changed the data.
+///
+/// Each instance of the app has its own cache in memory. With the `redis` feature and
+/// `COLDFORGE_REDIS_URL`, pages and [`shared_cached`](cache::shared_cached) values are shared,
+/// and `revalidate_tag` reaches every instance.
+#[cfg(feature = "runtime")]
+pub mod cache {
+    #[cfg(feature = "redis")]
+    pub use coldforge_server::cache::connect_redis;
+    pub use coldforge_server::cache::{
+        CACHE_HEADER, MAX_ENTRIES, MAX_PAGE_BYTES_TOTAL, cached, export_static, revalidate_tag,
+        shared_cached, try_cached, try_shared_cached,
+    };
+}
 
 /// Sessions in Redis, shared by every instance of the app.
 #[cfg(feature = "redis")]

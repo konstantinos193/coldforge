@@ -24,6 +24,8 @@ Thanks for wanting to help. Coldforge is early, so the most useful contributions
 - **Never deserialise a client's object graph.** Data from the browser (forms, uploads, and island calls when they come) goes into a typed struct with a size limit, behind the CSRF check. React Server Components' generic payloads are what made React2Shell possible.
 - **Queries take bound parameters.** No `format!` into SQL, shell commands or paths, whatever the source of the value.
 - **A new attack in the logs becomes a test.** Add its paths to `tests/pipeline/tests/attack-corpus.txt`.
+- **0.1.x releases do not break apps.** What the docs of the `coldforge` crate show, the file names in `app/`, `coldforge.toml` and the `COLDFORGE_*` variables keep working; a breaking change waits for 0.2. Hide what only generated code calls with `#[doc(hidden)]`, and mark structs that may grow `#[non_exhaustive]`. The JSON `coldforge dev` sends a running app keeps its format within a minor version too, since the installed command and the app's crate may be different patch releases.
+- **Internal crates are pinned with `=`** in the root `Cargo.toml`, since generated code calls their private items. `tests/pipeline/tests/manifests.rs` checks it.
 - **Minimum supported Rust version** is set in the root `Cargo.toml` (`rust-version`). Raising it is a breaking change and needs a note in the pull request.
 
 ## Before you push

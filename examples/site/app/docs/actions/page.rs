@@ -100,6 +100,11 @@ fn page() -> View {
                 "the page's own URL. The action prop only accepts an action, never a string."
             </p>
             <Code file="app/rooms/[id]/page.rs" code={FORM} />
+            <p>
+                "On a page with an island, the islands script posts the form and shows the answer "
+                "without loading a page. Write " <code>"enhance={false}"</code> " on a form that "
+                "should always load the next page, such as one that signs out."
+            </p>
 
             <h2 id="validation">"Validation"</h2>
             <p>

@@ -90,8 +90,9 @@ jobs:
       fail-fast: false
       matrix:
         # Pull requests wait for Linux only; Windows and macOS runners can sit queued for
-        # many minutes. Every push to main (and the merge queue) still tests all three.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        # many minutes. Every push to main (and the merge queue) still tests all three, and so
+        # does a pull request from a branch named `release...`: what it merges gets published.
+        os: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

@@ -29,6 +29,9 @@ use crate::Action;
 /// answers with, so islands and the visitor's place on the page survive; anything it cannot show
 /// is posted natively. Without that script nothing changes.
 ///
+/// To keep one form out of that, so it always posts and loads the next page as a plain form
+/// does, write `enhance={false}`.
+///
 /// `action` takes only an action, never a URL string, so a form cannot post somewhere nothing
 /// answers.
 ///
@@ -41,6 +44,7 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
         action: _,
         children,
         files,
+        enhance,
         attributes,
     } = props;
     let mut out = HtmlWriter::new();
@@ -50,11 +54,14 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
         out.attribute("enctype", "multipart/form-data");
     }
     // The islands script finds the form by this, and posts it with `fetch`.
-    out.raw(" data-cf-form");
+    if enhance {
+        out.raw(" data-cf-form");
+    }
     attributes
         .remove("method")
         .remove("action")
         .remove("enctype")
+        .remove("data-cf-form")
         .render_attributes(&mut out);
     out.raw(">");
     out.form_fields();
@@ -65,6 +72,7 @@ pub fn ActionForm<A: Action>(props: ActionFormProps<A>) -> View {
 
 /// Props for [`ActionForm`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ActionFormProps<A> {
     /// The action the form posts to: the name of an `#[action]` function.
     pub action: A,
@@ -72,6 +80,8 @@ pub struct ActionFormProps<A> {
     pub children: View,
     /// Send the form as `multipart/form-data`, for file inputs.
     pub files: bool,
+    /// Whether the islands script may post the form without loading a page. `true` by default.
+    pub enhance: bool,
     #[doc = "Additional form attributes. Protocol attributes cannot be overridden."]
     pub attributes: Attributes,
 }
@@ -82,6 +92,7 @@ pub struct ActionFormPropsBuilder<A> {
     action: A,
     children: View,
     files: bool,
+    enhance: bool,
     attributes: Attributes,
 }
 
@@ -92,6 +103,7 @@ impl ActionFormProps<()> {
             action: (),
             children: View::empty(),
             files: false,
+            enhance: true,
             attributes: Attributes::new(),
         }
     }
@@ -104,12 +116,14 @@ impl<A> ActionFormProps<A> {
             action,
             children,
             files,
+            enhance,
             attributes,
         } = self;
         ActionFormPropsBuilder {
             action,
             children,
             files,
+            enhance,
             attributes,
         }
     }
@@ -122,6 +136,7 @@ impl<A> ActionFormPropsBuilder<A> {
             action,
             children: self.children,
             files: self.files,
+            enhance: self.enhance,
             attributes: self.attributes,
         }
     }
@@ -135,6 +150,12 @@ impl<A> ActionFormPropsBuilder<A> {
     /// Send the form as `multipart/form-data`, for file inputs.
     pub fn files(mut self, files: bool) -> Self {
         self.files = files;
+        self
+    }
+
+    /// Whether the islands script may post the form without loading a page.
+    pub fn enhance(mut self, enhance: bool) -> Self {
+        self.enhance = enhance;
         self
     }
 
@@ -164,6 +185,7 @@ impl<A: Action> ActionFormPropsBuilder<A> {
             action: self.action,
             children: self.children,
             files: self.files,
+            enhance: self.enhance,
             attributes: self.attributes,
         }
     }
@@ -188,6 +210,7 @@ mod tests {
         let html = ActionForm(ActionFormProps {
             action: Sign,
             files: false,
+            enhance: true,
             attributes: Attributes::new(),
             children: View::text("<fields>"),
         })
@@ -203,6 +226,7 @@ mod tests {
         let html = ActionForm(ActionFormProps {
             action: Sign,
             files: true,
+            enhance: true,
             attributes: Attributes::new().set("enctype", "text/plain"),
             children: View::empty(),
         })
@@ -214,12 +238,29 @@ mod tests {
     }
 
     #[test]
+    fn a_form_that_is_not_enhanced_is_left_to_the_browser() {
+        let html = ActionForm(ActionFormProps {
+            action: Sign,
+            files: false,
+            enhance: false,
+            attributes: Attributes::new().set("data-cf-form", ""),
+            children: View::empty(),
+        })
+        .into_html();
+        assert_eq!(
+            html,
+            r#"<form method="post" action="/_cf/action/0123456789abcdef"></form>"#
+        );
+    }
+
+    #[test]
     fn keeps_a_slot_in_its_children() {
         let mut children = HtmlWriter::new();
         Children.render(&mut children);
         let form = ActionForm(ActionFormProps {
             action: Sign,
             files: false,
+            enhance: true,
             attributes: Attributes::new(),
             children: children.finish(),
         });

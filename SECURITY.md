@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Coldforge is pre-alpha. Until v0.1 ships, only the latest commit on `main` receives fixes. After v0.1, the latest minor release is supported.
+The latest minor release (0.1.x now) receives security fixes, as patch releases on crates.io. Older minor releases do not: upgrade to the latest.
 
 ## Reporting a vulnerability
 

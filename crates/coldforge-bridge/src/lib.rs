@@ -1,5 +1,8 @@
 //! npm components in Coldforge pages: `<JsIsland src="package:Export" props={...} />`.
 //!
+//! Internal to Coldforge: apps depend on the `coldforge` crate, and only that crate's API is
+//! covered by its stability promise.
+//!
 //! Without features this crate only parses what a `src` names ([`spec`]), which `view!` uses to
 //! check it at compile time. With `build`, [`build::build`] (called by `coldforge::build()`)
 //! finds every `<JsIsland>` in the app's `app/` and `src/` folders, writes a loader that mounts
