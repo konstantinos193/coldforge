@@ -2,7 +2,7 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 18/12/2026
+Last updated: 21/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
@@ -28,6 +28,7 @@ Last updated: 18/12/2026
 - MSRV: Rust 1.85, the first with edition 2024. Raised to 1.86 in M3: wasm-bindgen's post-processor needs it. Raised to 1.91 on 07/12/2026 to take every dependency at its latest stable release: notify 9 needs 1.91, and trybuild 1.0.126 and sha2 0.11.3 need 1.88. Let-chains are now allowed, and Clippy asks for them. Raised to 1.100, the latest stable, on 12/12/2026, with every dependency, GitHub Action and test tool moved to its latest release at the same time.
 - Dependencies updated 07/12/2026: the RustCrypto 0.11 generation (sha2 0.11, hmac 0.13, chacha20poly1305 0.11) under CSRF tokens and sessions, toml 1, tower-http 0.7, base64 0.23, notify 9, trybuild 1.0.126. Tokens and session cookies from before the update still verify. Pre-releases (rustls 0.24.0-dev, multer 4.0.0-rc) stay out.
 - Dependencies updated 12/12/2026: every requirement raised to the latest release (tokio 1.54, axum 0.8.9, syn 3.0.10 and the rest), rustls 0.23.49, trybuild 1.0.127, the lockfile refreshed, `actions/checkout` and `actions/setup-node` v7, Playwright 1.66. hyper-util stays at 0.1.21: 0.1.22 rewrote `server::conn::auto` to start as HTTP/1 and switch on the HTTP/2 preface, and on that path a 100 KiB header over TLS is answered `200` instead of `431` (`tls::tests::https_gets_the_same_header_size_limit_as_plain_http` fails). Move up once that is fixed upstream or worked around here.
+- Dependencies updated 21/12/2026: tokio 1.55, tracing 0.1.45, notify 9.0.1, trybuild 1.0.128, hyper-util 0.1.22, Playwright 1.66.1 and the lockfile refreshed. hyper-util is no longer held back: since the security audit (#77) the HTTP/1 read buffer is half the header limit, so an oversized header over TLS gets its `431` on 0.1.22 too. matchit and walrus-macro stay where axum and walrus pin them.
 - `view!` syntax: JSX-like, parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust.
 
 ### M1: Routing and SSR

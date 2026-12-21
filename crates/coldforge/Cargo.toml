@@ -52,7 +52,7 @@ coldforge-island.workspace = true
 # The hot reload test computes, as `coldforge dev` does, the new HTML of an edited view!.
 coldforge-markup.workspace = true
 serde.workspace = true
-trybuild = "=1.0.127"
+trybuild = "=1.0.128"
 
 # The compile-fail snapshots include rustc's "other types implement this trait" lists, which change
 # with the enabled features. trybuild builds the cases with the features of this test binary, and a
