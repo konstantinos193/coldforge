@@ -14,7 +14,7 @@ Last updated: 21/12/2026
 | M5 | Streaming and errors | Done: `<Await>` (out of order or in order), `loading.rs`, error and not-found pages |
 | M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
-| M8 | Ship v0.1 | In progress: API settled, release next |
+| M8 | Ship v0.1 | Done: 0.1.0 |
 
 ## Done
 
