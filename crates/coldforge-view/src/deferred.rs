@@ -76,6 +76,7 @@ impl std::fmt::Debug for Pending {
 
 impl View {
     /// Whether this view holds an `<Await>` block.
+    #[doc(hidden)]
     #[must_use]
     pub fn has_awaits(&self) -> bool {
         self.segments.iter().any(|s| matches!(s, Segment::Await(_)))
@@ -340,6 +341,7 @@ pub fn Await(props: AwaitProps) -> View {
 }
 
 /// Props for [`Await`].
+#[non_exhaustive]
 pub struct AwaitProps {
     /// Renders the block.
     pub future: ViewFuture,

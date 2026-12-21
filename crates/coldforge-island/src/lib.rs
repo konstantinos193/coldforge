@@ -1,5 +1,8 @@
 //! Islands runtime for Coldforge: signals, server rendering of islands, and hydration.
 //!
+//! Internal to Coldforge: apps depend on the `coldforge` crate, and only that crate's API is
+//! covered by its stability promise.
+//!
 //! An island is a component marked `#[island]`, living in the app's `islands/` crate. That
 //! crate compiles twice: into the server, where an island renders to HTML like any component,
 //! and to WebAssembly, where the same function *hydrates* that HTML: it walks the DOM the

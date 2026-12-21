@@ -159,6 +159,7 @@ pub fn Head(_: HeadProps) -> View {
 }
 
 #[doc = "Props for Head."]
+#[non_exhaustive]
 pub struct HeadProps {}
 
 impl HeadProps {

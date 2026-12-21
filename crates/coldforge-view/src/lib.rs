@@ -1,5 +1,8 @@
 //! View type, HTML rendering and escaping for Coldforge.
 //!
+//! Internal to Coldforge: apps depend on the `coldforge` crate, and only that crate's API is
+//! covered by its stability promise.
+//!
 //! A [`View`] is rendered HTML. It is built by the `view!` macro, which turns markup into calls on
 //! an [`HtmlWriter`]: static markup is appended as-is (it was escaped at compile time) and every
 //! `{expr}` goes through [`Render`] or [`AttributeValue`], which escape it.
@@ -133,12 +136,14 @@ impl View {
     }
 
     /// Whether this view contains a slot for children.
+    #[doc(hidden)]
     #[must_use]
     pub fn has_slot(&self) -> bool {
         self.segments.iter().any(|s| matches!(s, Segment::Slot))
     }
 
     /// Whether this view contains a place for form fields (it renders a form).
+    #[doc(hidden)]
     #[must_use]
     pub fn has_form_fields(&self) -> bool {
         self.segments
@@ -147,6 +152,7 @@ impl View {
     }
 
     /// Whether this view contains an island, which needs the islands script to hydrate.
+    #[doc(hidden)]
     #[must_use]
     pub fn has_islands(&self) -> bool {
         self.segments
@@ -155,6 +161,7 @@ impl View {
     }
 
     /// Whether this view contains a `<JsIsland>`, which needs the npm components' loader.
+    #[doc(hidden)]
     #[must_use]
     pub fn has_js_islands(&self) -> bool {
         self.segments
@@ -163,6 +170,7 @@ impl View {
     }
 
     /// Whether this view contains a `<Head />` placeholder.
+    #[doc(hidden)]
     #[must_use]
     pub fn has_head(&self) -> bool {
         self.segments.iter().any(|s| matches!(s, Segment::Head))
@@ -172,6 +180,7 @@ impl View {
     ///
     /// Any further slots render nothing. If there is no slot, `child` is dropped: a layout that
     /// never renders its children is rejected by `#[layout]` at compile time.
+    #[doc(hidden)]
     #[must_use]
     pub fn fill_slot(self, child: View) -> View {
         let mut out = HtmlWriter::new();
@@ -190,6 +199,7 @@ impl View {
         out.finish()
     }
 
+    #[doc(hidden)]
     #[doc = "Fill the first Head placeholder with metadata; additional placeholders render nothing."]
     #[must_use]
     pub fn fill_head(self, metadata: Metadata) -> Self {
@@ -217,6 +227,7 @@ impl View {
 
     /// The HTML as a string, with `fields` (trusted markup) written wherever a form asked for
     /// its fields. Unfilled slots render nothing, and `<Await>` blocks their fallback.
+    #[doc(hidden)]
     #[must_use]
     pub fn into_html_with_form_fields(self, fields: &str) -> String {
         match <[Segment; 1]>::try_from(self.segments) {
@@ -323,6 +334,7 @@ impl HtmlWriter {
     }
 
     /// Append a slot: the place a layout puts its children.
+    #[doc(hidden)]
     pub fn slot(&mut self) {
         self.flush();
         self.done.push(Segment::Slot);
@@ -330,11 +342,13 @@ impl HtmlWriter {
 
     /// Append the place where a form's request-specific hidden inputs go. The server fills it
     /// when it sends the page; anywhere else it renders nothing.
+    #[doc(hidden)]
     pub fn form_fields(&mut self) {
         self.flush();
         self.done.push(Segment::FormFields);
     }
 
+    #[doc(hidden)]
     #[doc = "Append a placeholder for merged metadata."]
     pub fn head(&mut self) {
         self.flush();

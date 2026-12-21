@@ -85,6 +85,7 @@ pub fn JsIsland<P: Serialize>(props: JsIslandProps<P>) -> View {
 
 /// Props for [`JsIsland`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct JsIslandProps<P> {
     /// The component: `"package"`, `"package:Export"`, `"./file.jsx"` or `"./file.jsx:Export"`.
     pub src: &'static str,

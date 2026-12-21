@@ -289,6 +289,20 @@ try {
     await page.close();
   });
 
+  // `enhance={false}` leaves out `data-cf-form`: the browser posts the form and loads the page.
+  await check("a form that opted out", async () => {
+    pages.set("/plain", html({ body: '<form method="post" action="/save"><input name="q" value="x"><button id="send">Send</button></form>' }));
+    pages.set("/done", html({ body: "<p id=t>done</p>" }));
+    destination = "/done";
+    const { page, problems } = await open("/plain");
+    await page.click("#send");
+    await page.waitForFunction(() => document.getElementById("t")?.textContent === "done");
+    assert.ok(!(await sameDocument(page)), "the form was enhanced");
+    assert.deepEqual(posts, [{ path: "/save", body: "q=x" }]);
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
   // An island a page swap removes while the wasm is still loading never starts.
   await check("#89 removed while loading", async () => {
     pages.set("/slow", html({ body: island("gone") + form("") }));

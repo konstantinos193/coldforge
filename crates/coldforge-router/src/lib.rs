@@ -1,5 +1,8 @@
 //! Scans the `app/` folder at build time and generates typed routes.
 //!
+//! Internal to Coldforge: apps depend on the `coldforge` crate, and only that crate's API is
+//! covered by its stability promise.
+//!
 //! Call [`build`] from `build.rs` (through `coldforge::build()`). It writes
 //! `OUT_DIR/coldforge_routes.rs`, which `coldforge::app!()` includes. The generated file holds:
 //!

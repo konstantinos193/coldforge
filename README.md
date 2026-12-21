@@ -75,7 +75,7 @@ view! {
 }
 ```
 
-CSRF is checked, field errors come back with the old input kept, and the form works with JavaScript off. When the page loads the islands script, the same form posts with `fetch` instead, with no island code of yours.
+CSRF is checked, field errors come back with the old input kept, and the form works with JavaScript off. When the page loads the islands script, the same form posts with `fetch` instead, with no island code of yours; `enhance={false}` keeps a form out of that.
 
 ## Islands: Rust in the browser, only where you ask
 
@@ -175,6 +175,10 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 - A package with several binaries picks its server with `--bin <name>` on `dev`, `build` and `start`, or Cargo's `default-run`. Every command answers `--help`.
 - `coldforge.toml` plus environment overrides, `GET /_cf/health` for liveness, graceful shutdown. Production refuses to start without `COLDFORGE_SECRET`.
 
+## Stability
+
+From 0.1 on, 0.1.x releases do not break apps: what the [`coldforge` crate's docs](https://docs.rs/coldforge) show, the file names in `app/`, the settings in `coldforge.toml` and the `COLDFORGE_*` variables keep working, and a breaking change waits for 0.2. The other `coldforge-*` crates are internals: depend on `coldforge` only. Raising the minimum Rust version, or axum to a new breaking version, waits for 0.2 as well.
+
 ## Principles
 
 1. **Server first.** A page ships no WebAssembly or JavaScript unless it contains an island.
@@ -210,11 +214,11 @@ Coldforge is a thin layer over Axum, aimed at server-rendered apps with forms an
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done |
 | M2 | Actions | Done |
-| M3 | Islands | Working; follow-ups open |
-| M4 | Dev loop | In progress: markup hot reload open |
+| M3 | Islands | Done for v0.1; a smaller download is next |
+| M4 | Dev loop | Done: live reload, markup hot reload without recompiling |
 | M5 | Streaming and errors | Done: `<Await>` (out of order or in order), `loading.rs`, error and not-found pages |
-| M6 | npm bridge | `<JsIsland>` with esbuild and Preact done; typed events open |
-| M7 | Caching and static | Page and data cache, tags, static pages done |
+| M6 | npm bridge | Done for v0.1: `<JsIsland>` with esbuild and Preact, typed events |
+| M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages, prerendering, Redis |
 | M8 | Ship v0.1 | In progress: crates published, website live |
 
 Details, open items and rejected ideas are in [ROADMAP.md](ROADMAP.md); the design is in [PLAN.md](PLAN.md).

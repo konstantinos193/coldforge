@@ -9,12 +9,12 @@ Last updated: 21/12/2026
 | M0 | Decisions and skeleton | Done |
 | M1 | Routing and SSR | Done ([#3](https://github.com/konstantinos193/coldforge/pull/3)) |
 | M2 | Actions | Done ([#7](https://github.com/konstantinos193/coldforge/pull/7)) |
-| M3 | Islands | In progress: step 1 done; actions from islands and typed JS events done; budget headroom open |
+| M3 | Islands | Done for v0.1: signals, lists, actions, typed JS events, form opt-out; budget headroom open |
 | M4 | Dev loop | Done: rebuild and reload ([#9](https://github.com/konstantinos193/coldforge/pull/9)), markup hot reload without recompiling |
-| M5 | Streaming and errors | In progress: step 1, `<Await>` and `loading.rs` done; in-order mode open |
+| M5 | Streaming and errors | Done: `<Await>` (out of order or in order), `loading.rs`, error and not-found pages |
 | M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
-| M8 | Ship v0.1 | Planned |
+| M8 | Ship v0.1 | In progress: API settled, release next |
 
 ## Done
 
@@ -255,7 +255,7 @@ Step 1 is the milestone's "done when": a counter island hydrates on a server pag
   - Back and forward across pages the script swapped in reload the page for that address (`popstate` then `location.reload()`).
   - A network error, an answer that is not HTML, or `403` or `413` submit the form natively (with the pressed button's name and value) instead; a second submit while one is in flight is ignored.
   - Tested: the form's HTML in `form.rs`, and in Chromium (`tests/browser/enhanced-form.mjs`, in CI) on `/rooms/{id}`, which now has a counter island next to its plain form: errors and old input show with no page load (a `window` marker survives) and the address unchanged, a valid post lands on the redirect target with its notice, the islands in the new body run, back reloads the earlier page, and with JavaScript off the form posts natively.
-  - Left over: no opt-out per form, and `<head>` changes other than the title (meta, stylesheets) are not applied.
+  - `<ActionForm enhance={false}>` opts one form out: it renders without `data-cf-form`, so the browser posts it and loads the next page (21/12/2026; `form.rs`, `boot.mjs`).
 - [x] `coldforge dev` watches `islands/`: a save there rebuilds the wasm through the build script and reloads the page.
 - [x] `coldforge new --islands`: a project with an `islands/` crate and the `build-islands` feature set up.
   - The islands crate holds a `Counter` island, which the home page renders. Its README explains the crate and the wasm target, and its Dockerfile adds `wasm32-unknown-unknown` to the build stage. The command prints the `rustup target add` line.
@@ -378,9 +378,14 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
 
 - [x] One binary with every asset embedded, and a generated distroless Dockerfile.
 - [x] Docs site built with Coldforge itself, in `examples/site` (`cargo run -p site`): home, sixteen docs pages and this roadmap, with no JavaScript. Every page is `#[page(static)]`, so `coldforge build --prerender dist` writes the whole site as a folder for a static host (`examples/site/tests/export.rs`). New pages: Streaming and loading, Islands, Caching and static pages, Security and HTTPS (the README's islands and encryption links pointed nowhere before). Hosting it at coldforge.app is the owner's step.
-- [ ] Published crates and `cargo install coldforge-cli`.
+- [x] Published crates and `cargo install coldforge-cli`: every crate with code is on crates.io since 0.0.9.
   - From 0.0.4, every published crate links the website as its homepage and its docs.rs page (the CLI: its guide page) as documentation on crates.io. `tests/pipeline/tests/manifests.rs` checks each one.
-- [ ] Final name check: GitHub org, domains, trademark.
+- [x] A public API that 0.1.x can keep (21/12/2026). The promise is in README's "Stability" and the `coldforge` crate's docs.
+  - Only the `coldforge` crate is public API. Internal crates are pinned with `=`: from 0.1 on a plain version would let an app resolve `coldforge` 0.1.0 with `coldforge-macros` 0.1.1, whose code calls private items 0.1.0 does not have. `tests/pipeline/tests/manifests.rs` checks the pins.
+  - `coldforge::cache` lists what apps call; the page cache's layer, settings and prerender hooks are no longer in it. `View`'s and `HtmlWriter`'s plumbing (slots, form fields, streaming) is hidden from the docs.
+  - `ActionFormProps`, `JsIslandProps`, `AwaitProps` and `HeadProps` are `#[non_exhaustive]`, so a new optional prop breaks nobody. `view!` builds them as before.
+- [x] Pull requests from `release...` branches test Windows and macOS too: 0.0.9 was published with a test that failed on Windows (it compared paths with `/`; the export itself was right), seen only after the merge.
+- [ ] Final name check: GitHub org, domains, trademark. Looked up 21/12/2026: `coldforge` on GitHub is an organisation from 2016; `coldforge.app` is ours; two software companies use the name (coldforge.ai, vendor outage risk; getcoldforge.com, sales outreach). Trademark registers (USPTO, EUIPO, WIPO, classes 9 and 42) not searched yet.
 
 ## Decided against
 
