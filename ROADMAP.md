@@ -15,6 +15,12 @@ Last updated: 21/12/2026
 | M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
 | M8 | Ship v0.1 | Done: 0.1.0 |
+| M9 | Faster links | Planned, 0.1.x |
+| M10 | Forms, part two | Planned, 0.1.x |
+| M11 | Data, email and jobs | Planned, 0.1.x |
+| M12 | Accounts | Planned, 0.1.x |
+| M13 | Live pages | Planned, 0.1.x |
+| M14 | Dev loop, part two | Planned, 0.1.x |
 
 ## Done
 
@@ -386,6 +392,89 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
   - `ActionFormProps`, `JsIslandProps`, `AwaitProps` and `HeadProps` are `#[non_exhaustive]`, so a new optional prop breaks nobody. `view!` builds them as before.
 - [x] Pull requests from `release...` branches test Windows and macOS too: 0.0.9 was published with a test that failed on Windows (it compared paths with `/`; the export itself was right), seen only after the merge.
 - [ ] Final name check: GitHub org, domains, trademark. Looked up 21/12/2026: `coldforge` on GitHub is an organisation from 2016; `coldforge.app` is ours; two software companies use the name (coldforge.ai, vendor outage risk; getcoldforge.com, sales outreach). Trademark registers (USPTO, EUIPO, WIPO, classes 9 and 42) not searched yet.
+
+## After 0.1
+
+0.1 has pages, forms and islands. What an app still writes by hand is accounts, email, background work and validation, and what it still waits for is links and rebuilds. M9 to M14 cover those, in this order: the quick, visible one first, and accounts after the email they need. All of them only add, so they ship in 0.1.x; 0.2 is kept for breaking changes, once there are enough worth making.
+
+Every milestone keeps the rules of the first nine: pages work without JavaScript, a page with no island ships none, heavy dependencies sit behind a feature, and nothing here is on unless the app asks.
+
+### M9: Faster links
+
+Done when: in a browser that supports it, a link the visitor is about to click opens from a page already fetched, with no script of ours; every other browser follows links as today.
+
+- [ ] Prefetch through the browser's speculation rules, served as a file named by the `Speculation-Rules` header, so the content security policy needs no inline script. Browsers without support ignore it.
+- [ ] A prefetch changes nothing: a request with `Sec-Purpose: prefetch` takes no flash message, does not renew the session and starts no rate limit. `route.rs` handlers and files are left out.
+- [ ] No stale page after a change: an action's answer clears what the browser prefetched, so a page fetched before signing out or booking is never shown after it.
+- [ ] A way to leave a link or a page out, and a setting for how eager it is.
+- [ ] Page transitions across real page loads, with CSS only (`@view-transition`), off by default.
+- [ ] Measured on the website: click to first paint, before and after.
+
+### M10: Forms, part two
+
+Done when: hello's booking form states its rules once, on the struct, and the browser's checks and the server's errors both come from them.
+
+- [ ] Validation declared on the form's struct (required, length, range, pattern, email, a custom function), answering `Invalid` with a message per field. The hand-written `validate()` keeps working.
+- [ ] The same rules as HTML attributes (`required`, `maxlength`, `min`...), so the browser checks first and the two never disagree. The server always checks.
+- [ ] Messages an app can reword or translate.
+- [ ] Uploads streamed to disk instead of held in memory, and an upload limit per action (both left over from "Ready for a first app").
+
+### M11: Data, email and jobs
+
+Done when: an action saves a row and queues an email in one transaction; the email is sent after a restart that happened in between, and once.
+
+- [ ] `coldforge new --db postgres`, next to `sqlite`: the same shape, with migrations at startup.
+- [ ] Background jobs kept in the app's own database: typed, retried with a growing delay, and seen by one worker at a time. No separate server to run.
+- [ ] Scheduled jobs (every hour, every night), run once across instances.
+- [ ] Email over SMTP behind a feature, written with `view!` and sent as HTML and text. In `coldforge dev` nothing is sent: messages show at a local page.
+
+### M12: Accounts
+
+Done when: `coldforge new --auth` gives an app where a visitor signs up, signs in, resets a password and signs out, with JavaScript off, and a page under a guarded folder never renders for a visitor who is not signed in.
+
+- [ ] An extractor for the signed-in user, for pages, layouts, actions and handlers.
+- [ ] A guard for a whole folder, checked before its layouts and pages run, and for its actions too.
+- [ ] Password hashing (Argon2) behind a feature. Sign-in is rate limited per account as well as per client, and takes the same time whether or not the account exists.
+- [ ] `coldforge new --auth`: the pages, actions, migrations and emails as code in the app, to change freely. Uses `session.renew()`, the session store and M11's email.
+- [ ] Sign out everywhere, by revoking an account's sessions.
+- [ ] Attack tests in `tests/security`: session fixation, account discovery, reset links used twice or late.
+- [ ] Next, once passwords work: passkeys, and signing in with another provider (OAuth).
+
+### M13: Live pages
+
+Done when: two browsers show the same list, a form sent in one updates the other within a second, on two instances with Redis as well, and no WebAssembly is involved.
+
+- [ ] A block that names a tag (`<Live tags=["rooms"]>`): when `revalidate_tag("rooms")` runs, every open page showing it gets the block's new HTML over server-sent events. Actions already call `revalidate_tag`, so they need no change.
+- [ ] Rendered per visitor, through the same guard as the page, so one visitor's data never reaches another.
+- [ ] A small script of its own, only on pages with such a block. Without JavaScript the page is as it was when it loaded.
+- [ ] Limits: open streams per client, a share of the connection slots, and streams that close on shutdown.
+- [ ] A typed event stream for `route.rs` handlers and islands, on the same machinery.
+
+### M14: Dev loop, part two
+
+Done when: a code edit in hello shows in under a second (1.6 s today), and `coldforge` installs without compiling.
+
+- [ ] Prebuilt `coldforge` binaries on each GitHub release for Linux, Windows and macOS, with checksums, so installing takes seconds.
+- [ ] Where a rebuild's 1.6 s goes, measured on Linux, Windows and macOS: checking, code generation, linking, restart.
+- [ ] The cheap wins first: linker and profile settings in new projects, and less generated code per page.
+- [ ] Hot patching of Rust code with Dioxus's `subsecond`, as an experiment. To find out: whether it can be used without Dioxus's own command, since that builds the patches, and how it deals with a struct whose layout changed.
+- [ ] The first build of a new project (minutes on a cold machine): fewer and smaller dependencies.
+
+### Carried over
+
+- [ ] Islands: a smaller download, so the next island in hello has room (M3).
+- [ ] TLS: `SecP384r1MLKEM1024` once rustls offers it.
+
+### When someone needs it
+
+Not planned, and not refused: each waits for an app that needs it.
+
+- Image resizing and modern formats.
+- Routes per language.
+- An OpenAPI description of `route.rs` handlers.
+- WebSockets beyond what Axum gives already.
+
+Still out: React Server Components, edge runtimes, a hosting platform, and an app that lives in the browser with its own router.
 
 ## Decided against
 

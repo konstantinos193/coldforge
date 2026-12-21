@@ -220,6 +220,7 @@ Coldforge is a thin layer over Axum, aimed at server-rendered apps with forms an
 | M6 | npm bridge | Done for v0.1: `<JsIsland>` with esbuild and Preact, typed events |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages, prerendering, Redis |
 | M8 | Ship v0.1 | Done |
+| M9 to M14 | After 0.1 | Planned: faster links, declared validation, email and jobs, accounts, live pages, faster rebuilds |
 
 Details, open items and rejected ideas are in [ROADMAP.md](ROADMAP.md); the design is in [PLAN.md](PLAN.md).
 
