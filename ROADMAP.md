@@ -395,7 +395,7 @@ The milestone's "done when", a Recharts chart rendering in an example, holds: `e
 
 ## After 0.1
 
-0.1 has pages, forms and islands. What an app still writes by hand is accounts, email, background work and validation, and what it still waits for is links and rebuilds. M9 to M14 cover those, in this order: each one uses the ones before it. All of them only add, so they ship in 0.1.x; 0.2 is kept for breaking changes, once there are enough worth making.
+0.1 has pages, forms and islands. What an app still writes by hand is accounts, email, background work and validation, and what it still waits for is links and rebuilds. M9 to M14 cover those, in this order: the quick, visible one first, and accounts after the email they need. All of them only add, so they ship in 0.1.x; 0.2 is kept for breaking changes, once there are enough worth making.
 
 Every milestone keeps the rules of the first nine: pages work without JavaScript, a page with no island ships none, heavy dependencies sit behind a feature, and nothing here is on unless the app asks.
 
