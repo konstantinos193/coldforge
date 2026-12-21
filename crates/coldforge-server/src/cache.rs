@@ -1706,7 +1706,7 @@ mod tests {
     #[tokio::test]
     async fn static_pages_are_rendered_before_their_first_visit_and_can_be_exported() {
         let rooms = Listing(Ok(&["/prerendered/1", "/prerendered/b%20c"]));
-        let app = with_listing(app(&[]), rooms);
+        let app = with_listing(app(&[]), rooms.clone());
         static ASSETS: &[crate::StaticAsset] = &[crate::StaticAsset {
             path: "/images/logo.svg",
             bytes: b"<svg/>",
@@ -1825,8 +1825,16 @@ mod tests {
         // The server starts all the same, with the pages it could list.
         assert_eq!(prerender(&down).await.kept.len(), 1);
         // A layer that answers before the router is named as the reason.
-        let error = export(&self::app(&[]), dir.path()).await.unwrap_err();
-        assert!(error.to_string().contains("404"), "{error}");
+        let locked = with_listing(self::app(&[]), rooms).layer(axum::middleware::from_fn(
+            |_: Request, _: axum::middleware::Next| async { StatusCode::UNAUTHORIZED },
+        ));
+        let error = export(&locked, dir.path()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("a layer around the router answered 401"),
+            "{error}"
+        );
     }
 
     fn app_settings() -> Option<PageCache> {
