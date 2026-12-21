@@ -25,7 +25,7 @@ doc = false
 coldforge-markup.workspace = true
 coldforge-router.workspace = true
 coldforge-server.workspace = true
-notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "=9.0.1", default-features = false, features = ["macos_fsevent"] }
 serde_json = "1"
 tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
 
