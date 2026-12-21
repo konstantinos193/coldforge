@@ -57,4 +57,4 @@ Nothing is deployed yet. Apps run `serve()`: plain HTTP behind a proxy, or HTTPS
 
 ## Next
 
-See ROADMAP.md: the islands budget headroom, smaller wasm, `SecP384r1MLKEM1024` once rustls has it, and the trademark search for the name.
+See ROADMAP.md, "After 0.1": M9 (faster links) first, then M10 to M14 in order. Also open: the islands budget headroom, smaller wasm, `SecP384r1MLKEM1024` once rustls has it, and the trademark search for the name.
