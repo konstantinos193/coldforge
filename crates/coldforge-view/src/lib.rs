@@ -32,12 +32,14 @@ mod deferred;
 #[doc(hidden)]
 pub mod hot;
 mod metadata;
+mod validate;
 pub use attributes::{Attributes, SpreadAttributes};
 use deferred::Deferred;
 pub use deferred::{
     Await, AwaitProps, AwaitPropsBuilder, Awaitable, InOrderPart, IslandKinds, Pending, ViewFuture,
 };
 pub use metadata::{Head, HeadProps, Metadata};
+pub use validate::{FieldRules, Rule, Validate};
 
 #[doc(hidden)]
 pub struct MissingProp;

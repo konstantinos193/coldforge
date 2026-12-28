@@ -17,7 +17,6 @@
 //! with `422`, or where the form would have gone and the flash messages the action left, with
 //! `200`. See [`call_reply`].
 
-use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,25 +47,24 @@ pub(crate) const CALL_HEADER: &str = "x-cf-call";
 /// The longest a client may take to send a form, so one that trickles its body a byte at a time
 /// cannot hold a connection.
 const FORM_TIMEOUT: Duration = Duration::from_secs(30);
-/// The same for an upload: up to 10 MiB, so it allows slow mobile connections (about 90 KB/s).
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Read a whole body of at most `limit` bytes within `deadline`, else answer `413` or `408`.
-async fn read_body(
-    body: Body,
-    limit: usize,
-    deadline: Duration,
-    too_large: &'static str,
-) -> Result<axum::body::Bytes, Response> {
-    match tokio::time::timeout(deadline, to_bytes(body, limit)).await {
+/// Read a whole form within [`FORM_LIMIT`] and [`FORM_TIMEOUT`], else answer `413` or `408`.
+async fn read_form(body: Body) -> Result<axum::body::Bytes, Response> {
+    match tokio::time::timeout(FORM_TIMEOUT, to_bytes(body, FORM_LIMIT)).await {
         Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(_)) => Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, too_large).into_response()),
-        Err(_) => Err(Error::new(
-            StatusCode::REQUEST_TIMEOUT,
-            "The form took too long to arrive. Send it again.",
-        )
-        .into_response()),
+        Ok(Err(_)) => {
+            Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "The form is too large.").into_response())
+        }
+        Err(_) => Err(too_slow()),
     }
+}
+
+fn too_slow() -> Response {
+    Error::new(
+        StatusCode::REQUEST_TIMEOUT,
+        "The form took too long to arrive. Send it again.",
+    )
+    .into_response()
 }
 
 /// Marks a [`Redirect::back`](crate::Redirect::back) response, whose `Location` the action runner
@@ -89,6 +87,7 @@ pub struct FormContext {
     deadline: Option<tokio::time::Instant>,
     capturing: bool,
     in_order: bool,
+    transitions: bool,
 }
 
 impl FormContext {
@@ -134,6 +133,7 @@ impl FormContext {
             capturing: parts.extensions.get::<crate::cache::Capture>().is_some(),
             in_order: parts.extensions.get::<crate::config::StreamOrder>()
                 == Some(&crate::config::StreamOrder::InOrder),
+            transitions: crate::links::Links::of(&parts.extensions).transitions(),
         }
     }
 
@@ -146,6 +146,11 @@ impl FormContext {
     /// `<Await>` blocks are sent in document order, in place (`streaming = "in-order"`).
     pub(crate) fn in_order(&self) -> bool {
         self.in_order
+    }
+
+    /// Pages link the stylesheet that fades between them (`transitions = true`).
+    pub(crate) fn transitions(&self) -> bool {
+        self.transitions
     }
 
     /// When the request must be answered by, in production: `<Await>` blocks still running then
@@ -267,25 +272,6 @@ fn multipart_boundary(headers: &HeaderMap) -> Option<String> {
     multer::parse_boundary(content_type).ok()
 }
 
-/// Every text field of a multipart body (fields without a file name), in order.
-async fn text_fields(
-    bytes: axum::body::Bytes,
-    boundary: String,
-) -> Result<Vec<(String, String)>, multer::Error> {
-    let mut multipart = multer::Multipart::new(Body::from(bytes).into_data_stream(), boundary);
-    let mut fields = Vec::new();
-    while let Some(field) = multipart.next_field().await? {
-        if field.file_name().is_some() {
-            continue;
-        }
-        let Some(name) = field.name().map(str::to_owned) else {
-            continue;
-        };
-        fields.push((name, field.text().await?));
-    }
-    Ok(fields)
-}
-
 /// The largest failed post kept in a cookie session, as JSON, with the rest of the session: the
 /// sealed cookie must stay under the 4 KB browsers keep.
 const COOKIE_SUBMISSION_LIMIT: usize = 2600;
@@ -362,6 +348,24 @@ where
     S: Clone + Send + Sync + 'static,
     F: Future<Output = Response>,
 {
+    let links = crate::links::Links::of(request.extensions());
+    let mut response = answer_action::<A, S, F>(request, state, handle, pages).await;
+    // Whatever the browser fetched ahead is from before this action.
+    links.forget_prefetched(response.headers_mut());
+    response
+}
+
+async fn answer_action<A, S, F>(
+    request: Request,
+    state: &S,
+    handle: impl FnOnce(Request) -> F,
+    pages: fn(&S) -> Router,
+) -> Response
+where
+    A: Action,
+    S: Clone + Send + Sync + 'static,
+    F: Future<Output = Response>,
+{
     let (mut parts, body) = request.into_parts();
     let call = parts.headers.contains_key(CALL_HEADER);
     if csrf::is_foreign_site(&parts.headers) {
@@ -377,8 +381,7 @@ where
     let mut page = None;
     let mut old = Vec::new();
     let body = if is_urlencoded(&parts.headers) {
-        let bytes = match read_body(body, FORM_LIMIT, FORM_TIMEOUT, "The form is too large.").await
-        {
+        let bytes = match read_form(body).await {
             Ok(bytes) => bytes,
             Err(response) => return response,
         };
@@ -405,20 +408,33 @@ where
         // An upload: read it whole (it goes to the action afterwards), and take the token, the
         // page and the text fields out of it. The `_cf_` fields stay in the body; `Multipart`
         // skips them for the action.
-        let bytes = match read_body(
-            body,
-            crate::multipart::upload_limit(&parts.extensions),
-            UPLOAD_TIMEOUT,
-            "The upload is too large.",
-        )
-        .await
-        {
-            Ok(bytes) => bytes,
-            Err(response) => return response,
+        if let Some(limit) = A::UPLOAD_LIMIT {
+            parts
+                .extensions
+                .insert(crate::multipart::UploadLimit(limit));
+        }
+        let limit = crate::multipart::upload_limit(&parts.extensions);
+        let time = crate::upload::time_for(limit);
+        let more_time = parts
+            .extensions
+            .get::<crate::http::MoreTime>()
+            .filter(|_| limit > crate::multipart::UPLOAD_LIMIT)
+            .cloned();
+        if let Some(more_time) = &more_time {
+            more_time.allow(time);
+        }
+        let upload = match tokio::time::timeout(time, crate::upload::receive(body, limit)).await {
+            Ok(Ok(upload)) => upload,
+            Ok(Err(error)) => return error.into_response(),
+            Err(_) => return too_slow(),
         };
-        let Ok(fields) = text_fields(bytes.clone(), boundary).await else {
-            return Error::new(StatusCode::BAD_REQUEST, "The form could not be read.")
-                .into_response();
+        if let Some(more_time) = more_time {
+            // The action itself gets the time any request has.
+            parts.extensions.insert(more_time.restart());
+        }
+        let (fields, body) = match upload.text_fields(boundary).await {
+            Ok(read) => read,
+            Err(error) => return error.into_response(),
         };
         for (name, value) in fields {
             match name.as_str() {
@@ -428,7 +444,7 @@ where
                 _ => old.push((name, value)),
             }
         }
-        Body::from(bytes)
+        body
     } else {
         body
     };
@@ -453,11 +469,7 @@ where
             && let Some(page) = &page
         {
             tracing::debug!(action = A::NAME, "a post with a stale CSRF token");
-            let submission = Submission {
-                action: Cow::Borrowed(A::NAME),
-                old,
-                invalid: Invalid::message(STALE),
-            };
+            let submission = Submission::new(A::NAME, old, Invalid::message(STALE));
             if let Some(redirect) = back_with(page, &submission, &parts.extensions, &carried) {
                 return redirect;
             }
@@ -486,11 +498,7 @@ where
         let Some(page) = page else {
             return response;
         };
-        let submission = Submission {
-            action: Cow::Borrowed(A::NAME),
-            old,
-            invalid,
-        };
+        let submission = Submission::new(A::NAME, old, invalid);
         if let Some(redirect) = back_with(&page, &submission, &extensions, &carried) {
             return redirect;
         }
@@ -660,18 +668,29 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_body_that_never_arrives_answers_408() {
-        let response = read_body(Body::new(Stalled), FORM_LIMIT, FORM_TIMEOUT, "big")
-            .await
-            .unwrap_err();
+        let response = read_form(Body::new(Stalled)).await.unwrap_err();
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-        let response = read_body(Body::from("x".repeat(10)), 5, FORM_TIMEOUT, "big")
+        let response = read_form(Body::from("x".repeat(FORM_LIMIT + 1)))
             .await
             .unwrap_err();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let bytes = read_body(Body::from("ok"), 5, FORM_TIMEOUT, "big")
-            .await
+        assert_eq!(read_form(Body::from("ok")).await.unwrap(), "ok");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_never_arrives_answers_408() {
+        let request = Request::post(Upload::PATH)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XyZ")
+            .body(Body::new(Stalled))
             .unwrap();
-        assert_eq!(bytes, "ok");
+        let response = run_action::<Upload, (), _>(
+            request,
+            &(),
+            |_| async { StatusCode::OK.into_response() },
+            |_| Router::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
     }
 
     #[derive(Clone, Copy)]

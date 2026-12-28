@@ -12,6 +12,7 @@ mod component;
 mod island;
 mod props;
 mod segment;
+mod validate;
 
 /// Write HTML with JSX-like markup and get a `View`.
 ///
@@ -84,6 +85,9 @@ pub fn layout(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   the form's page again with the errors and old input (read them with `FormState<sign>`).
 /// - `sign` becomes a unit struct standing for the endpoint. Post to it with
 ///   `<ActionForm action={sign}>`, and call the function as written with `sign::call`.
+/// - A form whose struct has `#[derive(Validate)]` is checked before the function runs.
+/// - `#[action(upload = "50MB")]` lets this action take larger uploads than the app's limit, or
+///   smaller ones only.
 /// - Every post must carry the page's CSRF token, which `<ActionForm>` adds. A hand-written
 ///   `<form action={sign}>` has none and is refused with `403`. Scripts send the token in an
 ///   `x-cf-csrf` header. Endpoints other sites call (webhooks) belong in `route.rs` instead.
@@ -93,6 +97,13 @@ pub fn layout(args: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
     action::expand(args.into(), item.into()).into()
+}
+
+/// State a form's rules on its fields, once: the action checks them before it runs, and
+/// `FormState::input` gives them to the browser. See the trait `Validate` for what they are.
+#[proc_macro_derive(Validate, attributes(validate))]
+pub fn validate(item: TokenStream) -> TokenStream {
+    validate::expand(item.into()).into()
 }
 
 /// Turn a function into a component usable as a tag in `view!`.

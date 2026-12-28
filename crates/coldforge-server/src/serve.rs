@@ -53,7 +53,8 @@ pub async fn serve(router: Router) -> io::Result<()> {
         .layer(Extension(crate::rate_limit::Limiters::new(
             config.rate_limits,
         )))
-        .layer(Extension(config.streaming));
+        .layer(Extension(config.streaming))
+        .layer(Extension(config.links.clone()));
     let router = if config.is_production() {
         router
             .layer(Extension(Mode::Production))

@@ -6,6 +6,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
+use crate::validate::{FormMessages, Problem, describe};
 use crate::{Error, Invalid};
 
 /// A urlencoded form read into `T`, like Axum's `Form`, for actions and handlers.
@@ -25,8 +26,9 @@ use crate::{Error, Invalid};
 /// async fn book(Form(booking): Form<Booking>) -> Result<Redirect> { /* ... */ }
 /// ```
 ///
-/// Those messages are generic, and only the first problem is reported. For messages in your own
-/// words, and every problem at once, take the fields as `String` and check them yourself.
+/// Without rules those messages are generic, and only the first problem is reported. Derive
+/// [`Validate`](coldforge_view::Validate) on the struct to state what each field needs: an action
+/// then checks it all before it runs, and reports every problem at once in your words.
 ///
 /// On `GET` and `HEAD` it reads the query string instead of the body. Other methods need an
 /// `application/x-www-form-urlencoded` body, which is what `<ActionForm>` sends.
@@ -41,26 +43,42 @@ where
     type Rejection = Response;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
-        if request.method() == Method::GET || request.method() == Method::HEAD {
-            let query = request.uri().query().unwrap_or_default().to_owned();
-            return parse(query.as_bytes())
-                .map(Form)
-                .map_err(|invalid| Error::from(invalid).into_response());
-        }
-        if !crate::submit::is_urlencoded(request.headers()) {
-            return Err(Error::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send this form as application/x-www-form-urlencoded.",
-            )
-            .into_response());
-        }
-        let bytes = Bytes::from_request(request, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        parse(&bytes)
-            .map(Form)
-            .map_err(|invalid| Error::from(invalid).into_response())
+        extract(request, state, |bytes, messages| {
+            parse(bytes).map_err(|(field, problem)| match field {
+                Some(field) => {
+                    let text = describe(messages, &field, problem);
+                    Invalid::field(field, text)
+                }
+                None => Invalid::message(describe(messages, "", problem)),
+            })
+        })
+        .await
     }
+}
+
+/// Take the form out of `request` (its query for a `GET`, else its body) and read it.
+pub(crate) async fn extract<T, S: Send + Sync>(
+    request: Request,
+    state: &S,
+    read: fn(&[u8], Option<&FormMessages>) -> Result<T, Invalid>,
+) -> Result<Form<T>, Response> {
+    let messages = request.extensions().get::<FormMessages>().cloned();
+    let bytes = if request.method() == Method::GET || request.method() == Method::HEAD {
+        Bytes::from(request.uri().query().unwrap_or_default().to_owned())
+    } else if crate::submit::is_urlencoded(request.headers()) {
+        Bytes::from_request(request, state)
+            .await
+            .map_err(IntoResponse::into_response)?
+    } else {
+        return Err(Error::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send this form as application/x-www-form-urlencoded.",
+        )
+        .into_response());
+    };
+    read(&bytes, messages.as_ref())
+        .map(Form)
+        .map_err(|invalid| Error::from(invalid).into_response())
 }
 
 /// What an action's body extractor reads: `T` for `Form<T>`. `#[action(client = ...)]` checks an
@@ -98,35 +116,33 @@ pub const fn same_name(a: &str, b: &str) -> bool {
     true
 }
 
-/// Read `bytes` into `T`, or say which field did not fit.
-fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Invalid> {
+/// Read `bytes` into `T`, or say what did not fit: a field by name, or the form itself.
+pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, (Option<String>, Problem)> {
     let deserializer = serde_urlencoded::Deserializer::new(form_urlencoded::parse(bytes));
     serde_path_to_error::deserialize(deserializer).map_err(|error| {
         let message = error.inner().to_string();
         let path = error.path().to_string();
         tracing::debug!(field = %path, error = %message, "a form did not fit its type");
-        describe(&path, &message)
+        explain(&path, &message)
     })
 }
 
-/// The [`Invalid`] for a serde error `message` at `path` (`.` for the form itself).
-fn describe(path: &str, message: &str) -> Invalid {
+/// What a serde error `message` at `path` (`.` for the form itself) says about the form.
+fn explain(path: &str, message: &str) -> (Option<String>, Problem) {
     if let Some(field) = message
         .strip_prefix("missing field `")
         .and_then(|rest| rest.split_once('`'))
         .map(|(field, _)| field)
     {
-        return Invalid::field(field.to_owned(), "Fill in this field.");
+        return (Some(field.to_owned()), Problem::Required);
     }
     if message.starts_with("unknown field `") {
-        return Invalid::message(
-            "The form sent a field this page does not expect. Reload the page and try again.",
-        );
+        return (None, Problem::UnknownField);
     }
     if !path.is_empty() && path != "." {
-        return Invalid::field(path.to_owned(), "Enter a valid value.");
+        return (Some(path.to_owned()), Problem::Unreadable);
     }
-    Invalid::message("The form could not be read. Check what you typed and send it again.")
+    (None, Problem::Malformed)
 }
 
 #[cfg(test)]
@@ -174,29 +190,25 @@ mod tests {
 
     #[test]
     fn a_missing_field_is_an_error_on_that_field() {
-        let invalid = parse::<Booking>(b"nights=3").unwrap_err();
-        assert_eq!(invalid.error("name"), Some("Fill in this field."));
+        let (field, problem) = parse::<Booking>(b"nights=3").unwrap_err();
+        assert_eq!(field.as_deref(), Some("name"));
+        assert_eq!(problem, Problem::Required);
     }
 
     #[test]
     fn a_value_of_the_wrong_type_is_an_error_on_that_field() {
-        let invalid = parse::<Booking>(b"name=Ada&nights=two").unwrap_err();
-        assert_eq!(invalid.error("nights"), Some("Enter a valid value."));
-        let invalid = parse::<Booking>(b"name=Ada&nights=300").unwrap_err();
-        assert_eq!(invalid.error("nights"), Some("Enter a valid value."));
+        for body in [&b"name=Ada&nights=two"[..], b"name=Ada&nights=300"] {
+            let (field, problem) = parse::<Booking>(body).unwrap_err();
+            assert_eq!(field.as_deref(), Some("nights"));
+            assert_eq!(problem, Problem::Unreadable);
+        }
     }
 
     #[test]
     fn an_unexpected_field_is_a_message_about_the_form() {
-        let invalid = parse::<Strict>(b"name=Ada&admin=1").unwrap_err();
-        assert_eq!(invalid.field_errors().count(), 0);
-        assert!(
-            invalid
-                .messages()
-                .next()
-                .unwrap()
-                .contains("does not expect")
-        );
+        let (field, problem) = parse::<Strict>(b"name=Ada&admin=1").unwrap_err();
+        assert_eq!(field, None);
+        assert_eq!(problem, Problem::UnknownField);
     }
 
     async fn extract(request: axum::http::Request<Body>) -> Result<Form<Booking>, Response> {

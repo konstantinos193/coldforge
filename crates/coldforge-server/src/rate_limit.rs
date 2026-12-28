@@ -167,9 +167,14 @@ pub(crate) async fn layer(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// The middleware on every `route.rs` handler: limit it per client when `serve()` was told to.
+/// The middleware on every `route.rs` handler: refuse prefetches, and limit it per client when
+/// `serve()` was told to.
 #[doc(hidden)]
 pub async fn handler_layer(request: Request, next: Next) -> Response {
+    // A handler is not a page: it must not run because a visitor hovered a link to it.
+    if crate::links::is_speculative(request.headers()) {
+        return crate::links::refuse();
+    }
     if let Some(limiter) = request
         .extensions()
         .get::<Limiters>()

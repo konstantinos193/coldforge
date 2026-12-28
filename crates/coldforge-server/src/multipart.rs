@@ -52,7 +52,9 @@ pub(crate) fn upload_limit(extensions: &axum::http::Extensions) -> usize {
 /// Coldforge's own fields (the CSRF token and the form's page) are skipped, so the action sees
 /// only what the form's inputs sent. An upload may be at most [`UPLOAD_LIMIT`] bytes (10 MiB)
 /// unless `max_upload_bytes` in `coldforge.toml` says otherwise; a larger one is refused with
-/// `413` before the action runs.
+/// `413` before the action runs. One action can have its own limit, higher or lower:
+/// `#[action(upload = "50MB")]`. A large upload waits in a temporary file, not in memory, and
+/// `chunk()` reads it piece by piece.
 ///
 /// Fields arrive in the order of the form. Text fields are kept as old input, so an action that
 /// answers [`Invalid`](crate::Invalid) shows the form again with them filled in; file inputs never

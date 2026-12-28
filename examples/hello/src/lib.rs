@@ -23,37 +23,22 @@ pub struct BookingRequest {
 }
 
 impl AppState {
-    /// Check every field of a booking form, and report every problem at once.
+    /// What only the app knows about a booking form: whether the room exists. The form's own
+    /// rules are on [`BookingForm`], and were checked before the action ran.
     ///
     /// # Errors
     ///
-    /// The field errors, when any field is wrong.
+    /// The room does not exist, or the nights are not a number.
     pub fn check_booking(&self, form: &BookingForm) -> Result<BookingRequest, Invalid> {
-        let mut invalid = Invalid::new();
-        let name = form.name.trim();
-        if name.is_empty() {
-            invalid.add("name", "Tell us your name");
-        }
-        let nights = form
-            .nights
-            .trim()
-            .parse::<u8>()
-            .ok()
-            .filter(|nights| (1..=14).contains(nights));
-        if nights.is_none() {
-            invalid.add("nights", "Choose from 1 to 14 nights");
-        }
         if !self.rooms.iter().any(|room| room.id == form.room) {
-            invalid.add_message("That room does not exist");
+            return Err(Invalid::message("That room does not exist"));
         }
-        match nights {
-            Some(nights) if invalid.is_empty() => Ok(BookingRequest {
-                room: form.room,
-                name: name.to_owned(),
-                nights,
-            }),
-            _ => Err(invalid),
-        }
+        let nights = form.nights.trim().parse();
+        Ok(BookingRequest {
+            room: form.room,
+            name: form.name.trim().to_owned(),
+            nights: nights.map_err(|_| Invalid::field("nights", "Enter a number"))?,
+        })
     }
 }
 

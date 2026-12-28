@@ -328,6 +328,7 @@ dependencies = [
  "coldforge-markup",
  "proc-macro2",
  "quote",
+ "regex-lite",
  "sha2",
  "syn 3.0.11",
 ]
@@ -403,6 +404,7 @@ dependencies = [
  "multer",
  "percent-encoding",
  "redis",
+ "regex-lite",
  "rustls",
  "serde",
  "serde_json",
@@ -1401,6 +1403,12 @@ dependencies = [
  "url",
  "xxhash-rust",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "ring"

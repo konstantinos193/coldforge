@@ -40,9 +40,9 @@ async fn page(
         <ActionForm action={request_booking}>
             {form.message().map(|message| view! { <p class="error">{message}</p> })}
             <input type="hidden" name="room" value={id} />
-            <label>"Name " <input name="name" value={form.old("name")} aria-invalid={form.error("name").map(|_| "true")} /></label>
+            <label>"Name " <input {..form.input("name")} /></label>
             {form.error("name").map(|error| view! { <p class="error">{error}</p> })}
-            <label>"Nights " <input name="nights" inputmode="numeric" value={form.old("nights")} aria-invalid={form.error("nights").map(|_| "true")} /></label>
+            <label>"Nights " <input {..form.input("nights")} /></label>
             {form.error("nights").map(|error| view! { <p class="error">{error}</p> })}
             <button>"Ask"</button>
         </ActionForm>

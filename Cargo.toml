@@ -59,7 +59,9 @@ quote = "1.0.47"
 rstml = "0.13.1"
 syn = { version = "3.0.11", features = ["full"] }
 
-# Tests
+# `#[validate(pattern = "..")]`: no dependencies, and linear time whatever the input.
+regex-lite = "=0.1.9"
+# Uploads on disk, and tests
 tempfile = "3.27.0"
 
 [workspace.lints.rust]

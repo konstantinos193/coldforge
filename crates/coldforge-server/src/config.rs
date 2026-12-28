@@ -18,6 +18,7 @@ pub struct ServerConfig {
     pub(crate) max_upload_bytes: usize,
     pub(crate) rate_limits: crate::rate_limit::RateLimits,
     pub(crate) streaming: StreamOrder,
+    pub(crate) links: crate::links::Links,
 }
 
 /// How a page's `<Await>` blocks are sent.
@@ -76,6 +77,16 @@ struct ConfigFile {
     #[serde(rename = "js")]
     _js: FileJs,
     rate_limit: FileRateLimit,
+    links: FileLinks,
+}
+
+/// `[links]`: prefetching and page transitions.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileLinks {
+    prefetch: crate::links::Prefetch,
+    exclude: Vec<String>,
+    transitions: bool,
 }
 
 /// `[js]`: build settings for npm components, checked here only so a typo is still an error.
@@ -167,14 +178,10 @@ impl ServerConfig {
                 ));
             }
         };
-        Self::resolve(file.server, file.rate_limit, |name| {
-            match std::env::var(name) {
-                Ok(value) => Ok(Some(value)),
-                Err(std::env::VarError::NotPresent) => Ok(None),
-                Err(std::env::VarError::NotUnicode(_)) => {
-                    Err(invalid(format!("{name} must be UTF-8")))
-                }
-            }
+        Self::resolve(file, |name| match std::env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => Err(invalid(format!("{name} must be UTF-8"))),
         })
     }
 
@@ -191,10 +198,15 @@ impl ServerConfig {
     }
 
     fn resolve(
-        file: FileServer,
-        rate_limit: FileRateLimit,
+        file: ConfigFile,
         env: impl Fn(&str) -> io::Result<Option<String>>,
     ) -> io::Result<Self> {
+        let ConfigFile {
+            server: file,
+            rate_limit,
+            links,
+            ..
+        } = file;
         let host = env("HOST")?.unwrap_or(file.host);
         let host = host.trim();
         let ip = host
@@ -227,7 +239,13 @@ impl ServerConfig {
             )?,
         };
         let streaming = override_value(&env, "COLDFORGE_STREAMING", file.streaming)?;
+        let links = crate::links::Links::new(
+            override_value(&env, "COLDFORGE_PREFETCH", links.prefetch)?,
+            &links.exclude,
+            override_value(&env, "COLDFORGE_PAGE_TRANSITIONS", links.transitions)?,
+        )?;
         Ok(Self {
+            links,
             address: SocketAddr::new(ip, port),
             rate_limits,
             streaming,
@@ -317,7 +335,7 @@ mod tests {
     fn environment_overrides_file_and_unspecified_settings_keep_defaults() {
         let file =
             toml::from_str::<ConfigFile>("[server]\nport = 9000\nmode = 'production'").unwrap();
-        let config = ServerConfig::resolve(file.server, FileRateLimit::default(), |name| {
+        let config = ServerConfig::resolve(file, |name| {
             Ok(match name {
                 "HOST" => Some("::1".to_owned()),
                 "PORT" => Some("8080".to_owned()),
@@ -338,22 +356,21 @@ mod tests {
 max_upload_bytes = 1048576",
         )
         .unwrap();
-        let config =
-            ServerConfig::resolve(file.server, FileRateLimit::default(), |_| Ok(None)).unwrap();
+        let config = ServerConfig::resolve(file, |_| Ok(None)).unwrap();
         assert_eq!(config.max_upload_bytes, 1_048_576);
         let file = toml::from_str::<ConfigFile>(
             "[server]
 max_upload_bytes = 1048576",
         )
         .unwrap();
-        let config = ServerConfig::resolve(file.server, FileRateLimit::default(), |name| {
+        let config = ServerConfig::resolve(file, |name| {
             Ok((name == "COLDFORGE_MAX_UPLOAD_BYTES").then(|| "52428800".to_owned()))
         })
         .unwrap();
         assert_eq!(config.max_upload_bytes, 50 * 1024 * 1024);
         for value in ["0", "-1", "ten"] {
             assert!(
-                ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |name| {
+                ServerConfig::resolve(ConfigFile::default(), |name| {
                     Ok((name == "COLDFORGE_MAX_UPLOAD_BYTES").then(|| value.to_owned()))
                 })
                 .is_err(),
@@ -397,11 +414,7 @@ budget_kb = 150",
 
     #[test]
     fn rate_limits_come_from_the_file_or_the_environment() {
-        let defaults =
-            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |_| {
-                Ok(None)
-            })
-            .unwrap();
+        let defaults = ServerConfig::resolve(ConfigFile::default(), |_| Ok(None)).unwrap();
         let actions = defaults.rate_limits.actions.unwrap();
         assert_eq!(actions.burst, crate::rate_limit::BURST);
         assert!(
@@ -416,25 +429,24 @@ handler_burst = 50
 handler_per_second = 5.0",
         )
         .unwrap();
-        let config = ServerConfig::resolve(file.server, file.rate_limit, |_| Ok(None)).unwrap();
+        let config = ServerConfig::resolve(file, |_| Ok(None)).unwrap();
         assert!(config.rate_limits.actions.is_none(), "a burst of 0 is off");
         let handlers = config.rate_limits.handlers.unwrap();
         assert_eq!((handlers.burst, handlers.per_second), (50.0, 5.0));
 
-        let config =
-            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |name| {
-                Ok(match name {
-                    "COLDFORGE_HANDLER_BURST" => Some("10".to_owned()),
-                    "COLDFORGE_ACTION_PER_SECOND" => Some("0.5".to_owned()),
-                    _ => None,
-                })
+        let config = ServerConfig::resolve(ConfigFile::default(), |name| {
+            Ok(match name {
+                "COLDFORGE_HANDLER_BURST" => Some("10".to_owned()),
+                "COLDFORGE_ACTION_PER_SECOND" => Some("0.5".to_owned()),
+                _ => None,
             })
-            .unwrap();
+        })
+        .unwrap();
         assert_eq!(config.rate_limits.handlers.unwrap().burst, 10.0);
         assert_eq!(config.rate_limits.actions.unwrap().per_second, 0.5);
         for value in ["0", "-1", "inf", "NaN"] {
             assert!(
-                ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |name| {
+                ServerConfig::resolve(ConfigFile::default(), |name| {
                     Ok((name == "COLDFORGE_ACTION_PER_SECOND").then(|| value.to_owned()))
                 })
                 .is_err(),
@@ -446,21 +458,15 @@ handler_per_second = 5.0",
 
     #[test]
     fn streaming_order_comes_from_the_file_or_the_environment() {
-        let defaults =
-            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |_| {
-                Ok(None)
-            })
-            .unwrap();
+        let defaults = ServerConfig::resolve(ConfigFile::default(), |_| Ok(None)).unwrap();
         assert_eq!(defaults.streaming, StreamOrder::OutOfOrder);
         let file = toml::from_str::<ConfigFile>("[server]\nstreaming = \"in-order\"").unwrap();
-        let config =
-            ServerConfig::resolve(file.server, FileRateLimit::default(), |_| Ok(None)).unwrap();
+        let config = ServerConfig::resolve(file, |_| Ok(None)).unwrap();
         assert_eq!(config.streaming, StreamOrder::InOrder);
-        let config =
-            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |name| {
-                Ok((name == "COLDFORGE_STREAMING").then(|| "in-order".to_owned()))
-            })
-            .unwrap();
+        let config = ServerConfig::resolve(ConfigFile::default(), |name| {
+            Ok((name == "COLDFORGE_STREAMING").then(|| "in-order".to_owned()))
+        })
+        .unwrap();
         assert_eq!(config.streaming, StreamOrder::InOrder);
         assert!(toml::from_str::<ConfigFile>("[server]\nstreaming = \"sideways\"").is_err());
     }
@@ -470,7 +476,7 @@ handler_per_second = 5.0",
         assert!(toml::from_str::<ConfigFile>("[server]\nprot = 42").is_err());
         assert!(toml::from_str::<ConfigFile>("[server]\nmode = 'staging'").is_err());
         assert!(
-            ServerConfig::resolve(FileServer::default(), FileRateLimit::default(), |name| {
+            ServerConfig::resolve(ConfigFile::default(), |name| {
                 Ok((name == "COLDFORGE_SHUTDOWN_TIMEOUT").then(|| "0".to_owned()))
             })
             .is_err()

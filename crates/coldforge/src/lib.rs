@@ -36,9 +36,9 @@ pub use {
     coldforge_macros::{action, asset, layout, page},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
-        FormState, IntoSegment, Invalid, JsIsland, JsIslandProps, MemoryStore, Multipart,
-        PageError, Redirect, Result, ServerConfig, Session, SessionStore, Sessions, StoreFuture,
-        multipart, serve,
+        FormMessages, FormState, IntoSegment, Invalid, JsIsland, JsIslandProps, MemoryStore,
+        Multipart, PageError, Problem, Redirect, Result, ServerConfig, Session, SessionStore,
+        Sessions, StoreFuture, multipart, serve,
     },
     coldforge_view::{Await, AwaitProps, Awaitable, Head, HeadProps, Metadata},
 };
@@ -70,8 +70,10 @@ pub use coldforge_server::RedisStore;
 
 #[cfg(any(feature = "runtime", feature = "island"))]
 pub use {
-    coldforge_macros::{component, view},
-    coldforge_view::{AttributeValue, Attributes, Html, HtmlWriter, Render, SpreadAttributes},
+    coldforge_macros::{Validate, component, view},
+    coldforge_view::{
+        AttributeValue, Attributes, Html, HtmlWriter, Render, SpreadAttributes, Validate,
+    },
 };
 
 /// What `view!` returns: rendered HTML on the server.
@@ -97,7 +99,7 @@ pub use {
 /// Everything a page, layout, action, component or island usually needs.
 #[cfg(any(feature = "runtime", feature = "island"))]
 pub mod prelude {
-    pub use crate::{AttributeValue, Attributes, Html, Render, View, component, view};
+    pub use crate::{AttributeValue, Attributes, Html, Render, Validate, View, component, view};
     #[cfg(feature = "island")]
     pub use crate::{
         CallError, Event, Memo, ServerAction, Signal, each, each_item, effect, form_value, island,
@@ -153,11 +155,11 @@ pub mod __private {
         coldforge_server::{
             Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
             IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer, PageError,
-            ParamsFn, ParamsFuture, Rendering, StaticAsset, Stylesheets, UrlPattern,
-            answer_prerender, assert_mounted, extract_metadata, fallback_response,
-            finish_loading_page, finish_page, http_layers, limit_handler, respond,
-            respond_with_metadata, run_action, same_name, static_params, static_response, tower,
-            trace_routes,
+            ParamsFn, ParamsFuture, Probe, Rendering, StaticAsset, Stylesheets, UrlPattern,
+            WithRules, WithoutRules, answer_prerender, assert_mounted, extract_metadata,
+            fallback_response, finish_loading_page, finish_page, http_layers, limit_handler,
+            respond, respond_with_metadata, run_action, same_name, static_params, static_response,
+            tower, trace_routes,
         },
         tokio,
     };

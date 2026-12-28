@@ -13,6 +13,8 @@
 //! | `Permissions-Policy` | camera, microphone, geolocation, payment, USB off | an injected frame asking for them |
 //! | `Strict-Transport-Security` (HTTPS only) | `max-age=63072000` | downgrade to HTTP on later visits |
 //!
+//! HTML also names the prefetch rules in `Speculation-Rules` (see `links`), which stop nothing.
+//!
 //! The policy allows scripts from the site itself and inline ones carrying the response's
 //! [`CspNonce`]. Inline `style="..."` attributes stay allowed (they cannot run code); `<style>`
 //! elements need the nonce. Islands' WebAssembly is allowed to compile (`'wasm-unsafe-eval'`).
@@ -86,7 +88,11 @@ pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(nonce.clone());
     }
     let https = crate::submit::is_https(request.uri(), request.headers(), request.extensions());
+    let links = crate::links::Links::of(request.extensions());
     let mut response = next.run(request).await;
+    if is_html(response.headers()) {
+        links.announce(response.headers_mut());
+    }
     apply(
         response.headers_mut(),
         nonce.as_ref(),

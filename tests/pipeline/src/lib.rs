@@ -78,6 +78,45 @@ impl Default for AppState {
     }
 }
 
+/// What `/signin` posts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignIn {
+    /// Shown again when the post fails.
+    pub email: String,
+    /// Never shown again, and never kept.
+    pub password: String,
+}
+
+/// What `/join` posts. Its rules are stated once, here.
+#[derive(Debug, Clone, Deserialize, coldforge::Validate)]
+#[serde(rename_all = "kebab-case")]
+pub struct Join {
+    /// Who joins.
+    #[validate(required, message = "Tell us your name")]
+    pub full_name: String,
+    /// Where to write.
+    #[validate(required, email)]
+    pub email: String,
+    /// Never shown again.
+    #[validate(length(min = 12))]
+    pub password: String,
+    /// How many people.
+    #[validate(range(min = 1, max = 8))]
+    pub guests: u8,
+    /// A code, if they have one.
+    #[validate(pattern = "[A-Z]{3}[0-9]{2}", custom = known_code)]
+    pub code: Option<String>,
+}
+
+fn known_code(code: &Option<String>) -> Result<(), &'static str> {
+    if code.as_deref() == Some("OLD99") {
+        Err("This code has expired")
+    } else {
+        Ok(())
+    }
+}
+
 /// The form `/guestbook` posts to its `sign` action. Unknown fields are refused, which proves the
 /// action never sees Coldforge's own `_cf_` fields.
 #[derive(Debug, Clone, Deserialize)]

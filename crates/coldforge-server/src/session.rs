@@ -87,6 +87,8 @@ struct Inner {
     retired: Option<String>,
     /// A CSRF token minted by [`Session::renew`], sent as a cookie when saving.
     csrf: Option<String>,
+    /// The page is fetched ahead of a click that may never come: it must not extend the session.
+    speculative: bool,
 }
 
 /// The visitor's session: typed values that last across requests, and flash messages that last
@@ -269,6 +271,16 @@ impl Session {
         std::mem::take(&mut inner.stored.flash)
     }
 
+    /// Something waits for the next page that is really shown: a flash message or a failed post.
+    fn has_waiting(&self) -> bool {
+        let inner = self.lock_quiet();
+        !inner.stored.flash.is_empty()
+            || inner
+                .stored
+                .data
+                .contains_key(crate::invalid::SUBMISSION_KEY)
+    }
+
     /// A page read or wrote the session.
     pub(crate) fn was_used(&self) -> bool {
         self.lock_quiet().used
@@ -311,6 +323,7 @@ impl Session {
                 stored_server_side,
                 retired: None,
                 csrf: None,
+                speculative: false,
             })),
         }
     }
@@ -454,7 +467,9 @@ fn decide(inner: &mut Inner, response: &mut Response, now: u64) -> Write {
     {
         response.headers_mut().append(header::SET_COOKIE, cookie);
     }
-    let renew = inner.from_cookie && inner.stored.exp.saturating_sub(now) < MAX_AGE_SECONDS / 2;
+    let renew = !inner.speculative
+        && inner.from_cookie
+        && inner.stored.exp.saturating_sub(now) < MAX_AGE_SECONDS / 2;
     if !inner.changed && !renew {
         return Write::Nothing;
     }
@@ -465,7 +480,9 @@ fn decide(inner: &mut Inner, response: &mut Response, now: u64) -> Write {
             Write::Nothing
         }
     } else {
-        inner.stored.exp = now.saturating_add(MAX_AGE_SECONDS);
+        if !(inner.speculative && inner.from_cookie) {
+            inner.stored.exp = now.saturating_add(MAX_AGE_SECONDS);
+        }
         Write::Seal
     }
 }
@@ -648,6 +665,13 @@ pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
             }
         },
     };
+    if crate::links::is_speculative(request.headers()) {
+        // Rendered now, the message would be used up on a page nobody may open.
+        if session.has_waiting() {
+            return crate::links::refuse();
+        }
+        session.lock_quiet().speculative = true;
+    }
     request.extensions_mut().insert(session.clone());
     // The page a failed post was sent back to: it shows the post's errors and input, as `422`.
     let restored = if request.method() == axum::http::Method::GET

@@ -33,6 +33,7 @@ mod headers;
 mod http;
 mod invalid;
 mod js_island;
+mod links;
 mod loading;
 mod metadata;
 pub mod multipart;
@@ -54,6 +55,8 @@ mod stream;
 mod submit;
 #[cfg(feature = "tls")]
 pub mod tls;
+mod upload;
+mod validate;
 
 pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
@@ -75,6 +78,7 @@ pub use session::{MemoryStore, Session, SessionStore, Sessions, StoreFuture};
 #[cfg(feature = "redis")]
 pub use shared::RedisStore;
 pub use submit::{FormContext, run_action};
+pub use validate::{FormMessages, Probe, Problem, WithRules, WithoutRules};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -261,6 +265,14 @@ pub trait Action: Copy + Send + Sync + 'static {
     const NAME: &'static str;
     /// Where it is mounted: `/_cf/action/` and a hash of [`NAME`](Action::NAME).
     const PATH: &'static str;
+    /// The largest upload it takes, from `#[action(upload = "..")]`. `None` is the app's limit.
+    #[doc(hidden)]
+    const UPLOAD_LIMIT: Option<usize> = None;
+    /// The rules of the form it reads, from `#[derive(Validate)]`.
+    #[doc(hidden)]
+    fn rules() -> &'static [coldforge_view::FieldRules] {
+        &[]
+    }
 }
 
 /// Marks an [`Action`] as mounted by the router generated from `app/`.
@@ -321,6 +333,11 @@ pub fn respond_with_metadata(
             all.stylesheet(*href)
         })
         .merge(metadata);
+    let metadata = if form.transitions() {
+        metadata.stylesheet(links::TRANSITIONS)
+    } else {
+        metadata
+    };
     let view = layouts
         .into_iter()
         .rev()
