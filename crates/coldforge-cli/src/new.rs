@@ -507,6 +507,8 @@ FROM gcr.io/distroless/cc-debian13:nonroot
 WORKDIR /app
 COPY --from=build /build/release/__NAME__ /app/server
 COPY --from=build /src/coldforge.toml /app/coldforge.toml
+# Behind a proxy, run with COLDFORGE_TRUSTED_PROXIES set to its address, or every visitor
+# shares one rate limit.
 ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]
@@ -529,6 +531,8 @@ COPY --from=build --chown=nonroot:nonroot /data /data
 # The database file lives in /data. Mount a volume there to keep it between containers:
 # docker run -v __NAME__-data:/data ...
 VOLUME /data
+# Behind a proxy, run with COLDFORGE_TRUSTED_PROXIES set to its address, or every visitor
+# shares one rate limit.
 ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production DATABASE_URL=sqlite:///data/app.db
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]
@@ -676,6 +680,7 @@ update the manifest to a container-visible path, or switch to the Git dependency
 
 Set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through your runtime's secret
 configuration. Use the same secret on each instance and terminate TLS at a reverse proxy.
+Set `COLDFORGE_TRUSTED_PROXIES` to the proxy's address, or every visitor shares one rate limit.
 The container defaults to production mode and port 8080. Point your liveness probe at
 `GET /_cf/health`. Add a separate readiness check if your app depends on external services.
 "#;

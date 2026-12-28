@@ -518,3 +518,44 @@ async fn sql_and_markup_in_a_field_stay_text() {
         assert!(!browser.is_signed_in().await);
     }
 }
+
+#[tokio::test]
+async fn one_visitor_cannot_have_the_app_write_to_everyone() {
+    let (state, _turn) = app().await;
+    let mut spammer = Browser::new(&state);
+    for n in 0..40 {
+        let email = format!("stranger{n}@example.com");
+        spammer
+            .submit("/sign-up", "Sign up", &[("email", &email)])
+            .await;
+    }
+    let sent = accounts::jobs(&state).run_due().await.unwrap();
+    assert!((1..=30).contains(&sent), "{sent} emails");
+}
+
+#[tokio::test]
+async fn a_refused_password_leaves_the_link_working_and_out_of_the_session() {
+    let (state, _turn) = app().await;
+    let mut browser = Browser::new(&state);
+    browser
+        .submit("/sign-up", "Sign up", &[("email", "short@example.com")])
+        .await;
+    let link = emailed_link(&state, "short@example.com").await;
+    // Fields named a secret are not kept with a form that failed.
+    let page = browser.get(&link).await;
+    assert!(
+        page.body.contains("name=\"link_secret\""),
+        "the link's secret is in a field that a session keeps: {}",
+        page.body
+    );
+    let refused = browser
+        .submit(&link, "Save password", &[("password", "short")])
+        .await;
+    let shown = browser.get(&refused.location).await;
+    assert!(shown.body.contains("role=\"alert\""), "{}", shown.body);
+    assert!(!browser.is_signed_in().await);
+    browser
+        .submit(&link, "Save password", &[("password", PASSWORD)])
+        .await;
+    assert!(browser.is_signed_in().await);
+}

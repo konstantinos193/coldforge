@@ -20,6 +20,12 @@ Production needs these, and does not start without them:
 | `COLDFORGE_MAIL_FROM` | `__NAME__ <hello@example.com>` |
 | `COLDFORGE_URL` | `https://example.com`, which links in emails start with |
 
+**Behind a proxy, also set `COLDFORGE_TRUSTED_PROXIES`** to its address, such as `127.0.0.1` or
+`172.16.0.0/12`. Without it every visitor seems to be the proxy: they share one limit on attempts,
+and a stranger can use up someone else's.
+
 Sessions live in an encrypted cookie for 14 days after they were last used. Signing out removes
 it from this browser; "Sign out everywhere", like a new password, ends every session of the account,
-copied ones too. The limits on attempts count in each instance of the app on its own.
+copied ones too. The limits on attempts (`Limits` in `src/accounts.rs`) count in each
+instance of the app on its own. An address has a limit of its own for tries from everywhere, so
+someone with many computers can keep its owner from signing in for a while, though not get in.

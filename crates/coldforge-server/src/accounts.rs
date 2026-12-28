@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
@@ -37,7 +38,7 @@ const NOBODY: &str = "$argon2id$v=19$m=19456,t=2,p=1$bm9ib2R5bm9ib2R5bm9ibw$3Jsm
 ///
 /// # Errors
 ///
-/// When the system has no randomness.
+/// When the system has no randomness, or too many passwords are waiting already: `503`.
 pub async fn hash_password(password: impl Into<String>) -> Result<String, Error> {
     let password = password.into();
     away(move || {
@@ -54,7 +55,7 @@ pub async fn hash_password(password: impl Into<String>) -> Result<String, Error>
 ///
 /// # Errors
 ///
-/// When `stored` is not such a hash.
+/// When `stored` is not such a hash, or too many passwords are waiting already: `503`.
 pub async fn check_password(
     password: impl Into<String>,
     stored: Option<&str>,
@@ -75,23 +76,58 @@ pub async fn check_password(
     .await
 }
 
-/// Run `work` on the threads for blocking work, as many at once as there are cores: each takes
-/// about 20 MB of memory, so a flood of sign-ins waits its turn.
+/// The most requests hashing or waiting to, whatever the machine: half of the requests production
+/// answers at once by default, so a flood of sign-ins leaves room for every other page.
+const MAX_QUEUE: usize = 32;
+
+/// Run `work` on the threads for blocking work, a few at a time.
 async fn away<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    static TURNS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    let turns = TURNS.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        Arc::new(Semaphore::new(cores))
-    });
-    let turn = Arc::clone(turns).acquire_owned().await?;
-    tokio::task::spawn_blocking(move || {
-        // Held by the work itself: a visitor who leaves does not free it early.
-        let _turn = turn;
-        work()
-    })
-    .await?
+    static TURNS: OnceLock<Turns> = OnceLock::new();
+    TURNS
+        .get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            Turns::new(cores.min(MAX_QUEUE), (cores * 4).min(MAX_QUEUE))
+        })
+        .run(work)
+        .await
+}
+
+/// Lets as many passwords be hashed at once as there are cores, since each takes about 20 MB of
+/// memory, and a few more wait. The rest are refused: every one that waits holds a request open.
+struct Turns {
+    running: Arc<Semaphore>,
+    queue: Arc<Semaphore>,
+}
+
+impl Turns {
+    /// `queue` counts the running ones too.
+    fn new(running: usize, queue: usize) -> Self {
+        Self {
+            running: Arc::new(Semaphore::new(running)),
+            queue: Arc::new(Semaphore::new(queue)),
+        }
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let Ok(place) = Arc::clone(&self.queue).try_acquire_owned() else {
+            return Err(Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too many people are signing in right now. Try again in a moment.",
+            ));
+        };
+        let turn = Arc::clone(&self.running).acquire_owned().await?;
+        tokio::task::spawn_blocking(move || {
+            // Held by the work itself: a visitor who leaves does not free them early.
+            let _held = (place, turn);
+            work()
+        })
+        .await?
+    }
 }
 
 /// A secret for a link in an email, such as "choose a new password".
@@ -194,6 +230,16 @@ impl Attempts {
         self.take(account, &client)
     }
 
+    /// Count a try by this visitor, whatever the account: against someone who goes through many
+    /// addresses, such as to have your app send them all an email.
+    ///
+    /// # Errors
+    ///
+    /// As [`check`](Self::check).
+    pub fn check_client(&self, client: ClientIp) -> Result<(), Invalid> {
+        self.check_from("", client)
+    }
+
     fn take(&self, account: &str, client: &str) -> Result<(), Invalid> {
         // Hashed, so what someone typed takes the same little memory however long it is.
         let mut hash = Sha256::new();
@@ -245,6 +291,41 @@ mod tests {
         assert_eq!(settings(&real), settings(NOBODY));
         assert_eq!(real.len(), NOBODY.len());
         assert!(!check_password("anything", None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_passwords_is_refused_and_not_queued() {
+        let turns = Arc::new(Turns::new(1, 2));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn({
+            let turns = Arc::clone(&turns);
+            async move { turns.run(move || Ok(wait.recv().is_ok())).await }
+        });
+        let second = tokio::spawn({
+            let turns = Arc::clone(&turns);
+            async move { turns.run(|| Ok(true)).await }
+        });
+        while turns.queue.available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+        let refused = turns.run(|| Ok(true)).await.unwrap_err();
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // The two that got in are served, and then there is room again.
+        go.send(()).unwrap();
+        assert!(first.await.unwrap().unwrap());
+        assert!(second.await.unwrap().unwrap());
+        assert!(turns.run(|| Ok(true)).await.unwrap());
+    }
+
+    #[test]
+    fn a_visitor_is_limited_across_accounts() {
+        let one = ClientIp("198.51.100.1".parse().ok());
+        let two = ClientIp("198.51.100.2".parse().ok());
+        let attempts = Attempts::new(2, Duration::from_secs(600));
+        attempts.check_client(one).unwrap();
+        attempts.check_client(one).unwrap();
+        assert!(attempts.check_client(one).is_err());
+        attempts.check_client(two).unwrap();
     }
 
     #[test]

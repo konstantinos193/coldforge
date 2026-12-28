@@ -83,13 +83,15 @@ impl OptionalFromRequestParts<AppState> for User {
 }
 
 /// How often signing in and asking for a link may be tried: a few times for one visitor and
-/// address, and more for an address from everywhere, since anyone can use those up.
+/// address, and more for an address from everywhere, since anyone can use those up. One visitor
+/// also gets few links in all, or they could have the app write to any number of strangers.
 #[derive(Clone, Debug)]
 pub struct Limits {
     sign_in: Attempts,
     sign_in_from: Attempts,
     link: Attempts,
     link_from: Attempts,
+    links_from: Attempts,
 }
 
 impl Default for Limits {
@@ -99,6 +101,7 @@ impl Default for Limits {
             sign_in_from: Attempts::new(10, HOUR / 4),
             link: Attempts::new(20, HOUR),
             link_from: Attempts::new(5, HOUR),
+            links_from: Attempts::new(30, HOUR),
         }
     }
 }
@@ -171,6 +174,7 @@ pub async fn ask_for_link(
     reason: Reason,
 ) -> Result<()> {
     let email = normal(email);
+    state.limits.links_from.check_client(client)?;
     state.limits.link_from.check_from(&email, client)?;
     state.limits.link.check(&email)?;
     jobs::enqueue(&state.db, &SendLink { email, reason }).await

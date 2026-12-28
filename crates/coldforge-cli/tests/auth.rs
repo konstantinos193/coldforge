@@ -56,7 +56,7 @@ fn attack(database: &str, url: Option<&str>) {
         run(&project, "schema", Some(url));
     }
     let output = run(&project, "attacks", url);
-    assert!(output.contains("11 passed"), "{output}");
+    assert!(output.contains("13 passed"), "{output}");
 }
 
 /// Run one test file of the project, which has to pass.

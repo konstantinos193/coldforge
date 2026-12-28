@@ -428,6 +428,7 @@ mod tests {
             "user[password]",
             "pass_word",
             "client_secret",
+            "link_secret",
             "pin",
             "cardPin",
             "otp",

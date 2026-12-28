@@ -25,7 +25,8 @@ async fn page(
         <p>"For " <strong>{email.clone()}</strong></p>
         <ActionForm action={choose_password}>
             {form.message().map(|message| view! { <p role="alert">{message}</p> })}
-            <input type="hidden" name="token" value={token} />
+            // Named a secret, so a form sent back with an error does not keep it in the session.
+            <input type="hidden" name="link_secret" value={token} />
             // For password managers, which save the two together.
             <input type="hidden" name="email" autocomplete="username" value={email} />
             <label>"Password" <input type="password" autocomplete="new-password" {..form.input("password")} /></label>
@@ -37,7 +38,7 @@ async fn page(
 
 #[derive(serde::Deserialize, Validate)]
 struct ChoosePassword {
-    token: String,
+    link_secret: String,
     #[validate(required, length(min = 10, max = 200))]
     password: String,
 }
@@ -48,6 +49,6 @@ async fn choose_password(
     session: Session,
     Form(form): Form<ChoosePassword>,
 ) -> Result<Redirect> {
-    accounts::choose_password(&state, &session, &form.token, form.password).await?;
+    accounts::choose_password(&state, &session, &form.link_secret, form.password).await?;
     Ok(Redirect::to(Route::Account))
 }

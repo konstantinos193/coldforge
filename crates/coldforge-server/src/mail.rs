@@ -207,6 +207,11 @@ impl Mailer {
             if !missing.is_empty() {
                 return Err(Error::internal(missing));
             }
+            if !url.is_some_and(is_private_link) {
+                return Err(Error::internal(
+                    "`[server] url` (or COLDFORGE_URL) must start with https:// in production: links in emails can open an account",
+                ));
+            }
         }
         let url = match url {
             Some(url) => url.trim_end_matches('/').to_owned(),
@@ -397,6 +402,14 @@ fn transport(smtp: &str, url: &str) -> Result<AsyncSmtpTransport<Tokio1Executor>
     Ok(builder.build())
 }
 
+/// Whether nobody on the way can read a link that starts with `url`.
+fn is_private_link(url: &str) -> bool {
+    url.parse::<Uri>().is_ok_and(|url| {
+        url.scheme_str() == Some("https")
+            || (url.scheme_str() == Some("http") && url.host().is_some_and(is_loopback))
+    })
+}
+
 pub(crate) fn is_loopback(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
@@ -525,6 +538,12 @@ mod tests {
                 "from",
             ),
             (Some("smtps://m.example"), Some("a@b.example"), None, "url"),
+            (
+                Some("smtps://m.example"),
+                Some("a@b.example"),
+                Some("http://b.example"),
+                "https://",
+            ),
         ] {
             let error = Mailer::new(smtp, from, url, 3000, true, false).unwrap_err();
             assert!(error.to_string().contains(missing), "{error}");

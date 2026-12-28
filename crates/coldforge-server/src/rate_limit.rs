@@ -10,7 +10,7 @@
 //!
 //! Clients are told apart by [`ClientIp`](crate::ClientIp). IPv6 addresses count per `/64`, the
 //! block a single household or server usually gets, so rotating through it does not help. The
-//! table holds at most [`MAX_CLIENTS`] buckets; past that, full (idle) ones are dropped first.
+//! table holds at most [`MAX_CLIENTS`] buckets; past that, the fullest (idle) ones are dropped first.
 //!
 //! The limit lives in this process's memory: each instance of the app counts on its own.
 
@@ -108,14 +108,7 @@ impl<K: Eq + Hash> Limiter<K> {
             return Ok(());
         };
         if !buckets.contains_key(&key) && buckets.len() >= self.max_clients {
-            let (burst, per_second) = (self.burst, self.per_second);
-            buckets.retain(|_, bucket| refilled(*bucket, now, burst, per_second) < burst);
-            if buckets.len() >= self.max_clients {
-                // Every tracked client is mid-burst: a flood from very many addresses. Let this
-                // one through untracked rather than lock real visitors out.
-                tracing::warn!("rate limit table is full");
-                return Ok(());
-            }
+            self.make_room(&mut buckets, now);
         }
         let bucket = buckets.entry(key).or_insert(Bucket {
             tokens: self.burst,
@@ -135,6 +128,27 @@ impl<K: Eq + Hash> Limiter<K> {
             };
             Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
         }
+    }
+
+    /// Forget the idle keys, and at least a tenth of the table: those with the most tokens left,
+    /// so whoever used theirs up stays refused however many new keys a flood brings. A tenth at
+    /// a time keeps the walk over the table rare.
+    fn make_room(&self, buckets: &mut HashMap<K, Bucket>, now: Instant) {
+        let tokens = |bucket: &Bucket| refilled(*bucket, now, self.burst, self.per_second);
+        buckets.retain(|_, bucket| tokens(bucket) < self.burst);
+        let keep = self.max_clients - (self.max_clients / 10).max(1).min(self.max_clients);
+        let Some(mut extra) = buckets.len().checked_sub(keep).filter(|extra| *extra > 0) else {
+            return;
+        };
+        tracing::warn!("rate limit table is full: forgetting the clients that used the least");
+        let mut left: Vec<f64> = buckets.values().map(tokens).collect();
+        let (_, threshold, _) = left.select_nth_unstable_by(extra - 1, |a, b| b.total_cmp(a));
+        let threshold = *threshold;
+        buckets.retain(|_, bucket| {
+            let forget = extra > 0 && tokens(bucket) >= threshold;
+            extra -= usize::from(forget);
+            !forget
+        });
     }
 }
 
@@ -255,13 +269,35 @@ mod tests {
         let start = Instant::now();
         limiter.check(ip("192.0.2.1"), start).unwrap();
         limiter.check(ip("192.0.2.2"), start).unwrap();
-        // Both mid-burst, table full: a third is let through untracked.
+        // Both mid-burst, table full: a third takes the place of one of them.
         limiter.check(ip("192.0.2.3"), start).unwrap();
         assert_eq!(limiter.buckets.lock().unwrap().len(), 2);
         // Later both are idle again and make room.
         let later = start + Duration::from_secs(10);
-        limiter.check(ip("192.0.2.3"), later).unwrap();
+        limiter.check(ip("192.0.2.4"), later).unwrap();
         assert_eq!(limiter.buckets.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_flood_of_new_clients_is_counted_and_frees_nobody_who_is_refused() {
+        let limiter = Limiter::new(3.0, 0.001, 20);
+        let now = Instant::now();
+        let guesser = ip("192.0.2.1");
+        for _ in 0..3 {
+            limiter.check(guesser, now).unwrap();
+        }
+        for n in 0..200 {
+            let other = ip(&format!("198.51.100.{n}"));
+            limiter.check(other, now).unwrap();
+            assert!(limiter.check(guesser, now).is_err(), "free after {n}");
+            assert!(limiter.buckets.lock().unwrap().len() <= 20);
+        }
+        // The newest are counted too, which they were not while the table was full.
+        let last = ip("203.0.113.1");
+        for _ in 0..3 {
+            limiter.check(last, now).unwrap();
+        }
+        assert!(limiter.check(last, now).is_err());
     }
 
     #[tokio::test]
