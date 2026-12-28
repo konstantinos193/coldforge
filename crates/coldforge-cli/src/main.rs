@@ -15,16 +15,17 @@ const USAGE: &str = "\
 Usage: coldforge <command> [arguments]
 
 Commands:
-  new <path> [--islands] [--js] [--db sqlite] [--git | --coldforge-path <dir>]
+  new <path> [--islands] [--js] [--db sqlite|postgres [--auth]] [--git | --coldforge-path <dir>]
                                        Create a project. It depends on Coldforge from crates.io,
                                        at this command's version; with --git, on the GitHub
                                        repository; with --coldforge-path, on a local checkout's
                                        crates/coldforge folder. --islands adds an islands/
                                        crate with a counter that runs in the browser, and --js
                                        a package.json with Preact and esbuild and a component
-                                       mounted with <JsIsland>. With --db sqlite, the project
-                                       also has sqlx, a migrations/ folder and the connection
-                                       pool in application state.
+                                       mounted with <JsIsland>. With --db, the project also
+                                       has sqlx, a migrations/ folder and the connection pool
+                                       in application state, and with --auth pages to sign up,
+                                       sign in and reset a password.
   dev [dir] [--bin <name>]             Run the app, rebuild when a file changes, and reload the
                                        browser.
   build [dir] [--bin <name>] [--prerender <out>]
@@ -39,14 +40,17 @@ default 127.0.0.1:3000. With several binaries, --bin names the server; without i
 package's `default-run` does. Run `coldforge <command> --help` for one command.";
 
 const NEW_USAGE: &str =
-    "Usage: coldforge new <path> [--islands] [--js] [--db sqlite] [--git | --coldforge-path <dir>]
+    "Usage: coldforge new <path> [--islands] [--js] [--db sqlite|postgres [--auth]] [--git | --coldforge-path <dir>]
 
 Create a project in <path>, named after its last folder. It depends on Coldforge from
 crates.io at this command's version; with --git, on the GitHub repository; with
 --coldforge-path, on a local checkout's crates/coldforge folder (not both).
   --islands     add an islands/ crate with a counter that runs in the browser
   --js          add a package.json (Preact, esbuild) and a component mounted with <JsIsland>
-  --db sqlite   add sqlx, a migrations/ folder and the connection pool in application state";
+  --db <name>   add sqlx, a migrations/ folder and the connection pool in application state;
+                <name> is sqlite or postgres
+  --auth        add accounts kept in that database: sign up with a confirmed email address, sign
+                in and out, reset a password, and a folder only for people signed in";
 
 const DEV_USAGE: &str = "Usage: coldforge dev [dir] [--bin <name>]
 
@@ -248,7 +252,7 @@ fn release(project: &Path, bin: Option<&str>) -> Result<PathBuf, String> {
 }
 
 fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "Usage: coldforge new <path> [--islands] [--js] [--db sqlite] [--git | --coldforge-path <dir>]";
+    const USAGE: &str = "Usage: coldforge new <path> [--islands] [--js] [--db sqlite|postgres [--auth]] [--git | --coldforge-path <dir>]";
     const BOTH: &str = "--git and --coldforge-path each choose where Coldforge comes from; \
                         pass only one of them, once";
     let mut path = None;
@@ -256,12 +260,15 @@ fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
     let mut template = new::Template::Basic;
     let mut database = None;
     let mut js = false;
+    let mut auth = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--islands" {
             template = new::Template::Islands;
         } else if arg == "--js" {
             js = true;
+        } else if arg == "--auth" {
+            auth = true;
         } else if arg == "--git" {
             if source.replace(new::Source::Git).is_some() {
                 return Err(BOTH.to_owned());
@@ -285,7 +292,7 @@ fn new_project(args: &[OsString]) -> Result<ExitCode, String> {
     }
     let path = path.ok_or(USAGE)?;
     let source = source.unwrap_or(new::Source::Registry);
-    new::create(&path, &source, template, database, js)?;
+    new::create(&path, &source, template, database, auth, js)?;
     let wasm = match template {
         new::Template::Basic => "",
         new::Template::Islands => {

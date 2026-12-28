@@ -135,6 +135,65 @@ fn new_with_sqlite_compiles_as_generated() {
 }
 
 #[test]
+fn new_with_postgres_compiles_as_generated() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("notes-app");
+    let coldforge = coldforge_crate();
+    let path = coldforge.to_str().unwrap();
+    let output = new(&project, &["--db", "postgres", "--coldforge-path", path]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    for file in ["Cargo.toml", "README.md", "src/lib.rs", "app/page.rs"] {
+        assert!(!read(file).contains("__"), "{file}: {}", read(file));
+    }
+    assert!(read("src/lib.rs").contains("sqlx::PgPool"));
+    assert!(read("migrations/0001_create_notes.sql").contains("GENERATED"));
+    assert!(read("app/page.rs").contains(".bind(body)"));
+    // Nothing is kept in a file next to the app.
+    assert!(!read("Dockerfile").contains("VOLUME"));
+    assert!(!read(".gitignore").contains("/data"));
+    assert!(!project.join("src/accounts.rs").exists());
+
+    let target =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/coldforge-new-sqlite-test");
+    let check = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["check", "--quiet"])
+        .current_dir(&project)
+        .env("CARGO_TARGET_DIR", target)
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "the generated project does not compile:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn accounts_go_with_islands_and_npm_components() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("all");
+    let options = ["--db", "sqlite", "--auth", "--islands", "--js"];
+    assert!(new(&project, &options).status.success());
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap();
+    assert!(read("src/lib.rs").contains("pub mod accounts"));
+    assert!(read("app/layout.rs").contains("Route::Account"));
+    let manifest = read("Cargo.toml");
+    assert!(
+        manifest.contains(r#"features = ["accounts", "mail", "sqlite"]"#),
+        "{manifest}"
+    );
+    for file in ["Cargo.toml", "README.md", "src/main.rs", "coldforge.toml"] {
+        assert!(!read(file).contains("__"), "{file}: {}", read(file));
+    }
+}
+
+#[test]
 fn new_without_db_has_no_database_files() {
     let parent = tempfile::tempdir().unwrap();
     let project = parent.path().join("plain");
