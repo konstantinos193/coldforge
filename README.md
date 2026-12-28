@@ -25,6 +25,8 @@ cd my-app
 coldforge dev
 ```
 
+To install without compiling, take the file for your system from the [latest release](https://github.com/konstantinos193/coldforge/releases/latest) (Linux, Windows and macOS, with checksums), or run `cargo binstall coldforge-cli`.
+
 Open <http://127.0.0.1:3000>, edit `app/page.rs` and save: the page rebuilds and reloads, and a compiler error shows in the browser until you fix it.
 
 - `coldforge new my-app --islands` sets up a project with an islands crate and a counter on its home page.

@@ -1,0 +1,47 @@
+error: expected `required`, `email`, `length(min = .., max = ..)`, `range(min = .., max = ..)`, `pattern = ".."`, `custom = function` or `message = ".."`
+ --> tests/ui/fail/validate_rules.rs:5:16
+  |
+5 |     #[validate(requird)]
+  |                ^^^^^^^
+
+error: give `min`, `max` or both
+  --> tests/ui/fail/validate_rules.rs:11:16
+   |
+11 |     #[validate(length())]
+   |                ^^^^^^
+
+error: `max` is below `min`, so nothing would pass
+  --> tests/ui/fail/validate_rules.rs:17:38
+   |
+17 |     #[validate(range(min = 10, max = 2))]
+   |                                      ^
+
+error: a length is a whole number of characters
+  --> tests/ui/fail/validate_rules.rs:23:29
+   |
+23 |     #[validate(length(max = 2.5))]
+   |                             ^^^
+
+error: this pattern does not work: found unclosed character class
+  --> tests/ui/fail/validate_rules.rs:29:26
+   |
+29 |     #[validate(pattern = "[a-z")]
+   |                          ^^^^^^
+
+error: `message` replaces the message of a rule: add one next to it
+  --> tests/ui/fail/validate_rules.rs:35:26
+   |
+35 |     #[validate(message = "Tell us your name")]
+   |                          ^^^^^^^^^^^^^^^^^^^
+
+error: #[derive(Validate)] needs named fields: a form sends names
+  --> tests/ui/fail/validate_rules.rs:40:8
+   |
+40 | struct NoNames(String);
+   |        ^^^^^^^
+
+error: #[derive(Validate)] is for the struct a form is read into
+  --> tests/ui/fail/validate_rules.rs:43:6
+   |
+43 | enum NotAStruct {
+   |      ^^^^^^^^^^

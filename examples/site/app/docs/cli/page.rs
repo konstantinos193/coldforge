@@ -19,6 +19,15 @@ const TOC: &[(&str, &str)] = &[
 
 const INSTALL: &str = "cargo install coldforge-cli";
 
+/// Without compiling: one static file, from the GitHub release.
+const INSTALL_BINARY: &str = "# Linux: the finished command, into cargo's bin folder
+name=coldforge-x86_64-unknown-linux-musl
+curl -fsSL https://github.com/konstantinos193/coldforge/releases/latest/download/$name.tar.gz \\
+  | tar -xz --strip-components 1 -C ~/.cargo/bin $name/coldforge
+
+# Any system, with cargo-binstall
+cargo binstall coldforge-cli";
+
 const NEW: &str = "coldforge new my-app
 
 # Against a local checkout of Coldforge instead of GitHub:
@@ -72,6 +81,13 @@ fn page() -> View {
 
             <h2 id="install">"Install"</h2>
             <Code lang={Lang::Shell} file="Terminal" code={INSTALL} />
+            <p>
+                "That compiles it. Each "
+                <a href="https://github.com/konstantinos193/coldforge/releases">"release"</a>
+                " also has it ready to run for Linux, Windows and macOS, on Intel and ARM (Windows: "
+                "Intel only), with a " <code>".sha256"</code> " file next to each:"
+            </p>
+            <Code lang={Lang::Shell} file="Terminal" code={INSTALL_BINARY} />
 
             <h2 id="new">"coldforge new"</h2>
             <p>

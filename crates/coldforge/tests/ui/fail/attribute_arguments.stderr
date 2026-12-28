@@ -10,7 +10,7 @@ error: #[layout] takes no arguments: put `cache(...)` on the page
 6 | #[layout(cache)]
   |          ^^^^^
 
-error: #[action] takes only `client = path::TO_STUB`
+error: #[action] takes only `client = path::TO_STUB` and `upload = "50MB"`
  --> tests/ui/fail/attribute_arguments.rs:9:10
   |
 9 | #[action(cache)]
