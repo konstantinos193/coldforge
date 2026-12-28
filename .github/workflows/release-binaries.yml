@@ -42,8 +42,9 @@ jobs:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
+          # Not macos-latest: its queue can be so long that GitHub gives the job up unstarted.
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
     defaults:
       run:
         shell: bash
@@ -101,7 +102,9 @@ jobs:
   publish:
     name: Attach to the release
     needs: build
-    if: github.event_name != 'pull_request'
+    # One system that did not build keeps its file back, not everyone's. "Re-run failed jobs"
+    # adds it later.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
