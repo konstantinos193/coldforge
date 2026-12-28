@@ -145,7 +145,7 @@ jobs:
       COLDFORGE_SKIP_JS: 1
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: dtolnay/rust-toolchain@1.120
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
