@@ -60,6 +60,8 @@ pub struct IslandKinds {
     pub wasm: bool,
     /// npm components (`<JsIsland>`).
     pub js: bool,
+    /// `<Live>` blocks.
+    pub live: bool,
 }
 
 impl IslandKinds {
@@ -67,6 +69,7 @@ impl IslandKinds {
         match kind {
             IslandKind::Wasm => self.wasm = true,
             IslandKind::Js => self.js = true,
+            IslandKind::Live => self.live = true,
         }
     }
 }

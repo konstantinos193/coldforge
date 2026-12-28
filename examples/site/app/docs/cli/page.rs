@@ -19,13 +19,26 @@ const TOC: &[(&str, &str)] = &[
 
 const INSTALL: &str = "cargo install coldforge-cli";
 
+/// Without compiling: one static file, from the GitHub release.
+const INSTALL_BINARY: &str = "# Linux: the finished command, into cargo's bin folder
+name=coldforge-x86_64-unknown-linux-musl
+curl -fsSL https://github.com/konstantinos193/coldforge/releases/latest/download/$name.tar.gz \\
+  | tar -xz --strip-components 1 -C ~/.cargo/bin $name/coldforge
+
+# Any system, with cargo-binstall
+cargo binstall coldforge-cli";
+
 const NEW: &str = "coldforge new my-app
 
 # Against a local checkout of Coldforge instead of GitHub:
 coldforge new my-app --coldforge-path ../coldforge/crates/coldforge
 
-# With SQLite through sqlx:
-coldforge new my-app --db sqlite";
+# With a database through sqlx:
+coldforge new my-app --db sqlite
+coldforge new my-app --db postgres
+
+# And accounts: sign up, sign in, reset a password
+coldforge new my-app --db postgres --auth";
 
 const DEV: &str = "coldforge dev
 coldforge dev: watching app/, src/ and public/ in /home/me/my-app
@@ -68,6 +81,13 @@ fn page() -> View {
 
             <h2 id="install">"Install"</h2>
             <Code lang={Lang::Shell} file="Terminal" code={INSTALL} />
+            <p>
+                "That compiles it. Each "
+                <a href="https://github.com/konstantinos193/coldforge/releases">"release"</a>
+                " also has it ready to run for Linux, Windows and macOS, on Intel and ARM (Windows: "
+                "Intel only), with a " <code>".sha256"</code> " file next to each:"
+            </p>
+            <Code lang={Lang::Shell} file="Terminal" code={INSTALL_BINARY} />
 
             <h2 id="new">"coldforge new"</h2>
             <p>
@@ -82,7 +102,12 @@ fn page() -> View {
                 "connection pool in application state, a page that reads the table and an action "
                 "that writes to it. The database is the file " <code>"data/app.db"</code>
                 ", or the one named by " <code>"DATABASE_URL"</code> ". Queries are checked when "
-                "they run, so the project builds without a database."
+                "they run, so the project builds without a database. " <code>"--db postgres"</code>
+                " gives the same project for a PostgreSQL server."
+            </p>
+            <p>
+                <code>"--auth"</code> ", next to either, adds the pages, tables and emails for "
+                "accounts. See " <a href={Route::DocsAccounts}>"Accounts and guards"</a> "."
             </p>
             <Code lang={Lang::Shell} file="Terminal" code={NEW} />
 

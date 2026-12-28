@@ -98,6 +98,8 @@ try {
     const { context, page, problems } = await open({ viewport: { width: 900, height: 2000 } });
     await mounted(page);
     await page.evaluate(() => (window.cfMarker = 1));
+    // Past the browser's own checks, so the server answers with the errors.
+    await page.evaluate(() => (document.querySelector("form[data-cf-form]").noValidate = true));
     await page.click("form[data-cf-form] button");
     await page.waitForSelector("form[data-cf-form] .error");
     assert.equal(await page.evaluate(() => window.cfMarker), 1, "the page reloaded");

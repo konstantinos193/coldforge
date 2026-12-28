@@ -106,6 +106,16 @@ fn mac(key: &[u8; 32], nonce: &[u8]) -> Option<HmacSha256> {
     Some(mac)
 }
 
+/// A short name for `text` that says nothing about it, and that only this app's key gives.
+/// `purpose` keeps the names of one use apart from another's.
+pub(crate) fn label(purpose: &str, text: &str) -> Option<u64> {
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key()?).ok()?;
+    mac.update(purpose.as_bytes());
+    mac.update(text.as_bytes());
+    let tag = mac.finalize().into_bytes();
+    tag.first_chunk().map(|bytes| u64::from_be_bytes(*bytes))
+}
+
 /// A new signed token, or `None` without a key or randomness.
 pub(crate) fn mint() -> Option<String> {
     let key = key()?;

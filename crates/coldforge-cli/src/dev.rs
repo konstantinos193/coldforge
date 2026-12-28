@@ -380,8 +380,7 @@ pub async fn run(project: &Path, bin: Option<&str>) -> Result<(), String> {
 /// the paths that arrived meanwhile.
 async fn settle(changes: &mut mpsc::UnboundedReceiver<PathBuf>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    while let Ok(Some(path)) =
-        tokio::time::timeout(Duration::from_millis(150), changes.recv()).await
+    while let Ok(Some(path)) = tokio::time::timeout(Duration::from_millis(50), changes.recv()).await
     {
         paths.push(path);
     }

@@ -29,6 +29,12 @@ const VARIABLES: &[(&str, &str, &str)] = &[
     ("COLDFORGE_ACTION_PER_SECOND", "1.0", "Action posts per second a visitor gets back."),
     ("COLDFORGE_HANDLER_BURST", "0", "Requests to route.rs handlers a visitor may send at once. 0, the default, is no limit."),
     ("COLDFORGE_HANDLER_PER_SECOND", "1.0", "Handler requests per second a visitor gets back."),
+    ("COLDFORGE_TRUSTED_PROXIES", "unset", "Your proxies' addresses, so that limits and ClientIp see the visitor behind them."),
+    ("COLDFORGE_PREFETCH", "moderate", "How early the browser fetches the page behind a link: off, conservative, moderate or eager."),
+    ("COLDFORGE_PAGE_TRANSITIONS", "false", "Cross-fade from one page to the next."),
+    ("COLDFORGE_URL", "http://HOST:PORT", "The app's own address, which links in emails start with. Required in production with email."),
+    ("COLDFORGE_MAIL_FROM", "a local address", "Who emails are from. Required in production with email."),
+    ("COLDFORGE_SMTP_URL", "unset", "The server to send email through, as smtps://user:password@host. Only from the environment."),
     ("COLDFORGE_REDIS_URL", "unset", "With the redis feature: share the page cache, shared_cached values and revalidate_tag across instances."),
     ("COLDFORGE_REDIS_PREFIX", "cf:", "What every Redis key starts with, so apps can share one Redis."),
     ("COLDFORGE_PRERENDER", "unset", "A folder: render the static pages into it as HTML files, with every embedded file, then exit."),
@@ -44,12 +50,21 @@ request_timeout_seconds = 60
 max_concurrent_requests = 64
 max_upload_bytes = 10485760
 streaming = "out-of-order"   # or "in-order", for readers without JavaScript
+# url = "https://example.com"
 
 [rate_limit]
 action_burst = 20
 action_per_second = 1.0
 handler_burst = 0
-handler_per_second = 1.0"#;
+handler_per_second = 1.0
+
+[links]
+prefetch = "moderate"
+exclude = []
+transitions = false
+
+# [mail]
+# from = "My app <hello@example.com>""#;
 
 const SECRET: &str = "# Generate one, then keep it in your secret store
 openssl rand -hex 32";

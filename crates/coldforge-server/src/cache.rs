@@ -318,7 +318,8 @@ fn cached_value<T: Clone + 'static>(store: &Store, key: &str) -> Option<T> {
 /// }
 /// ```
 ///
-/// A computation already running when it is called is not kept.
+/// A computation already running when it is called is not kept. Open pages with a
+/// [`Live`](crate::Live) block for the tag get its new HTML.
 ///
 /// With Redis connected, it also drops the copies there and tells the other instances, which
 /// drop theirs.
@@ -326,20 +327,26 @@ pub fn revalidate_tag(tag: &str) {
     STORE.revalidate(tag);
     #[cfg(feature = "redis")]
     if let Some(shared) = crate::shared::get() {
+        // Open pages are told once Redis has dropped its copies: asking again earlier, they
+        // could be given one by another instance.
         shared.revalidate(tag);
+        return;
     }
+    crate::live::changed(tag);
 }
 
 /// Drop this instance's copies tagged `tag`: another instance revalidated it.
 #[cfg(feature = "redis")]
 pub(crate) fn revalidate_here(tag: &str) {
     STORE.revalidate(tag);
+    crate::live::changed(tag);
 }
 
 /// Drop everything this instance keeps: it may have missed revalidations, or, under
 /// `coldforge dev`, the markup of its pages changed. A page still rendering is not kept.
 pub(crate) fn forget_all() {
     STORE.clear();
+    crate::live::everything_changed();
 }
 
 /// Share the page cache and [`shared_cached`] values with every instance through the Redis at

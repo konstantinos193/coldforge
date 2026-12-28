@@ -89,13 +89,18 @@ fn counter(start: i32, step: i32) -> View {
 
 /// What the booking form sends: the island builds one to call the action, and the server's
 /// `request_booking` reads one from a plain form post.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Its rules are stated here once: the action checks them before it runs, and the inputs on
+/// `/rooms/{id}` carry them for the browser.
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct BookingForm {
     /// The room, from a hidden field.
     pub room: u32,
     /// Who is asking.
+    #[validate(required, message = "Tell us your name")]
     pub name: String,
     /// How many nights, as typed.
+    #[validate(range(min = 1, max = 14), message = "Choose from 1 to 14 nights")]
     pub nights: String,
 }
 

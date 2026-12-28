@@ -104,7 +104,7 @@ fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Sessions" toc={TOC}
             prev={Some((Route::DocsActions, "Actions and forms"))}
-            next={Some((Route::DocsIslands, "Islands"))}>
+            next={Some((Route::DocsAccounts, "Accounts and guards"))}>
             <p class="lede">
                 "A session keeps a little data per visitor across requests: who signed in, a "
                 "chosen currency, a message for the next page. Take " <code>"Session"</code>

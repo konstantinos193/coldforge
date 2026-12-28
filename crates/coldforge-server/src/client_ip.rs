@@ -8,7 +8,7 @@
 
 use std::convert::Infallible;
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -39,7 +39,29 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 pub(crate) fn client_ip(headers: &HeaderMap, extensions: &Extensions) -> Option<IpAddr> {
     let peer = extensions.get::<PeerAddr>()?.0.ip();
     let trusted = trusted_proxies().unwrap_or(&[]);
+    if looks_like_a_proxy(peer, headers, trusted) {
+        static TOLD: Once = Once::new();
+        TOLD.call_once(|| {
+            tracing::warn!(
+                "requests come through a proxy at {peer} that is not in {TRUSTED_PROXIES_ENV}: \
+                 every visitor has its address, and they share one rate limit"
+            );
+        });
+    }
     Some(resolve(peer, headers, trusted))
+}
+
+/// Whether a request was passed on by a neighbour nobody said to trust: a proxy the app was put
+/// behind without `COLDFORGE_TRUSTED_PROXIES`. A visitor can send the header too, but not from a
+/// private address.
+fn looks_like_a_proxy(peer: IpAddr, headers: &HeaderMap, trusted: &[Range]) -> bool {
+    let peer = canonical(peer);
+    let near = match peer {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    };
+    near && headers.contains_key("x-forwarded-for")
+        && !trusted.iter().any(|range| range.contains(peer))
 }
 
 fn resolve(peer: IpAddr, headers: &HeaderMap, trusted: &[Range]) -> IpAddr {
@@ -193,6 +215,19 @@ mod tests {
     fn an_untrusted_peer_cannot_claim_another_address() {
         let headers = forwarded(&["1.2.3.4"]);
         assert_eq!(resolve(ip("203.0.113.9"), &headers, &[]), ip("203.0.113.9"));
+    }
+
+    #[test]
+    fn a_proxy_nobody_named_is_noticed() {
+        let passed_on = forwarded(&["198.51.100.7"]);
+        let trusted = parse_list("127.0.0.1").unwrap();
+        assert!(looks_like_a_proxy(ip("127.0.0.1"), &passed_on, &[]));
+        assert!(looks_like_a_proxy(ip("::ffff:172.18.0.2"), &passed_on, &[]));
+        assert!(looks_like_a_proxy(ip("fd00::2"), &passed_on, &trusted));
+        // Named, not passed on, or a visitor who made the header up.
+        assert!(!looks_like_a_proxy(ip("127.0.0.1"), &passed_on, &trusted));
+        assert!(!looks_like_a_proxy(ip("127.0.0.1"), &HeaderMap::new(), &[]));
+        assert!(!looks_like_a_proxy(ip("203.0.113.9"), &passed_on, &[]));
     }
 
     #[test]

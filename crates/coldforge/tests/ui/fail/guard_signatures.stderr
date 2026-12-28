@@ -1,0 +1,24 @@
+error: #[guard] takes no arguments: it covers the folder its file is in
+ --> tests/ui/fail/guard_signatures.rs:6:13
+  |
+6 |     #[guard("/account")]
+  |             ^^^^^^^^^^
+
+error: #[guard] functions cannot be generic
+  --> tests/ui/fail/guard_signatures.rs:14:13
+   |
+14 |     fn guard<T>() {}
+   |             ^
+
+error[E0277]: `bool` is not what a guard returns
+  --> tests/ui/fail/guard_signatures.rs:21:19
+   |
+21 |     fn guard() -> bool {
+   |                   ^^^^ return `()` or `Result<(), E>`, where `E` turns into a response, like `Error` or `Redirect`
+   |
+   = help: the trait `IntoGuard` is not implemented for `bool`
+help: the trait `IntoGuard` is implemented for `()`
+  --> $WORKSPACE/crates/coldforge-server/src/lib.rs
+   |
+   | impl IntoGuard for () {
+   | ^^^^^^^^^^^^^^^^^^^^^

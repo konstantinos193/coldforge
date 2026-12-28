@@ -17,6 +17,7 @@
 //!
 //! `#[action(client = path::TO_STUB)]` names the `ServerAction<T>` an island calls it with, and
 //! checks at compile time that the stub names this action and sends the `T` of its `Form<T>`.
+//! `#[action(upload = "50MB")]` sets the largest upload this action takes.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -34,12 +35,45 @@ pub fn expand(args: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// `client = path`, from `#[action(...)]`.
-fn client(args: TokenStream) -> syn::Result<Option<syn::Path>> {
-    let mut client = None;
+/// What `#[action(...)]` says.
+#[derive(Default)]
+struct Options {
+    /// `client = path`: the stub an island calls it with.
+    client: Option<syn::Path>,
+    /// `upload = "50MB"`, in bytes.
+    upload: Option<usize>,
+}
+
+/// Read "50MB": a whole number of KB, MB or GB, of 1024 each as `max_upload_bytes` counts.
+fn size(text: &syn::LitStr) -> syn::Result<usize> {
+    let value = text.value();
+    let upper = value.trim().to_ascii_uppercase();
+    [("KB", 1_usize << 10), ("MB", 1 << 20), ("GB", 1 << 30)]
+        .iter()
+        .find_map(|(unit, bytes)| {
+            let number = upper.strip_suffix(unit)?.trim().parse::<usize>().ok()?;
+            number.checked_mul(*bytes).filter(|bytes| *bytes > 0)
+        })
+        .ok_or_else(|| syn::Error::new(text.span(), "expected a size like \"50MB\" (KB, MB or GB)"))
+}
+
+fn options(args: TokenStream) -> syn::Result<Options> {
+    let Options {
+        mut client,
+        mut upload,
+    } = Options::default();
     let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("upload") {
+            if upload.is_some() {
+                return Err(meta.error("`upload` is given twice"));
+            }
+            upload = Some(size(&meta.value()?.parse()?)?);
+            return Ok(());
+        }
         if !meta.path.is_ident("client") {
-            return Err(meta.error("#[action] takes only `client = path::TO_STUB`"));
+            return Err(
+                meta.error("#[action] takes only `client = path::TO_STUB` and `upload = \"50MB\"`")
+            );
         }
         if client.is_some() {
             return Err(meta.error("`client` is given twice"));
@@ -48,11 +82,11 @@ fn client(args: TokenStream) -> syn::Result<Option<syn::Path>> {
         Ok(())
     });
     syn::parse::Parser::parse2(parser, args)?;
-    Ok(client)
+    Ok(Options { client, upload })
 }
 
 fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let client = client(args)?;
+    let Options { client, upload } = options(args)?;
     let function: ItemFn = syn::parse2(item)?;
     let ItemFn {
         attrs, sig, block, ..
@@ -109,6 +143,20 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     call_sig.ident = format_ident!("call", span = name.span());
 
     let handle = handler(&sig, &types);
+    let upload = upload.map(|bytes| {
+        quote! {
+            const UPLOAD_LIMIT: ::core::option::Option<usize> = ::core::option::Option::Some(#bytes);
+        }
+    });
+    let rules = types.last().map(|last| {
+        quote_spanned! {last.span()=>
+            fn rules() -> &'static [::coldforge::__private::view::FieldRules] {
+                #[allow(unused_imports)]
+                use ::coldforge::__private::{WithRules as _, WithoutRules as _};
+                (&::coldforge::__private::Probe::<#last>::new()).__cf_rules()
+            }
+        }
+    });
     let client_check = match &client {
         Some(client) => client_check(client, &plain_name, types.last().copied())?,
         None => TokenStream::new(),
@@ -139,6 +187,8 @@ fn try_expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         impl ::coldforge::__private::Action for #name {
             const NAME: &'static str = #plain_name;
             const PATH: &'static str = #path;
+            #upload
+            #rules
         }
 
         impl ::coldforge::__private::view::AttributeValue for #name {
@@ -263,8 +313,11 @@ fn handler(sig: &syn::Signature, types: &[&syn::Type]) -> TokenStream {
     let extract_last = {
         let span = last_type.span();
         quote_spanned! {span=>
-            let #last_arg = match <#last_type as #axum::extract::FromRequest<__CfState, __CfVia>>
-                ::from_request(__cf_request, __cf_state).await
+            // A form with rules is checked here; everything else is extracted as it is.
+            #[allow(unused_imports)]
+            use ::coldforge::__private::{WithRules as _, WithoutRules as _};
+            let #last_arg = match (&::coldforge::__private::Probe::<#last_type, __CfVia>::new())
+                .__cf_extract(__cf_request, __cf_state).await
             {
                 ::core::result::Result::Ok(value) => value,
                 #reject
@@ -322,12 +375,16 @@ pub(crate) fn body_extractor(ty: &syn::Type) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TokenStream, client, hash};
+    use super::{TokenStream, hash, options};
 
     fn parsed(args: &str) -> Result<Option<String>, String> {
         let args: TokenStream = args.parse().map_err(|e| format!("{e:?}"))?;
-        client(args)
-            .map(|path| path.map(|path| quote::ToTokens::to_token_stream(&path).to_string()))
+        options(args)
+            .map(|options| {
+                options
+                    .client
+                    .map(|path| quote::ToTokens::to_token_stream(&path).to_string())
+            })
             .map_err(|e| e.to_string())
     }
 
@@ -349,6 +406,30 @@ mod tests {
                 .contains("twice")
         );
         assert!(parsed("client = 3").is_err());
+    }
+
+    #[test]
+    fn upload_is_a_size() {
+        let limit = |args: &str| {
+            options(args.parse().unwrap())
+                .map(|options| options.upload)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(limit(""), Ok(None));
+        assert_eq!(limit("upload = \"50MB\""), Ok(Some(50 * 1024 * 1024)));
+        assert_eq!(limit("upload = \"64KB\""), Ok(Some(64 * 1024)));
+        for wrong in [
+            "upload = \"lots\"",
+            "upload = \"-1MB\"",
+            "upload = \"99999999999999999999GB\"",
+        ] {
+            assert!(limit(wrong).is_err(), "{wrong}");
+        }
+        assert!(
+            limit("upload = \"1MB\", upload = \"2MB\"")
+                .unwrap_err()
+                .contains("twice")
+        );
     }
 
     #[test]

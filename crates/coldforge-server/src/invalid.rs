@@ -10,6 +10,7 @@ use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
+use coldforge_view::Attributes;
 
 use crate::Action;
 
@@ -154,6 +155,59 @@ pub(crate) struct Submission {
     pub(crate) invalid: Invalid,
 }
 
+impl Submission {
+    /// A failed post of `action`. Fields that hold a secret (see [`is_secret`]) are left out of
+    /// the old input, so a password is never kept in a session, on a page or in a log.
+    pub(crate) fn new(
+        action: &'static str,
+        mut old: Vec<(String, String)>,
+        invalid: Invalid,
+    ) -> Self {
+        old.retain(|(name, _)| !is_secret(name));
+        Self {
+            action: Cow::Borrowed(action),
+            old,
+            invalid,
+        }
+    }
+}
+
+/// Whether a field called `name` holds something that must be typed again rather than sent
+/// back: a password, a one-time code or a card's security code.
+///
+/// Decided by the name, since the server never sees an input's `type`. Letter case and
+/// separators do not matter: `new_password`, `newPassword` and `Password-2` all count.
+pub(crate) fn is_secret(name: &str) -> bool {
+    /// Secret wherever they appear in the name.
+    const ANYWHERE: [&str; 5] = ["password", "passwd", "passphrase", "passcode", "secret"];
+    /// Secret as a whole word only: `pin` is, `shipping` is not.
+    const WORDS: [&str; 6] = ["pwd", "pass", "pin", "otp", "cvc", "cvv"];
+    let mut squeezed = String::with_capacity(name.len());
+    let mut words = vec![String::new()];
+    let mut after_lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            words.push(String::new());
+            after_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && after_lower {
+            words.push(String::new());
+        }
+        after_lower = c.is_lowercase();
+        for lower in c.to_lowercase() {
+            squeezed.push(lower);
+            if let Some(word) = words.last_mut() {
+                word.push(lower);
+            }
+        }
+    }
+    ANYWHERE.iter().any(|part| squeezed.contains(part))
+        || words
+            .iter()
+            .any(|word| WORDS.contains(&word.trim_end_matches(|c: char| c.is_ascii_digit())))
+}
+
 /// The session key a failed post waits under, between the action's redirect and its page.
 pub(crate) const SUBMISSION_KEY: &str = "_cf_submission";
 
@@ -225,6 +279,9 @@ pub struct FormState<A> {
 impl<A: Action> FormState<A> {
     /// What was sent in the field `name`, to put back in it. `None` before any post, so
     /// `value={form.old("name")}` leaves the attribute out.
+    ///
+    /// Always `None` for a field whose name says it is a secret (`password`, `new_password`,
+    /// `pin`, `otp`...): those are never kept, so the visitor types them again.
     #[must_use]
     pub fn old(&self, name: &str) -> Option<&str> {
         self.submission
@@ -238,6 +295,37 @@ impl<A: Action> FormState<A> {
     #[must_use]
     pub fn error(&self, name: &str) -> Option<&str> {
         self.submission.as_ref()?.invalid.error(name)
+    }
+
+    /// Everything an `<input>` for the field `name` needs: its `name`, what was typed, the rules
+    /// of the form's `#[derive(Validate)]` for the browser to check (`required`, `minlength`,
+    /// `min`, `type="email"`...) and `aria-invalid` when it has an error.
+    ///
+    /// ```ignore
+    /// <label>"Email " <input {..form.input("email")} /></label>
+    /// {form.error("email").map(|error| view! { <p class="error">{error}</p> })}
+    /// ```
+    ///
+    /// Other attributes go next to it as usual. An attribute given twice counts once, the first
+    /// time: write `<input type="tel" {..form.input("phone")} />` to choose the type yourself.
+    pub fn input(&self, name: &str) -> Attributes {
+        self.attributes(name, true).set("value", self.old(name))
+    }
+
+    /// The same for a `<select>` or a `<textarea>`, whose value is not an attribute: `name`, the
+    /// rules that work there and `aria-invalid`.
+    ///
+    /// ```ignore
+    /// <textarea {..form.control("note")}>{form.old("note")}</textarea>
+    /// ```
+    pub fn control(&self, name: &str) -> Attributes {
+        self.attributes(name, false)
+    }
+
+    fn attributes(&self, name: &str, input: bool) -> Attributes {
+        crate::validate::attributes(A::rules(), name, input)
+            .set("name", name)
+            .set("aria-invalid", self.error(name).map(|_| "true"))
     }
 
     /// The first error about the form as a whole.
@@ -327,6 +415,56 @@ mod tests {
         let response = invalid.clone().into_response();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(response.extensions().get::<Invalid>(), Some(&invalid));
+    }
+
+    #[test]
+    fn secrets_are_known_by_name() {
+        for name in [
+            "password",
+            "Password",
+            "new_password",
+            "newPassword",
+            "password-2",
+            "user[password]",
+            "pass_word",
+            "client_secret",
+            "link_secret",
+            "pin",
+            "cardPin",
+            "otp",
+            "otp1",
+            "cvc",
+            "db-pwd",
+        ] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in [
+            "name",
+            "email",
+            "shipping",
+            "pinned",
+            "opinion",
+            "compass",
+            "passenger",
+            "passport",
+            "spin",
+            "",
+        ] {
+            assert!(!is_secret(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_submission_never_keeps_a_secret() {
+        let old = vec![
+            ("email".to_owned(), "ada@example.com".to_owned()),
+            ("password".to_owned(), "correct horse".to_owned()),
+        ];
+        let submission = Submission::new("sign", old, Invalid::message("No"));
+        assert_eq!(
+            submission.old,
+            [("email".to_owned(), "ada@example.com".to_owned())]
+        );
     }
 
     async fn state<A: Action>(submission: Option<Submission>) -> FormState<A> {

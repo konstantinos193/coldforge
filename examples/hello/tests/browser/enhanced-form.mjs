@@ -31,14 +31,23 @@ try {
     assert.equal(await page.textContent(".counter output"), "2");
     await page.evaluate(() => (window.marker = "still here"));
 
+    // The browser checks first, by the rules on the form's struct: nothing is posted.
+    await page.fill("input[name=name]", "Ada");
+    await page.fill("input[name=nights]", "15");
+    await page.click("form button");
+    assert.equal(await page.evaluate(() => document.querySelector("form").checkValidity()), false);
+    assert.equal(posts.length, 0);
+
+    // Past it, the server answers the same.
+    await page.evaluate(() => (document.querySelector("form").noValidate = true));
     // Invalid: errors and old input in place, the address unchanged, no page load, focus on
     // the first field with an error.
     await page.fill("input[name=name]", " ");
-    await page.fill("input[name=nights]", "forty");
+    await page.fill("input[name=nights]", "15");
     await page.click("form button");
     await page.waitForSelector("p.error");
     assert.deepEqual(await shown(page, "p.error"), ["Tell us your name", "Choose from 1 to 14 nights"]);
-    assert.equal(await page.inputValue("input[name=nights]"), "forty");
+    assert.equal(await page.inputValue("input[name=nights]"), "15");
     assert.equal(page.url(), `${base}/rooms/1`);
     assert.equal(await page.evaluate(() => window.marker), "still here");
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("name")), "name");
@@ -78,13 +87,14 @@ try {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
     await page.goto(`${base}/rooms/1`);
+    await page.evaluate(() => (document.querySelector("form").noValidate = true));
     await page.fill("input[name=name]", " ");
-    await page.fill("input[name=nights]", "forty");
+    await page.fill("input[name=nights]", "15");
     await Promise.all([page.waitForNavigation(), page.click("form button")]);
     assert.deepEqual(await shown(page, "p.error"), ["Tell us your name", "Choose from 1 to 14 nights"]);
     // Sent back to the page (post, redirect, get): the address is the page, not the action.
     assert.equal(page.url(), `${base}/rooms/1`);
-    assert.equal(await page.inputValue("input[name=nights]"), "forty");
+    assert.equal(await page.inputValue("input[name=nights]"), "15");
     await page.fill("input[name=name]", "Grace");
     await page.fill("input[name=nights]", "2");
     await Promise.all([page.waitForNavigation(), page.click("form button")]);

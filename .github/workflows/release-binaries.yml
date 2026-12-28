@@ -1,0 +1,119 @@
+name: Release binaries
+
+# The `coldforge` command, built for each platform and attached to the GitHub release with a
+# checksum next to each file. A pull request that changes this workflow, or one from a branch
+# named `release...`, builds and tries them without publishing anything.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing release to attach the binaries to, such as v0.1.1
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/release-binaries.yml
+      - Cargo.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Smaller downloads: no symbols, and one codegen unit.
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+  CARGO_PROFILE_RELEASE_LTO: thin
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one static file that runs on any distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          # Not macos-latest: its queue can be so long that GitHub gives the job up unstarted.
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # No cache: what people download is built from the tag alone.
+      - run: cargo build --locked --release -p coldforge-cli --target ${{ matrix.target }}
+      - name: Pack
+        id: pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version=$(cargo pkgid -p coldforge-cli | sed 's/.*[#@]//')
+          # The name has no version, so releases/latest/download/<name> always works.
+          name="coldforge-$TARGET"
+          mkdir -p "dist/$name"
+          cp LICENSE* README.md "dist/$name/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "../target/$TARGET/release/coldforge.exe" "$name/"
+            file="$name.zip"
+            7z a "$file" "$name" > /dev/null
+          else
+            cp "../target/$TARGET/release/coldforge" "$name/"
+            file="$name.tar.gz"
+            tar -czf "$file" "$name"
+          fi
+          if command -v sha256sum > /dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi > "$file.sha256"
+          cat "$file.sha256"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The packed command makes a project
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir try && cd try
+          if [ "$RUNNER_OS" = Windows ]; then 7z x "../dist/coldforge-$TARGET.zip" > /dev/null; else tar -xzf "../dist/coldforge-$TARGET.tar.gz"; fi
+          "./coldforge-$TARGET/coldforge" --version | grep -F "$VERSION"
+          "./coldforge-$TARGET/coldforge" new my-app
+          grep -F "$VERSION" my-app/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coldforge-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Attach to the release
+    needs: build
+    # One system that did not build keeps its file back, not everyone's. "Re-run failed jobs"
+    # adds it later.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

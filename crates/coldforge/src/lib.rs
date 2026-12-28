@@ -33,12 +33,12 @@ pub use coldforge_router::{RouterError, build, generate};
 #[cfg(feature = "runtime")]
 pub use {
     axum,
-    coldforge_macros::{action, asset, layout, page},
+    coldforge_macros::{action, asset, guard, layout, page},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
-        FormState, IntoSegment, Invalid, JsIsland, JsIslandProps, MemoryStore, Multipart,
-        PageError, Redirect, Result, ServerConfig, Session, SessionStore, Sessions, StoreFuture,
-        multipart, serve,
+        FormMessages, FormState, IntoGuard, IntoSegment, Invalid, JsIsland, JsIslandProps, Live,
+        LiveProps, MemoryStore, Multipart, PageError, Problem, Redirect, Result, ServerConfig,
+        Session, SessionStore, Sessions, StoreFuture, multipart, serve,
     },
     coldforge_view::{Await, AwaitProps, Awaitable, Head, HeadProps, Metadata},
 };
@@ -70,8 +70,10 @@ pub use coldforge_server::RedisStore;
 
 #[cfg(any(feature = "runtime", feature = "island"))]
 pub use {
-    coldforge_macros::{component, view},
-    coldforge_view::{AttributeValue, Attributes, Html, HtmlWriter, Render, SpreadAttributes},
+    coldforge_macros::{Validate, component, view},
+    coldforge_view::{
+        AttributeValue, Attributes, Html, HtmlWriter, Render, SpreadAttributes, Validate,
+    },
 };
 
 /// What `view!` returns: rendered HTML on the server.
@@ -89,7 +91,7 @@ pub use coldforge_island::View;
 pub use {
     coldforge_island::{
         CallError, Done, Each, Event, FieldErrors, Memo, ServerAction, Signal, each, each_item,
-        effect, form_value, memo, on_cleanup, on_js_event, signal, spawn, untrack,
+        effect, form_value, memo, on_cleanup, on_js_event, on_server_event, signal, spawn, untrack,
     },
     coldforge_macros::island,
 };
@@ -97,19 +99,19 @@ pub use {
 /// Everything a page, layout, action, component or island usually needs.
 #[cfg(any(feature = "runtime", feature = "island"))]
 pub mod prelude {
-    pub use crate::{AttributeValue, Attributes, Html, Render, View, component, view};
+    pub use crate::{AttributeValue, Attributes, Html, Render, Validate, View, component, view};
     #[cfg(feature = "island")]
     pub use crate::{
         CallError, Event, Memo, ServerAction, Signal, each, each_item, effect, form_value, island,
-        memo, on_cleanup, on_js_event, signal, spawn, untrack,
+        memo, on_cleanup, on_js_event, on_server_event, signal, spawn, untrack,
     };
     #[cfg(feature = "runtime")]
     pub use {
         crate::{
             Action, ActionForm, ActionFormProps, Await, AwaitProps, Children, ClientIp, CspNonce,
-            Error, Form, FormState, Head, HeadProps, Invalid, JsIsland, JsIslandProps, Metadata,
-            Multipart, PageError, Redirect, Result, Session, action, cache::cached,
-            cache::revalidate_tag, cache::try_cached, layout, page,
+            Error, Form, FormState, Head, HeadProps, Invalid, JsIsland, JsIslandProps, Live,
+            LiveProps, Metadata, Multipart, PageError, Redirect, Result, Session, action,
+            cache::cached, cache::revalidate_tag, cache::try_cached, guard, layout, page,
         },
         axum::extract::{Path, Query, State},
         axum::http::StatusCode,
@@ -139,6 +141,24 @@ macro_rules! app {
     };
 }
 
+/// Typed events from the app to the browsers listening: see [`Topic`](live::Topic).
+#[cfg(feature = "runtime")]
+pub mod live {
+    pub use coldforge_server::live::{Events, Topic};
+}
+
+/// Background and scheduled jobs, kept in the app's own database.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub use coldforge_server::jobs;
+
+/// Passwords, one-time links and attempt limits, for the pages people sign in with.
+#[cfg(feature = "accounts")]
+pub use coldforge_server::accounts;
+
+/// Email over SMTP, written with `view!`.
+#[cfg(feature = "mail")]
+pub use coldforge_server::mail;
+
 /// HTTPS with post-quantum key exchange: the provider and config `serve()` uses.
 #[cfg(feature = "tls")]
 pub use coldforge_server::tls;
@@ -151,13 +171,13 @@ pub mod __private {
         axum,
         coldforge_server::path,
         coldforge_server::{
-            Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
-            IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer, PageError,
-            ParamsFn, ParamsFuture, Rendering, StaticAsset, Stylesheets, UrlPattern,
-            answer_prerender, assert_mounted, extract_metadata, fallback_response,
-            finish_loading_page, finish_page, http_layers, limit_handler, respond,
-            respond_with_metadata, run_action, same_name, static_params, static_response, tower,
-            trace_routes,
+            Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoGuard, IntoMetadata,
+            IntoSegment, IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer,
+            PageError, ParamsFn, ParamsFuture, Probe, Rendering, StaticAsset, Stylesheets,
+            UrlPattern, WithRules, WithoutRules, answer_prerender, assert_mounted,
+            extract_metadata, fallback_response, finish_loading_page, finish_page, http_layers,
+            limit_handler, no_guard, respond, respond_with_metadata, run_action, run_guarded,
+            same_name, static_params, static_response, tower, trace_routes,
         },
         tokio,
     };

@@ -32,12 +32,14 @@ mod deferred;
 #[doc(hidden)]
 pub mod hot;
 mod metadata;
+mod validate;
 pub use attributes::{Attributes, SpreadAttributes};
 use deferred::Deferred;
 pub use deferred::{
     Await, AwaitProps, AwaitPropsBuilder, Awaitable, InOrderPart, IslandKinds, Pending, ViewFuture,
 };
 pub use metadata::{Head, HeadProps, Metadata};
+pub use validate::{FieldRules, Rule, Validate};
 
 #[doc(hidden)]
 pub struct MissingProp;
@@ -97,6 +99,8 @@ enum IslandKind {
     Wasm,
     /// A `<JsIsland>`: a component from npm or the app's own JavaScript.
     Js,
+    /// A `<Live>` block, which its script keeps up to date.
+    Live,
 }
 
 /// Rendered HTML, possibly with a slot for children.
@@ -167,6 +171,15 @@ impl View {
         self.segments
             .iter()
             .any(|s| matches!(s, Segment::Islands(IslandKind::Js)))
+    }
+
+    /// Whether this view contains a `<Live>` block, which needs the script that updates it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_live(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|s| matches!(s, Segment::Islands(IslandKind::Live)))
     }
 
     /// Whether this view contains a `<Head />` placeholder.
@@ -264,6 +277,7 @@ impl fmt::Debug for View {
                 Segment::Head => list.entry(&format_args!("<head>")),
                 Segment::Islands(IslandKind::Wasm) => list.entry(&format_args!("<islands>")),
                 Segment::Islands(IslandKind::Js) => list.entry(&format_args!("<js islands>")),
+                Segment::Islands(IslandKind::Live) => list.entry(&format_args!("<live>")),
                 Segment::Await(deferred) => {
                     list.entry(&format_args!("<await fallback={:?}>", deferred.fallback))
                 }
@@ -365,6 +379,12 @@ impl HtmlWriter {
     #[doc(hidden)]
     pub fn js_islands(&mut self) {
         self.island_kind(IslandKind::Js);
+    }
+
+    /// Record that this view contains a `<Live>` block. Renders nothing.
+    #[doc(hidden)]
+    pub fn live(&mut self) {
+        self.island_kind(IslandKind::Live);
     }
 
     fn island_kind(&mut self, kind: IslandKind) {

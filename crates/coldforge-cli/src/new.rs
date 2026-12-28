@@ -18,6 +18,8 @@ pub enum Source {
 pub enum Database {
     /// SQLite through sqlx, with migrations run at startup and the pool in application state.
     Sqlite,
+    /// Postgres, set up the same way.
+    Postgres,
 }
 
 impl Database {
@@ -29,9 +31,47 @@ impl Database {
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "sqlite" => Ok(Self::Sqlite),
+            "postgres" => Ok(Self::Postgres),
             other => Err(format!(
-                "`{other}` is not a database coldforge new knows; use --db sqlite"
+                "`{other}` is not a database coldforge new knows; use --db sqlite or --db postgres"
             )),
+        }
+    }
+
+    /// Its name in texts.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Sqlite => "SQLite",
+            Self::Postgres => "Postgres",
+        }
+    }
+
+    /// The feature of `coldforge`, and of sqlx.
+    const fn feature(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+        }
+    }
+
+    const fn pool(self) -> &'static str {
+        match self {
+            Self::Sqlite => "SqlitePool",
+            Self::Postgres => "PgPool",
+        }
+    }
+
+    /// The sqlx line of a generated `Cargo.toml`. Runtime-checked queries, so no `DATABASE_URL`
+    /// is needed to build; `macros` is for `sqlx::migrate!`, which embeds `migrations/` in the
+    /// binary. Hosted Postgres asks for TLS.
+    const fn sqlx(self) -> &'static str {
+        match self {
+            Self::Sqlite => {
+                r#"sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }"#
+            }
+            Self::Postgres => {
+                r#"sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros"] }"#
+            }
         }
     }
 }
@@ -59,8 +99,14 @@ pub fn create(
     source: &Source,
     template: Template,
     database: Option<Database>,
+    auth: bool,
     js: bool,
 ) -> Result<(), String> {
+    if auth && database.is_none() {
+        return Err(
+            "--auth keeps accounts in a database: add --db sqlite or --db postgres".to_owned(),
+        );
+    }
     let name = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -73,13 +119,16 @@ pub fn create(
             return Err(format!("{} already exists and is not empty", dir.display()));
         }
     }
-    let dependencies = dependencies(source, template)?;
+    let dependencies = dependencies(source, template, database.filter(|_| auth))?;
     let lib = name.replace('-', "_");
     let islands = template == Template::Islands;
     // The template's own parts go in first: they hold __NAME__ and __LIB__ too.
     let when_js = |part: &'static str| if js { part } else { "" };
     let fill = |text: &str| {
-        text.replace("__DOCKER_JS_STAGE__", when_js(DOCKER_JS_STAGE))
+        text.replace("__README_AUTH__", if auth { README_AUTH } else { "" })
+            .replace("__NAV__", if auth { NAV_AUTH } else { "" })
+            .replace("__STYLES_AUTH__", if auth { STYLES_AUTH } else { "" })
+            .replace("__DOCKER_JS_STAGE__", when_js(DOCKER_JS_STAGE))
             .replace("__DOCKER_JS__", when_js(DOCKER_JS))
             .replace("__README_JS__", when_js(README_JS))
             .replace("__PAGE_JS_VIEW__", when_js(PAGE_JS_VIEW))
@@ -106,7 +155,9 @@ pub fn create(
                 "__PAGE_ISLANDS_VIEW__",
                 if islands { PAGE_ISLANDS_VIEW } else { "" },
             )
-            .replace("__SQLX_DEPENDENCY__", SQLX_DEPENDENCY)
+            .replace("__SQLX_DEPENDENCY__", database.map_or("", Database::sqlx))
+            .replace("__DATABASE__", database.map_or("", Database::name))
+            .replace("__POOL__", database.map_or("", Database::pool))
             .replace("__NAME__", name)
             .replace("__LIB__", &lib)
             .replace("__DEPENDENCY__", &dependencies.app)
@@ -115,15 +166,18 @@ pub fn create(
     };
     let mut files = match database {
         None => FILES.to_vec(),
-        Some(Database::Sqlite) => sqlite_files(),
+        Some(database) => database_files(database),
     };
+    if auth && let Some(database) = database {
+        add_auth(&mut files, database);
+    }
     if js {
         files.extend(JS_FILES);
     }
     let files = files
         .into_iter()
         .filter_map(|(path, text)| match (path, template, database) {
-            // With a database, its page shows the counter too (see SQLITE_PAGE_RS).
+            // With a database, its page shows the counter too (see DATABASE_PAGE_RS).
             ("app/page.rs", Template::Islands, None) => Some((path, PAGE_RS_ISLANDS)),
             (path, Template::Basic, _) if path.starts_with("islands/") => None,
             _ => Some((path, text)),
@@ -197,7 +251,12 @@ struct Dependencies {
 }
 
 /// The `coldforge` entries for each manifest, from `source`.
-fn dependencies(source: &Source, template: Template) -> Result<Dependencies, String> {
+/// `accounts` is the database that accounts are kept in, with `--auth`.
+fn dependencies(
+    source: &Source,
+    template: Template,
+    accounts: Option<Database>,
+) -> Result<Dependencies, String> {
     let location = match source {
         Source::Registry => format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
         Source::Git => format!("git = \"{REPOSITORY}\""),
@@ -225,7 +284,13 @@ fn dependencies(source: &Source, template: Template) -> Result<Dependencies, Str
         Template::Islands => "build-islands",
     };
     Ok(Dependencies {
-        app: format!("{{ {location} }}"),
+        app: match accounts {
+            None => format!("{{ {location} }}"),
+            Some(database) => format!(
+                "{{ {location}, features = [\"accounts\", \"mail\", \"{}\"] }}",
+                database.feature()
+            ),
+        },
         build: format!("{{ {location}, default-features = false, features = [\"{build}\"] }}"),
         island: format!("{{ {location}, default-features = false, features = [\"island\"] }}"),
     })
@@ -252,14 +317,16 @@ const FILES: &[(&str, &str)] = &[
     ("islands/src/lib.rs", ISLANDS_LIB_RS),
 ];
 
-/// The files of a project with SQLite: the plain project, with these changed or added.
-fn sqlite_files() -> Vec<(&'static str, &'static str)> {
+/// The files of a project with a database: the plain project, with these changed or added.
+fn database_files(database: Database) -> Vec<(&'static str, &'static str)> {
+    let sqlite = database == Database::Sqlite;
     let mut files: Vec<(&'static str, &'static str)> = FILES
         .iter()
         .map(|&(path, template)| match path {
-            "Cargo.toml" => (path, SQLITE_CARGO_TOML),
-            "Dockerfile" => (path, SQLITE_DOCKERFILE),
-            ".dockerignore" => (
+            "Cargo.toml" => (path, DATABASE_CARGO_TOML),
+            // SQLite is a file, which the image and git leave out and a volume keeps.
+            "Dockerfile" if sqlite => (path, SQLITE_DOCKERFILE),
+            ".dockerignore" if sqlite => (
                 path,
                 "/target
 /.git
@@ -268,7 +335,7 @@ __IGNORE_JS__.env
 .env.*
 ",
             ),
-            ".gitignore" => (
+            ".gitignore" if sqlite => (
                 path,
                 "/target
 /data
@@ -276,22 +343,110 @@ __IGNORE_JS__.env
 .env.*
 ",
             ),
-            "build.rs" => (path, SQLITE_BUILD_RS),
-            "src/lib.rs" => (path, SQLITE_LIB_RS),
-            "src/main.rs" => (path, SQLITE_MAIN_RS),
-            "app/page.rs" => (path, SQLITE_PAGE_RS),
-            "README.md" => (path, SQLITE_README_MD),
+            "build.rs" => (path, DATABASE_BUILD_RS),
+            "src/lib.rs" => (path, DATABASE_LIB_RS),
+            "src/main.rs" => (path, DATABASE_MAIN_RS),
+            "app/page.rs" => (path, DATABASE_PAGE_RS),
+            "README.md" if sqlite => (path, SQLITE_README_MD),
+            "README.md" => (path, POSTGRES_README_MD),
             _ => (path, template),
         })
         .collect();
-    files.push(("src/db.rs", SQLITE_DB_RS));
-    files.push(("migrations/0001_create_notes.sql", SQLITE_MIGRATION));
+    let (db, migration) = match database {
+        Database::Sqlite => (SQLITE_DB_RS, SQLITE_MIGRATION),
+        Database::Postgres => (POSTGRES_DB_RS, POSTGRES_MIGRATION),
+    };
+    files.push(("src/db.rs", db));
+    files.push(("migrations/0001_create_notes.sql", migration));
     files
 }
 
-/// The sqlx line of a generated `Cargo.toml`. Runtime-checked queries, so no `DATABASE_URL` is
-/// needed to build; `macros` is for `sqlx::migrate!`, which embeds `migrations/` in the binary.
-const SQLX_DEPENDENCY: &str = r#"sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }"#;
+/// Turn a project with a database into one with accounts.
+fn add_auth(files: &mut Vec<(&'static str, &'static str)>, database: Database) {
+    for (path, text) in files.iter_mut() {
+        match *path {
+            "src/lib.rs" => *text = AUTH_LIB_RS,
+            "src/main.rs" => *text = AUTH_MAIN_RS,
+            "coldforge.toml" => *text = AUTH_SERVER_TOML,
+            _ => {}
+        }
+    }
+    files.extend(AUTH_FILES);
+    files.push((
+        "migrations/0002_create_accounts.sql",
+        match database {
+            Database::Sqlite => include_str!("../templates/auth/accounts_sqlite.sql"),
+            Database::Postgres => include_str!("../templates/auth/accounts_postgres.sql"),
+        },
+    ));
+}
+
+/// What `--auth` adds. Its queries use `$1`, which SQLite and Postgres both read.
+const AUTH_FILES: [(&str, &str); 7] = [
+    (
+        "src/accounts.rs",
+        include_str!("../templates/auth/accounts.rs"),
+    ),
+    (
+        "app/sign-up/page.rs",
+        include_str!("../templates/auth/sign_up.rs"),
+    ),
+    (
+        "app/sign-in/page.rs",
+        include_str!("../templates/auth/sign_in.rs"),
+    ),
+    (
+        "app/forgot-password/page.rs",
+        include_str!("../templates/auth/forgot_password.rs"),
+    ),
+    (
+        "app/choose-password/[token]/page.rs",
+        include_str!("../templates/auth/choose_password.rs"),
+    ),
+    (
+        "app/account/guard.rs",
+        include_str!("../templates/auth/guard.rs"),
+    ),
+    (
+        "app/account/page.rs",
+        include_str!("../templates/auth/account.rs"),
+    ),
+];
+
+const AUTH_LIB_RS: &str = include_str!("../templates/auth/lib.rs");
+const AUTH_MAIN_RS: &str = include_str!("../templates/auth/main.rs");
+const README_AUTH: &str = include_str!("../templates/auth/README.part.md");
+const POSTGRES_DB_RS: &str = include_str!("../templates/postgres/db.rs");
+const POSTGRES_MIGRATION: &str = include_str!("../templates/postgres/create_notes.sql");
+
+/// The header's link to the account, which sends visitors who are not signed in to sign in.
+const NAV_AUTH: &str = r#" <a class="account" href={Route::Account}>"Account"</a>"#;
+
+const STYLES_AUTH: &str = r#"
+.account { float: right; }
+label { display: block; margin: 16px 0; }
+input { display: block; width: 100%; max-width: 360px; padding: 8px 12px; border: 1px solid #c9ccd1; border-radius: 8px; background: none; color: inherit; font: inherit; }
+button { margin: 8px 0; padding: 8px 16px; border: 1px solid #c9ccd1; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+"#;
+
+/// The plain settings, with who the app's emails are from.
+const AUTH_SERVER_TOML: &str = r#"[server]
+host = "127.0.0.1"
+port = 3000
+mode = "development"
+shutdown_timeout_seconds = 30
+request_timeout_seconds = 60
+max_concurrent_requests = 64
+# The app's own address, which links in emails start with. Production needs it, here or as
+# COLDFORGE_URL.
+# url = "https://example.com"
+
+[mail]
+# Who emails are from. Production needs it, here or as COLDFORGE_MAIL_FROM, and
+# COLDFORGE_SMTP_URL (smtps://user:password@smtp.example.com), which holds a password and so is
+# only read from the environment.
+# from = "__NAME__ <hello@example.com>"
+"#;
 
 const CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
@@ -308,11 +463,19 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 [build-dependencies]
 coldforge = __BUILD_DEPENDENCY__
 
+# Less debug information to write and link, so a rebuild after a save is about a third shorter.
+# Backtraces still name your files and lines. To see variables in a debugger, delete both.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # This project is its own workspace, even when created inside another one.
 [workspace]
 "#;
 
-const SQLITE_CARGO_TOML: &str = r#"[package]
+const DATABASE_CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
 version = "0.1.0"
 edition = "2024"
@@ -328,6 +491,14 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 
 [build-dependencies]
 coldforge = __BUILD_DEPENDENCY__
+
+# Less debug information to write and link, so a rebuild after a save is about a third shorter.
+# Backtraces still name your files and lines. To see variables in a debugger, delete both.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # This project is its own workspace, even when created inside another one.
 [workspace]
@@ -352,6 +523,8 @@ FROM gcr.io/distroless/cc-debian13:nonroot
 WORKDIR /app
 COPY --from=build /build/release/__NAME__ /app/server
 COPY --from=build /src/coldforge.toml /app/coldforge.toml
+# Behind a proxy, run with COLDFORGE_TRUSTED_PROXIES set to its address, or every visitor
+# shares one rate limit.
 ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]
@@ -374,6 +547,8 @@ COPY --from=build --chown=nonroot:nonroot /data /data
 # The database file lives in /data. Mount a volume there to keep it between containers:
 # docker run -v __NAME__-data:/data ...
 VOLUME /data
+# Behind a proxy, run with COLDFORGE_TRUSTED_PROXIES set to its address, or every visitor
+# shares one rate limit.
 ENV HOST=0.0.0.0 PORT=8080 COLDFORGE_ENV=production DATABASE_URL=sqlite:///data/app.db
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]
@@ -387,7 +562,7 @@ fn main() {
 "#;
 
 /// `sqlx::migrate!()` embeds `migrations/`, so a new or changed migration must rebuild the app.
-const SQLITE_BUILD_RS: &str = r#"//! Turns app/ into routes at build time.
+const DATABASE_BUILD_RS: &str = r#"//! Turns app/ into routes at build time.
 
 fn main() {
     // `sqlx::migrate!()` embeds these files: a new or changed migration rebuilds the app.
@@ -431,7 +606,7 @@ async fn layout(children: Children) -> View {
                 <Head />
             </head>
             <body>
-                <header><a href={Route::Home}>"__NAME__"</a></header>
+                <header><a href={Route::Home}>"__NAME__"</a>__NAV__</header>
                 <main>{children}</main>
             </body>
         </html>
@@ -494,7 +669,7 @@ code {
   body { color: #ededed; background: #0a0a0a; }
   code { background: #1c1c1c; }
 }
-__STYLES_ISLANDS____STYLES_JS__"#;
+__STYLES_ISLANDS____STYLES_JS____STYLES_AUTH__"#;
 
 const README_MD: &str = r#"# __NAME__
 
@@ -521,19 +696,20 @@ update the manifest to a container-visible path, or switch to the Git dependency
 
 Set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through your runtime's secret
 configuration. Use the same secret on each instance and terminate TLS at a reverse proxy.
+Set `COLDFORGE_TRUSTED_PROXIES` to the proxy's address, or every visitor shares one rate limit.
 The container defaults to production mode and port 8080. Point your liveness probe at
 `GET /_cf/health`. Add a separate readiness check if your app depends on external services.
 "#;
 
-const SQLITE_LIB_RS: &str = r#"//! __NAME__: a Coldforge app. Pages live in app/.
+const DATABASE_LIB_RS: &str = r#"//! __NAME__: a Coldforge app. Pages live in app/.
 
 pub mod db;
 
 /// What every page and action can ask for with `State<AppState>`.
 #[derive(Clone)]
 pub struct AppState {
-    /// The SQLite connection pool.
-    pub db: sqlx::SqlitePool,
+    /// The __DATABASE__ connection pool.
+    pub db: sqlx::__POOL__,
 }
 
 coldforge::app!(state = crate::AppState);
@@ -580,8 +756,8 @@ pub async fn connect() -> Result<SqlitePool, Box<dyn Error + Send + Sync>> {
 }
 "#;
 
-const SQLITE_MIGRATION: &str = r#"-- Migrations run at startup, in file name order, each one once. Add the next change as
--- 0002_something.sql; never edit a file that has been applied.
+const SQLITE_MIGRATION: &str = r#"-- Migrations run at startup, in file name order, each one once. Add the next change as a new
+-- file with the next number; never edit a file that has been applied.
 CREATE TABLE notes (
     id INTEGER PRIMARY KEY,
     body TEXT NOT NULL,
@@ -589,7 +765,7 @@ CREATE TABLE notes (
 );
 "#;
 
-const SQLITE_MAIN_RS: &str = r#"//! Opens the database, then serves the app on HOST:PORT, by default 127.0.0.1:3000.
+const DATABASE_MAIN_RS: &str = r#"//! Opens the database, then serves the app on HOST:PORT, by default 127.0.0.1:3000.
 
 use __LIB__::{AppState, db};
 
@@ -604,11 +780,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 "#;
 
-const SQLITE_PAGE_RS: &str = r#"use coldforge::prelude::*;
+const DATABASE_PAGE_RS: &str = r#"use coldforge::prelude::*;
 __PAGE_ISLANDS_USE__
 use crate::AppState;
 
-/// Reads the notes from the database and shows a form that adds one.
+/// Reads the notes from the database and shows a form that adds one. The list is live: every
+/// open page gets the new one when an action revalidates the `notes` tag.
 #[page]
 async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Result<View> {
     let notes: Vec<(i64, String)> =
@@ -617,16 +794,18 @@ async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Resul
             .await?;
     Ok(view! {
         <h1>"Welcome to __NAME__"</h1>
-        <p>"These notes are rows in SQLite. The page reads them in " <code>"app/page.rs"</code> ", and the form below writes one."</p>
+        <p>"These notes are rows in __DATABASE__. The page reads them in " <code>"app/page.rs"</code> ", and the form below writes one."</p>
         <ActionForm action={add_note}>
             {form.message().map(|message| view! { <p>{message}</p> })}
             <label>"Note " <input name="body" value={form.old("body")} /></label>
             {form.error("body").map(|error| view! { <p>{error}</p> })}
             <button>"Add"</button>
         </ActionForm>
-        __PAGE_ISLANDS_VIEW____PAGE_JS_VIEW__<ul>
-            {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
-        </ul>
+        __PAGE_ISLANDS_VIEW____PAGE_JS_VIEW__<Live tags=["notes"]>
+            <ul>
+                {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
+            </ul>
+        </Live>
     })
 }
 
@@ -645,10 +824,11 @@ async fn add_note(State(state): State<AppState>, Form(form): Form<NoteForm>) -> 
         invalid.add("body", "Write something first");
         return Err(invalid.into());
     }
-    sqlx::query("INSERT INTO notes (body) VALUES (?)")
+    sqlx::query("INSERT INTO notes (body) VALUES ($1)")
         .bind(body)
         .execute(&state.db)
         .await?;
+    revalidate_tag("notes");
     Ok(Redirect::back())
 }
 "#;
@@ -678,13 +858,13 @@ __README_ISLANDS____README_JS__
 - The database is the file `data/app.db`, created on first start and ignored by git. Set
   `DATABASE_URL` (for example `sqlite://other.db`) to use another file.
 - `migrations/` holds the schema as numbered `.sql` files, applied once each at startup and
-  embedded in the binary. Add a change as a new file, such as `0002_add_title.sql`, and never
-  edit one that has run.
+  embedded in the binary. Add a change as a new file with the next number, and never edit
+  one that has run.
 - `app/page.rs` shows the loop: the page reads rows and an `#[action]` writes one. Queries use
   `sqlx::query` and `query_as` with `.bind`, which are checked when they run, so the project
   builds without a database. Always pass values with `.bind`; never put them into the SQL text
   with `format!`.
-
+__README_AUTH__
 ## Deploy
 
 Generate and commit `Cargo.lock` with `cargo generate-lockfile`. Build with
@@ -699,6 +879,52 @@ needs one writer, so run one instance of the app per database file.
 Set `COLDFORGE_ENV=production` and supply `COLDFORGE_SECRET` through your runtime's secret
 configuration. Terminate TLS at a reverse proxy. The container defaults to production mode and
 port 8080. Point your liveness probe at `GET /_cf/health`.
+"#;
+
+const POSTGRES_README_MD: &str = r#"# __NAME__
+
+A [Coldforge](https://github.com/konstantinos193/coldforge) app with Postgres through
+[sqlx](https://github.com/launchbadge/sqlx).
+
+```sh
+coldforge dev      # run, rebuild on save, reload the browser
+coldforge build    # release binary with every asset inside
+coldforge start    # build, then run the release binary
+coldforge routes   # list the URLs the app answers
+```
+
+Pages live in `app/`: each folder is a URL segment and `page.rs` renders it. `not_found.rs`
+is shown for URLs that match no page, and an `error.rs` would show errors. CSS in `styles/`
+is bundled into one file that every page links through `<Head />`. Static files in `public/`
+are served from the root URL.
+__README_ISLANDS____README_JS__
+## Database
+
+- The app connects to `DATABASE_URL`, by default
+  `postgres://postgres:postgres@localhost:5432/postgres`. A server to develop with:
+  `docker run -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:18`.
+- `src/db.rs` opens the pool and applies the migrations. `src/main.rs` calls it before the
+  server starts, and the pool lives in `AppState`, which pages and actions take as
+  `State<AppState>`.
+- `migrations/` holds the schema as numbered `.sql` files, applied once each at startup and
+  embedded in the binary. Add a change as a new file with the next number, and never edit
+  one that has run.
+- `app/page.rs` shows the loop: the page reads rows and an `#[action]` writes one. Queries use
+  `sqlx::query` and `query_as` with `.bind`, which are checked when they run, so the project
+  builds without a database. Always pass values with `.bind`; never put them into the SQL text
+  with `format!`.
+__README_AUTH__
+## Deploy
+
+Generate and commit `Cargo.lock` with `cargo generate-lockfile`. Build with
+`cargo build --locked --release`, or run `docker build -t __NAME__ .` with the generated
+Dockerfile. If you used `--coldforge-path`, put the dependency in the build context and
+update the manifest to a container-visible path, or switch to the Git dependency.
+
+Set `DATABASE_URL` (add `?sslmode=verify-full` when the database is on another machine),
+`COLDFORGE_ENV=production` and `COLDFORGE_SECRET` through your runtime's secret configuration.
+Use the same secret on each instance, and terminate TLS at a reverse proxy. The container
+defaults to production mode and port 8080. Point your liveness probe at `GET /_cf/health`.
 "#;
 
 /// The app's dependency on its islands crate, in `[dependencies]`.
@@ -885,7 +1111,7 @@ mod tests {
 
     #[test]
     fn registry_source_matches_this_command_line() {
-        let dependencies = dependencies(&Source::Registry, Template::Basic).unwrap();
+        let dependencies = dependencies(&Source::Registry, Template::Basic, None).unwrap();
         assert_eq!(
             dependencies.app,
             format!("{{ version = \"{}\" }}", env!("CARGO_PKG_VERSION"))
@@ -899,7 +1125,7 @@ mod tests {
 
     #[test]
     fn git_source_points_at_the_repository() {
-        let dependencies = dependencies(&Source::Git, Template::Basic).unwrap();
+        let dependencies = dependencies(&Source::Git, Template::Basic, None).unwrap();
         assert_eq!(dependencies.app, format!("{{ git = \"{REPOSITORY}\" }}"));
         assert!(
             dependencies
@@ -910,7 +1136,7 @@ mod tests {
 
     #[test]
     fn islands_build_the_wasm_and_use_the_island_feature() {
-        let dependencies = dependencies(&Source::Registry, Template::Islands).unwrap();
+        let dependencies = dependencies(&Source::Registry, Template::Islands, None).unwrap();
         let version = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
         assert_eq!(
             dependencies.build,

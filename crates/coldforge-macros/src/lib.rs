@@ -12,6 +12,7 @@ mod component;
 mod island;
 mod props;
 mod segment;
+mod validate;
 
 /// Write HTML with JSX-like markup and get a `View`.
 ///
@@ -59,6 +60,27 @@ pub fn page(args: TokenStream, item: TokenStream) -> TokenStream {
     segment::expand(segment::Kind::Page, args.into(), item.into()).into()
 }
 
+/// Turn the function in a `guard.rs` into the check that runs before anything in its folder and
+/// the folders below: layouts, pages, `route.rs` handlers, kept pages, and the actions defined
+/// there, before their upload or form is read.
+///
+/// ```ignore
+/// // app/account/guard.rs
+/// #[guard]
+/// async fn guard(user: Option<User>) -> Result<(), Redirect> {
+///     if user.is_some() { Ok(()) } else { Err(Redirect::to("/signin")) }
+/// }
+/// ```
+///
+/// Arguments are extractors that work on request parts, as for a page. It returns `()` to let the
+/// request through, or a `Result<(), E>` where `E` turns into the response to send instead. An
+/// `Error` shows on the `error.rs` or `not_found.rs` above the guard's folder. Guards of outer
+/// folders run first.
+#[proc_macro_attribute]
+pub fn guard(args: TokenStream, item: TokenStream) -> TokenStream {
+    segment::expand(segment::Kind::Guard, args.into(), item.into()).into()
+}
+
 /// Turn a function into a layout that wraps every page below its folder.
 ///
 /// Same as `#[page]`, plus it must take `children: Children` and render `{children}` once.
@@ -84,6 +106,9 @@ pub fn layout(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   the form's page again with the errors and old input (read them with `FormState<sign>`).
 /// - `sign` becomes a unit struct standing for the endpoint. Post to it with
 ///   `<ActionForm action={sign}>`, and call the function as written with `sign::call`.
+/// - A form whose struct has `#[derive(Validate)]` is checked before the function runs.
+/// - `#[action(upload = "50MB")]` lets this action take larger uploads than the app's limit, or
+///   smaller ones only.
 /// - Every post must carry the page's CSRF token, which `<ActionForm>` adds. A hand-written
 ///   `<form action={sign}>` has none and is refused with `403`. Scripts send the token in an
 ///   `x-cf-csrf` header. Endpoints other sites call (webhooks) belong in `route.rs` instead.
@@ -93,6 +118,13 @@ pub fn layout(args: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
     action::expand(args.into(), item.into()).into()
+}
+
+/// State a form's rules on its fields, once: the action checks them before it runs, and
+/// `FormState::input` gives them to the browser. See the trait `Validate` for what they are.
+#[proc_macro_derive(Validate, attributes(validate))]
+pub fn validate(item: TokenStream) -> TokenStream {
+    validate::expand(item.into()).into()
 }
 
 /// Turn a function into a component usable as a tag in `view!`.

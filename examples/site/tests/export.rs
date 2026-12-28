@@ -11,11 +11,15 @@ async fn every_page_is_written_to_a_folder() {
         .unwrap();
     let docs = [
         "routing",
+        "links",
         "route-handlers",
         "components",
         "streaming",
+        "live",
         "actions",
         "sessions",
+        "accounts",
+        "jobs",
         "islands",
         "npm",
         "caching",

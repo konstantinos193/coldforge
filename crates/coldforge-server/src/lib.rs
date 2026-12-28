@@ -20,6 +20,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
+#[cfg(feature = "accounts")]
+pub mod accounts;
 mod body;
 mod boundary;
 pub mod cache;
@@ -32,8 +34,14 @@ mod form;
 mod headers;
 mod http;
 mod invalid;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub mod jobs;
 mod js_island;
+mod links;
+pub mod live;
 mod loading;
+#[cfg(feature = "mail")]
+pub mod mail;
 mod metadata;
 pub mod multipart;
 pub use metadata::{IntoMetadata, extract_metadata};
@@ -54,6 +62,8 @@ mod stream;
 mod submit;
 #[cfg(feature = "tls")]
 pub mod tls;
+mod upload;
+mod validate;
 
 pub use body::{ActionInput, Form, same_name};
 pub use boundary::{Fallbacks, PageError, UrlPattern, fallback_response, finish_page};
@@ -67,6 +77,7 @@ pub use form::{ActionForm, ActionFormProps};
 pub use headers::CspNonce;
 pub use invalid::{FormState, Invalid};
 pub use js_island::{JsIsland, JsIslandProps, JsIslandPropsBuilder};
+pub use live::{Live, LiveProps, LivePropsBuilder};
 pub use loading::{Rendering, Shell, finish_loading_page};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
@@ -75,6 +86,9 @@ pub use session::{MemoryStore, Session, SessionStore, Sessions, StoreFuture};
 #[cfg(feature = "redis")]
 pub use shared::RedisStore;
 pub use submit::{FormContext, run_action};
+#[doc(hidden)]
+pub use submit::{no_guard, run_guarded};
+pub use validate::{FormMessages, Probe, Problem, WithRules, WithoutRules};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -212,6 +226,30 @@ pub trait IntoSegment {
     fn into_segment(self) -> std::result::Result<View, Response>;
 }
 
+/// What a `#[guard]` function may return: `()`, or a `Result` whose error is the response sent
+/// instead of the page.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not what a guard returns",
+    label = "return `()` or `Result<(), E>`, where `E` turns into a response, like `Error` or `Redirect`"
+)]
+pub trait IntoGuard {
+    /// Let the request through, or answer it.
+    #[allow(clippy::result_large_err)] // The error is the response itself, once per request.
+    fn into_guard(self) -> std::result::Result<(), Response>;
+}
+
+impl IntoGuard for () {
+    fn into_guard(self) -> std::result::Result<(), Response> {
+        Ok(())
+    }
+}
+
+impl<E: IntoResponse> IntoGuard for std::result::Result<(), E> {
+    fn into_guard(self) -> std::result::Result<(), Response> {
+        self.map_err(IntoResponse::into_response)
+    }
+}
+
 impl IntoSegment for View {
     fn into_segment(self) -> std::result::Result<View, Response> {
         Ok(self)
@@ -261,6 +299,14 @@ pub trait Action: Copy + Send + Sync + 'static {
     const NAME: &'static str;
     /// Where it is mounted: `/_cf/action/` and a hash of [`NAME`](Action::NAME).
     const PATH: &'static str;
+    /// The largest upload it takes, from `#[action(upload = "..")]`. `None` is the app's limit.
+    #[doc(hidden)]
+    const UPLOAD_LIMIT: Option<usize> = None;
+    /// The rules of the form it reads, from `#[derive(Validate)]`.
+    #[doc(hidden)]
+    fn rules() -> &'static [coldforge_view::FieldRules] {
+        &[]
+    }
 }
 
 /// Marks an [`Action`] as mounted by the router generated from `app/`.
@@ -321,6 +367,11 @@ pub fn respond_with_metadata(
             all.stylesheet(*href)
         })
         .merge(metadata);
+    let metadata = if form.transitions() {
+        metadata.stylesheet(links::TRANSITIONS)
+    } else {
+        metadata
+    };
     let view = layouts
         .into_iter()
         .rev()
@@ -329,10 +380,11 @@ pub fn respond_with_metadata(
     // npm component load its loader.
     let wasm = form.islands_script().filter(|_| view.has_islands());
     let js = form.js_islands_script().filter(|_| view.has_js_islands());
+    let live = view.has_live().then_some(live::SCRIPT);
     let has_head = view.has_head();
     let mut metadata = metadata;
     let mut scripts_without_head = Vec::new();
-    for src in [wasm, js].into_iter().flatten() {
+    for src in [wasm, js, live].into_iter().flatten() {
         if has_head {
             metadata = metadata.module_script(src);
         } else {
@@ -341,15 +393,17 @@ pub fn respond_with_metadata(
     }
     let view = view.fill_head(metadata);
     if view.has_awaits() {
-        let kind = |script: Option<&'static str>, used: Option<&'static str>, js| stream::Islands {
-            script,
-            in_head: used.is_some() && has_head,
-            in_page: used.is_some(),
-            js,
-        };
+        let kind =
+            |script: Option<&'static str>, used: Option<&'static str>, kind| stream::Islands {
+                script,
+                in_head: used.is_some() && has_head,
+                in_page: used.is_some(),
+                kind,
+            };
         let islands = [
-            kind(form.islands_script(), wasm, false),
-            kind(form.js_islands_script(), js, true),
+            kind(form.islands_script(), wasm, stream::Kind::Wasm),
+            kind(form.js_islands_script(), js, stream::Kind::Js),
+            kind(Some(live::SCRIPT), live, stream::Kind::Live),
         ];
         return stream::respond(view, form, islands);
     }

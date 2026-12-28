@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -265,7 +265,16 @@ impl Predicate for PublicCompression {
 pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
     let health = Router::new()
         .route("/_cf/health", get(liveness))
-        .route(crate::csrf::ENDPOINT, get(crate::csrf::endpoint));
+        .route(crate::csrf::ENDPOINT, get(crate::csrf::endpoint))
+        .route(crate::links::RULES, get(crate::links::rules_endpoint))
+        .route(
+            crate::links::TRANSITIONS,
+            get(crate::links::transitions_endpoint),
+        )
+        .route(crate::live::ENDPOINT, get(crate::live::endpoint))
+        .route(crate::live::SCRIPT, get(crate::live::script_endpoint));
+    #[cfg(feature = "mail")]
+    let health = health.merge(crate::mail::mailbox::routes());
     let router = if crate::dev::templates_file().is_some() {
         // Under `coldforge dev`: markup edited since the build, before anything renders.
         router.layer(from_fn(crate::dev::templates_layer))
@@ -275,6 +284,7 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
     router
         // A cancelled handler drops its session changes. Liveness needs neither layer.
         .layer(from_fn(crate::session::layer))
+        .layer(from_fn(crate::live::layer))
         .layer(from_fn(limit_application))
         .merge(trace_routes(health))
         .layer(CatchPanicLayer::custom(panic_response))
@@ -291,6 +301,33 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Deadline(pub(crate) tokio::time::Instant);
 
+/// Lets a request move its own deadline: an action that takes large uploads needs the time to
+/// receive one, which the app's request timeout does not know of.
+#[derive(Clone, Debug)]
+pub(crate) struct MoreTime {
+    until: Arc<Mutex<tokio::time::Instant>>,
+    request_timeout: Duration,
+}
+
+impl MoreTime {
+    /// Allow `time` from now, if that is later than the deadline.
+    pub(crate) fn allow(&self, time: Duration) {
+        let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        *until = (*until).max(tokio::time::Instant::now() + time);
+    }
+
+    /// Back to the app's request timeout, counted from now.
+    pub(crate) fn restart(&self) -> Deadline {
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        *self.until.lock().unwrap_or_else(PoisonError::into_inner) = deadline;
+        Deadline(deadline)
+    }
+
+    fn until(&self) -> tokio::time::Instant {
+        *self.until.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 async fn limit_application(mut request: Request, next: Next) -> Response {
     let Some(limits) = request.extensions().get::<Arc<ProductionLimits>>().cloned() else {
         return next.run(request).await;
@@ -305,7 +342,29 @@ async fn limit_application(mut request: Request, next: Next) -> Response {
     };
     let deadline = tokio::time::Instant::now() + limits.request_timeout;
     request.extensions_mut().insert(Deadline(deadline));
-    match tokio::time::timeout_at(deadline, next.run(request)).await {
+    let more_time = MoreTime {
+        until: Arc::new(Mutex::new(deadline)),
+        request_timeout: limits.request_timeout,
+    };
+    request.extensions_mut().insert(more_time.clone());
+    let mut answer = std::pin::pin!(next.run(request));
+    let answer = loop {
+        let until = more_time.until();
+        match tokio::time::timeout_at(until, &mut answer).await {
+            Err(_) if more_time.until() > until => {}
+            answer => break answer,
+        }
+    };
+    match answer {
+        // An event stream has limits of its own, and would otherwise hold its permit for good.
+        Ok(response)
+            if response
+                .extensions()
+                .get::<crate::live::LongLived>()
+                .is_some() =>
+        {
+            response
+        }
         // A body still being produced (a streamed page) counts against the limit until it ends.
         Ok(response)
             if http_body::Body::size_hint(response.body())
