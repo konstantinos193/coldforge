@@ -488,7 +488,7 @@ fn new_with_js_bundles_its_component_as_generated() {
     }
     let dockerfile = read("Dockerfile");
     assert!(
-        dockerfile.starts_with("FROM node:22-trixie-slim AS js\n"),
+        dockerfile.starts_with("FROM node:26-trixie-slim AS js\n"),
         "{dockerfile}"
     );
     assert!(dockerfile.contains("RUN npm ci\n"), "{dockerfile}");

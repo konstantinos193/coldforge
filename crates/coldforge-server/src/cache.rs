@@ -74,6 +74,8 @@ struct Entry {
 struct Entries {
     map: HashMap<String, Entry>,
     bytes: usize,
+    /// When everything was last dropped, in the store's `epoch` ticks.
+    cleared: u64,
 }
 
 impl Entries {
@@ -153,12 +155,18 @@ impl Store {
     }
 
     /// The current epoch: a computation that started at it is stored only if none of its tags
-    /// were revalidated since.
+    /// were revalidated since, and the store was not cleared.
     fn now(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
 
     fn insert(&self, key: String, entry: Entry, started: u64) {
+        // Held from the checks to the insertion: a revalidation in between would find nothing
+        // to drop, and the old value would then be kept.
+        let mut entries = lock(&self.entries);
+        if entries.cleared > started {
+            return;
+        }
         {
             let revalidated = lock(&self.revalidated);
             if entry
@@ -169,7 +177,6 @@ impl Store {
                 return;
             }
         }
-        let mut entries = lock(&self.entries);
         entries.remove(&key);
         let full = |entries: &Entries| {
             entries.map.len() >= MAX_ENTRIES || entries.bytes + entry.bytes > MAX_PAGE_BYTES_TOTAL
@@ -199,6 +206,13 @@ impl Store {
         let at = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.revalidated).insert(tag.into(), at);
         lock(&self.entries).retain(|entry| !entry.tags.iter().any(|t| &**t == tag));
+    }
+
+    /// Drop everything, and whatever is still being computed when it lands.
+    fn clear(&self) {
+        let mut entries = lock(&self.entries);
+        entries.cleared = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        entries.retain(|_| false);
     }
 }
 
@@ -323,11 +337,9 @@ pub(crate) fn revalidate_here(tag: &str) {
 }
 
 /// Drop everything this instance keeps: it may have missed revalidations, or, under
-/// `coldforge dev`, the markup of its pages changed.
+/// `coldforge dev`, the markup of its pages changed. A page still rendering is not kept.
 pub(crate) fn forget_all() {
-    let store = &*STORE;
-    store.epoch.fetch_add(1, Ordering::SeqCst);
-    lock(&store.entries).retain(|_| false);
+    STORE.clear();
 }
 
 /// Share the page cache and [`shared_cached`] values with every instance through the Redis at
@@ -565,7 +577,7 @@ where
     fn call(&mut self, request: Request) -> Self::Future {
         let inner = self.inner.clone();
         let config = self.config;
-        Box::pin(async move { Ok(page(config, inner, request).await) })
+        Box::pin(async move { Ok(page(&STORE, config, inner, request).await) })
     }
 }
 
@@ -583,7 +595,12 @@ where
     }
 }
 
-async fn page<S>(config: Option<PageCache>, inner: S, request: Request) -> Response
+async fn page<S>(
+    store: &'static Store,
+    config: Option<PageCache>,
+    inner: S,
+    request: Request,
+) -> Response
 where
     S: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
@@ -614,7 +631,20 @@ where
         .extensions
         .get::<Session>()
         .is_some_and(|session| !session.is_anonymous());
-    let store = &*STORE;
+
+    // An export writes what this router renders. The cache is left out of it: under this URL it
+    // may hold the page of another app in the process.
+    if let Some(Exported(copy)) = parts.extensions.get::<Exported>().cloned() {
+        return match render(inner, parts).await {
+            Rendered::Page(page) => {
+                let response = page.respond(&visitor, nonce, "miss");
+                *lock(&copy) = Some(Arc::new(page));
+                response
+            }
+            Rendered::Once(page) => page.respond(&visitor, nonce, "miss"),
+            Rendered::Other(response) => response,
+        };
+    }
 
     if let Some(stored) = find_page(store, &key, config).await {
         let (page, fresh) = stored;
@@ -962,6 +992,10 @@ where
     }
 }
 
+/// One of an app's pages: its route, cache settings and `params` function.
+#[doc(hidden)]
+pub type PageEntry = (&'static str, Option<PageCache>, Option<ParamsFn>);
+
 /// Put on a request that asks the generated router to call a `params` function: only the router
 /// has the app's state. It is an extension, so no request from outside can carry one.
 #[derive(Clone)]
@@ -970,12 +1004,31 @@ struct ParamsRequest {
     list: Arc<Mutex<Option<ParamsFuture>>>,
 }
 
-/// Whether `request` asks for a static page's URLs; if so, its `params` function has been called
-/// with `state`, and this is the answer. The generated `router()` calls it first.
+/// Put on a request that asks the generated router what it has to prerender. Each router answers
+/// for itself, so two apps in one process do not mix. An extension too, for the same reason.
+#[derive(Clone, Default)]
+struct PlanRequest(Arc<Mutex<Option<AppPlan>>>);
+
+/// Put on the request an export renders a page with: where the page cache leaves the copy.
+#[derive(Clone, Default)]
+struct Exported(Arc<Mutex<Option<Arc<StoredPage>>>>);
+
+/// Answer a request of [`prerender`] or [`export`], which ask for the app's static pages and
+/// files, and for the URLs a `params` function lists. `None` for every other request. The
+/// generated `router()` calls it first, with all its pages and embedded files.
 #[doc(hidden)]
-pub fn answer_params<S: Send + Sync + 'static>(request: &Request, state: &S) -> Option<Response> {
-    let asked = request.extensions().get::<ParamsRequest>()?;
-    *lock(&asked.list) = Some((asked.params)(state));
+pub fn answer_prerender<S: Send + Sync + 'static>(
+    request: &Request,
+    state: &S,
+    pages: &[PageEntry],
+    assets: &'static [crate::StaticAsset],
+) -> Option<Response> {
+    if let Some(asked) = request.extensions().get::<ParamsRequest>() {
+        *lock(&asked.list) = Some((asked.params)(state));
+    } else {
+        let PlanRequest(plan) = request.extensions().get::<PlanRequest>()?;
+        *lock(plan) = Some(AppPlan::new(pages, assets));
+    }
     Some(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1015,38 +1068,52 @@ enum Prerender {
 }
 
 /// What `serve` renders when it starts, and the app's embedded files, which an export copies.
-static PRERENDER: Mutex<(Vec<Prerender>, &'static [crate::StaticAsset])> =
-    Mutex::new((Vec::new(), &[]));
-
-/// Note which of the app's pages `serve` renders when it starts, from every page's route,
-/// cache settings and `params` function: the static ones without parameters, and those with
-/// parameters whose `params` lists their URLs. The generated `router()` calls it.
-#[doc(hidden)]
-pub fn prerender_on_start(
-    pages: &[(&'static str, Option<PageCache>, Option<ParamsFn>)],
+struct AppPlan {
+    pages: Vec<Prerender>,
     assets: &'static [crate::StaticAsset],
-) {
-    let pages = pages
-        .iter()
-        .filter(|(_, settings, _)| settings.is_some_and(|settings| settings.revalidate.is_none()))
-        .filter_map(|&(path, _, params)| {
-            if !path.contains('{') {
-                Some(Prerender::Url(path))
-            } else {
-                params.map(|params| Prerender::Params(path, params))
-            }
-        })
-        .collect();
-    *lock(&PRERENDER) = (pages, assets);
+}
+
+impl AppPlan {
+    /// Of all `pages`, the static ones without parameters, and those with parameters whose
+    /// `params` lists their URLs.
+    fn new(pages: &[PageEntry], assets: &'static [crate::StaticAsset]) -> Self {
+        let pages = pages
+            .iter()
+            .filter(|(_, settings, _)| {
+                settings.is_some_and(|settings| settings.revalidate.is_none())
+            })
+            .filter_map(|&(path, _, params)| {
+                if !path.contains('{') {
+                    Some(Prerender::Url(path))
+                } else {
+                    params.map(|params| Prerender::Params(path, params))
+                }
+            })
+            .collect();
+        Self { pages, assets }
+    }
+}
+
+/// Ask `router` what it has to prerender. An error is the status something else answered with.
+async fn app_plan(router: &axum::Router) -> Result<AppPlan, StatusCode> {
+    use tower::ServiceExt;
+    let asked = PlanRequest::default();
+    let mut request = Request::new(Body::empty());
+    *request.uri_mut() = axum::http::Uri::from_static("/_cf/prerender");
+    request.extensions_mut().insert(asked.clone());
+    let Ok(response) = router.clone().oneshot(request).await;
+    lock(&asked.0).take().ok_or_else(|| response.status())
 }
 
 /// The URLs of the static pages to render: those without parameters, then every one the
 /// `params` functions list. Then the routes whose function failed, with why.
-async fn prerender_urls(router: &axum::Router) -> (Vec<String>, Vec<(&'static str, String)>) {
-    let pages = lock(&PRERENDER).0.clone();
+async fn prerender_urls(
+    router: &axum::Router,
+    plan: &AppPlan,
+) -> (Vec<String>, Vec<(&'static str, String)>) {
     let mut urls = Vec::new();
     let mut failed = Vec::new();
-    for page in pages {
+    for &page in &plan.pages {
         match page {
             Prerender::Url(path) => urls.push(path.to_owned()),
             Prerender::Params(route, params) => match list_params(router, route, params).await {
@@ -1070,7 +1137,7 @@ async fn prerender_urls(router: &axum::Router) -> (Vec<String>, Vec<(&'static st
     (urls, failed)
 }
 
-/// What [`prerender`] rendered.
+/// What [`render_plan`] rendered.
 #[derive(Debug, Default)]
 pub(crate) struct Prerendered {
     /// The pages kept, each with the copy it rendered.
@@ -1081,25 +1148,50 @@ pub(crate) struct Prerendered {
     unlisted: Vec<(&'static str, String)>,
 }
 
-/// Render every page [`prerender_on_start`] noted through `router`, which keeps them: its first
-/// visitors get the copy. A page that fails is only logged, and renders on its first visit.
+/// Render the static pages of `router`, which keeps them: its first visitors get the copy. A
+/// page that fails is only logged, and renders on its first visit.
+pub(crate) async fn prerender(router: &axum::Router) -> Prerendered {
+    match app_plan(router).await {
+        Ok(plan) => render_plan(router, &plan, false).await,
+        // Not a generated router: it has no static pages.
+        Err(StatusCode::NOT_FOUND) => Prerendered::default(),
+        Err(status) => {
+            tracing::warn!(
+                status = status.as_u16(),
+                "a layer around the router answered for it: static pages render on their first \
+                 visit"
+            );
+            Prerendered::default()
+        }
+    }
+}
+
+/// Render the pages of `plan` through `router`: into the cache, or for an export only.
 ///
 /// The copies are taken as each page renders, since the cache is bounded: a site larger than
 /// it evicts early pages while later ones render, and an export must still write them.
-pub(crate) async fn prerender(router: &axum::Router) -> Prerendered {
+async fn render_plan(router: &axum::Router, plan: &AppPlan, exporting: bool) -> Prerendered {
     use tower::ServiceExt;
-    let (urls, unlisted) = prerender_urls(router).await;
+    let (urls, unlisted) = prerender_urls(router, plan).await;
     let renders = urls.into_iter().map(|url| {
         let router = router.clone();
         async move {
             let request = Request::get(url.as_str()).body(Body::empty());
-            let Ok(request) = request else {
+            let Ok(mut request) = request else {
                 tracing::warn!(url, "static page has a URL that is not valid");
                 return Err(url);
             };
+            let exported = exporting.then(Exported::default);
+            if let Some(exported) = &exported {
+                request.extensions_mut().insert(exported.clone());
+            }
             let Ok(response) = router.oneshot(request).await;
             let status = response.status();
-            if let Some((page, _)) = stored_page(&STORE, &format!("page:{url}")) {
+            let copy = match exported {
+                Some(Exported(copy)) => lock(&copy).take(),
+                None => stored_page(&STORE, &format!("page:{url}")).map(|(page, _)| page),
+            };
+            if let Some(page) = copy {
                 tracing::info!(url, "static page rendered");
                 Ok((url, page))
             } else {
@@ -1141,7 +1233,8 @@ pub(crate) async fn prerender(router: &axum::Router) -> Prerendered {
 ///
 /// # Errors
 ///
-/// When a `params` function fails, a page does not render (or is not kept), a URL cannot be a
+/// When a layer around the router answers in its place, a `params` function fails, a page does
+/// not render (or is not kept), a URL cannot be a
 /// file name, two pages or files would be written to one place, or a file cannot be written.
 /// Nothing is written until everything has rendered and has a place of its own.
 pub async fn export_static(router: axum::Router, dir: &std::path::Path) -> std::io::Result<()> {
@@ -1151,7 +1244,14 @@ pub async fn export_static(router: axum::Router, dir: &std::path::Path) -> std::
 /// [`export_static`], for `serve`.
 pub(crate) async fn export(router: &axum::Router, dir: &std::path::Path) -> std::io::Result<()> {
     use std::io;
-    let rendered = prerender(router).await;
+    let app = app_plan(router).await.map_err(|status| {
+        let problem = format!(
+            "a layer around the router answered {status} before the app could list its static pages"
+        );
+        eprintln!("coldforge: {problem}");
+        io::Error::other(problem)
+    })?;
+    let rendered = render_plan(router, &app, true).await;
     if !rendered.unlisted.is_empty() || !rendered.failed.is_empty() {
         let mut problems: Vec<String> = rendered
             .unlisted
@@ -1183,19 +1283,18 @@ pub(crate) async fn export(router: &axum::Router, dir: &std::path::Path) -> std:
             continue;
         }
         let html = page.body.replace(NONCE_MARK, "").into_bytes();
-        plan.add(format!("the page {url}"), url, "index.html", html.into())?;
+        plan.add_page(url, html.into())?;
         pages += 1;
     }
-    let assets = lock(&PRERENDER).1;
-    for asset in assets {
+    for asset in app.assets {
         for path in std::iter::once(asset.path).chain(asset.hashed) {
-            plan.add(format!("the file {path}"), path, "", asset.bytes.into())?;
+            plan.add_file(path, asset.bytes.into())?;
         }
     }
     let removed = plan.write(dir)?;
     println!(
         "coldforge: exported {pages} pages and {} files to {}",
-        assets.len(),
+        app.assets.len(),
         dir.display()
     );
     if removed > 0 {
@@ -1651,11 +1750,17 @@ mod tests {
         }
     }
 
-    /// `app`, asking `params` functions with `state` as the generated router does.
-    fn with_listing(app: Router, state: Listing) -> Router {
+    /// `app`, answering for its `pages` and `assets` with `state` as the generated router does.
+    fn planned(
+        app: Router,
+        state: Listing,
+        pages: &[PageEntry],
+        assets: &'static [crate::StaticAsset],
+    ) -> Router {
+        let pages = pages.to_vec();
         app.layer(axum::middleware::from_fn(
             move |request: Request, next: axum::middleware::Next| {
-                let answer = answer_params(&request, &state);
+                let answer = answer_prerender(&request, &state, &pages, assets);
                 async move {
                     match answer {
                         Some(response) => response,
@@ -1702,19 +1807,29 @@ mod tests {
         assert!(listed_rooms(&3_u8).await.is_err());
     }
 
-    // One test, since what `serve` renders is noted once per process.
     #[tokio::test]
     async fn static_pages_are_rendered_before_their_first_visit_and_can_be_exported() {
         let rooms = Listing(Ok(&["/prerendered/1", "/prerendered/b%20c"]));
-        let app = with_listing(app(&[]), rooms.clone());
-        static ASSETS: &[crate::StaticAsset] = &[crate::StaticAsset {
-            path: "/images/logo.svg",
-            bytes: b"<svg/>",
-            etag: "W/\"1\"",
-            immutable: false,
-            hashed: Some("/images/logo.0123456789abcdef.svg"),
-        }];
-        prerender_on_start(
+        static ASSETS: &[crate::StaticAsset] = &[
+            crate::StaticAsset {
+                path: "/images/logo.svg",
+                bytes: b"<svg/>",
+                etag: "W/\"1\"",
+                immutable: false,
+                hashed: Some("/images/logo.0123456789abcdef.svg"),
+            },
+            // A file's name is not a URL: its percent sign is one (#132).
+            crate::StaticAsset {
+                path: "/sale%20today.txt",
+                bytes: b"half price",
+                etag: "W/\"3\"",
+                immutable: false,
+                hashed: None,
+            },
+        ];
+        let app = planned(
+            self::app(&[]),
+            rooms.clone(),
             &[
                 ("/prerendered", STATIC.0, None),
                 ("/prerendered/{id}", STATIC.0, Some(listed_rooms)),
@@ -1728,7 +1843,7 @@ mod tests {
             ASSETS,
         );
         assert_eq!(
-            prerender_urls(&app).await,
+            prerender_urls(&app, &app_plan(&app).await.ok().unwrap()).await,
             (
                 [
                     "/prerendered",
@@ -1768,9 +1883,12 @@ mod tests {
         assert!(!dir.path().join("prerendered-form").exists());
         assert_eq!(read("images/logo.svg"), "<svg/>");
         assert_eq!(read("images/logo.0123456789abcdef.svg"), "<svg/>");
+        assert_eq!(read("sale%20today.txt"), "half price");
 
         // A page the cache evicts before the export is written is still exported.
-        prerender_on_start(
+        let app = planned(
+            self::app(&[]),
+            rooms.clone(),
             &[
                 ("/prerendered/{id}", STATIC.0, Some(listed_rooms)),
                 ("/prerendered-evicts", STATIC.0, None),
@@ -1783,7 +1901,12 @@ mod tests {
         assert!(dir.path().join("prerendered-evicts/index.html").exists());
 
         // Exported again without `/prerendered-evicts`: its file goes.
-        prerender_on_start(&[("/prerendered/{id}", STATIC.0, Some(listed_rooms))], &[]);
+        let app = planned(
+            self::app(&[]),
+            rooms.clone(),
+            &[("/prerendered/{id}", STATIC.0, Some(listed_rooms))],
+            &[],
+        );
         export(&app, dir.path()).await.unwrap();
         assert!(dir.path().join("prerendered/1/index.html").exists());
         assert!(!dir.path().join("prerendered-evicts").exists());
@@ -1796,7 +1919,12 @@ mod tests {
             immutable: false,
             hashed: None,
         }];
-        prerender_on_start(&[("/prerendered", STATIC.0, None)], CLASH);
+        let app = planned(
+            self::app(&[]),
+            rooms.clone(),
+            &[("/prerendered", STATIC.0, None)],
+            CLASH,
+        );
         let clash = tempfile::tempdir().unwrap();
         let error = export(&app, clash.path()).await.unwrap_err().to_string();
         assert!(
@@ -1807,14 +1935,16 @@ mod tests {
         assert!(std::fs::read_dir(clash.path()).unwrap().next().is_none());
 
         // A `params` function that fails says which one and why, and what was exported stays.
-        prerender_on_start(
-            &[
-                ("/prerendered", STATIC.0, None),
-                ("/prerendered/{id}", STATIC.0, Some(listed_rooms)),
-            ],
-            &[],
-        );
-        let down = with_listing(self::app(&[]), Listing(Err("the database is down")));
+        let pages = [
+            ("/prerendered", STATIC.0, None),
+            (
+                "/prerendered/{id}",
+                STATIC.0,
+                Some(listed_rooms as ParamsFn),
+            ),
+        ];
+        let down = Listing(Err("the database is down"));
+        let down = planned(self::app(&[]), down, &pages, &[]);
         let error = export(&down, dir.path()).await.unwrap_err().to_string();
         assert!(
             error.contains("the `params` function of /prerendered/{id} failed")
@@ -1825,7 +1955,7 @@ mod tests {
         // The server starts all the same, with the pages it could list.
         assert_eq!(prerender(&down).await.kept.len(), 1);
         // A layer that answers before the router is named as the reason.
-        let locked = with_listing(self::app(&[]), rooms).layer(axum::middleware::from_fn(
+        let locked = planned(self::app(&[]), rooms, &pages, &[]).layer(axum::middleware::from_fn(
             |_: Request, _: axum::middleware::Next| async { StatusCode::UNAUTHORIZED },
         ));
         let error = export(&locked, dir.path()).await.unwrap_err();
@@ -1835,6 +1965,108 @@ mod tests {
                 .contains("a layer around the router answered 401"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn two_apps_in_one_process_export_their_own_pages_and_files() {
+        // Issue #133: the last router made decided what every export wrote. Both apps have a
+        // page at `/two-apps`, which the process-wide cache keeps under one key.
+        static BLUE: &[crate::StaticAsset] = &[crate::StaticAsset {
+            path: "/blue.txt",
+            bytes: b"blue",
+            etag: "W/\"1\"",
+            immutable: false,
+            hashed: None,
+        }];
+        static RED: &[crate::StaticAsset] = &[crate::StaticAsset {
+            path: "/red.txt",
+            bytes: b"red",
+            etag: "W/\"2\"",
+            immutable: false,
+            hashed: None,
+        }];
+        let make = |name: &'static str, own: &'static str, assets| {
+            let page = move || async move { axum::response::Html(name) };
+            let routes = Router::new()
+                .route("/two-apps", get(page).layer(STATIC))
+                .route(own, get(page).layer(STATIC));
+            let pages = [("/two-apps", STATIC.0, None), (own, STATIC.0, None)];
+            planned(routes, Listing(Ok(&[])), &pages, assets)
+        };
+        let blue = make("blue", "/two-apps/blue", BLUE);
+        let red = make("red", "/two-apps/red", RED);
+        // Blue is running, so its page is the one in the cache.
+        assert_eq!(prerender(&blue).await.kept.len(), 2);
+        for order in [[&blue, &red], [&red, &blue]] {
+            for app in order {
+                let name = if std::ptr::eq(app, &raw const blue) {
+                    "blue"
+                } else {
+                    "red"
+                };
+                let other = if name == "blue" { "red" } else { "blue" };
+                let dir = tempfile::tempdir().unwrap();
+                export(app, dir.path()).await.unwrap();
+                let read = |file: String| std::fs::read_to_string(dir.path().join(file)).unwrap();
+                assert_eq!(read("two-apps/index.html".to_owned()), name);
+                assert_eq!(read(format!("two-apps/{name}/index.html")), name);
+                assert_eq!(read(format!("{name}.txt")), name);
+                assert!(!dir.path().join(format!("two-apps/{other}")).exists());
+                assert!(!dir.path().join(format!("{other}.txt")).exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_rendering_while_the_cache_is_cleared_is_not_kept() {
+        // Issue #136: markup hot reload clears the cache while an old render still runs. Its
+        // own store, since clearing the shared one would disturb the other tests.
+        let store: &'static Store = Box::leak(Box::default());
+        let markup = Arc::new(Mutex::new("old"));
+        let (reached, mut at_gate) = tokio::sync::mpsc::unbounded_channel();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let service = {
+            let (markup, gate) = (Arc::clone(&markup), Arc::clone(&gate));
+            tower::service_fn(move |_: Request| {
+                let (markup, gate) = (Arc::clone(&markup), Arc::clone(&gate));
+                let reached = reached.clone();
+                async move {
+                    let html = *lock(&markup);
+                    reached.send(()).unwrap();
+                    gate.acquire().await.unwrap().forget();
+                    Ok::<_, Infallible>(html.into_response())
+                }
+            })
+        };
+        // Without tags: nothing but the clear can drop it.
+        let settings = PageCache {
+            revalidate: None,
+            tags: &[],
+        };
+        let visit = || {
+            let request = Request::get("/hot").body(Body::empty()).unwrap();
+            tokio::spawn(page(store, Some(settings), service.clone(), request))
+        };
+        let body = async |response: Response| {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 10).await;
+            String::from_utf8(bytes.unwrap().to_vec()).unwrap()
+        };
+
+        let old = visit();
+        at_gate.recv().await.unwrap();
+        *lock(&markup) = "new";
+        store.clear();
+        gate.add_permits(1);
+        assert_eq!(body(old.await.unwrap()).await, "old");
+
+        gate.add_permits(1);
+        let next = visit().await.unwrap();
+        assert_eq!(next.headers()[CACHE_HEADER], "miss");
+        assert_eq!(body(next).await, "new");
+        // A render that began after the clear is kept.
+        let kept = visit().await.unwrap();
+        assert_eq!(kept.headers()[CACHE_HEADER], "hit");
+        assert_eq!(body(kept).await, "new");
     }
 
     fn app_settings() -> Option<PageCache> {

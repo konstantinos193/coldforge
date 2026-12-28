@@ -34,7 +34,8 @@ const LOADS: [&str; 4] = ["now", "visible", "idle", "interaction"];
 /// `props` is any `Serialize` value, sent to the browser as JSON: a struct or map gives its
 /// fields as the component's props, and anything else arrives as the `value` prop. The
 /// component also gets `emit(name, detail)`, which dispatches a bubbling `CustomEvent` from the
-/// island's element, for the page's other scripts and islands to listen to.
+/// island's element, for the page's other scripts and islands to listen to. The name `emit` is
+/// reserved: a prop of yours under it is dropped, with an error in the browser's console.
 ///
 /// The server renders the tag's children (a fallback: a summary, a table, "Loading…") inside a
 /// `<cf-js-island>` element, and the browser replaces them with the component. Readers without

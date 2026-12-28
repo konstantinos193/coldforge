@@ -50,10 +50,6 @@ pub(crate) fn load_templates(file: &Path) {
     let edited: Vec<Edited> = serde_json::from_slice(&bytes).unwrap_or_default();
     let first = seen.is_none();
     *seen = Some(bytes);
-    // Cached and static pages hold the old markup.
-    if !first {
-        crate::cache::forget_all();
-    }
     coldforge_view::hot::replace(
         edited
             .into_iter()
@@ -65,6 +61,11 @@ pub(crate) fn load_templates(file: &Path) {
             })
             .collect(),
     );
+    // Cached and static pages hold the old markup, and so may one still rendering: dropped once
+    // the new markup is in place, so that whatever began before it is not kept.
+    if !first {
+        crate::cache::forget_all();
+    }
 }
 
 pub(crate) async fn templates_layer(request: Request, next: Next) -> Response {

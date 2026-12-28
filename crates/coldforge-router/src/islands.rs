@@ -127,12 +127,14 @@ fn embed_modules(
         let url = format!("/_cf/islands/snippets/{}.js", &digest[..16]);
         let file = out_dir.join(format!("coldforge_snippet_{}.js", &digest[..16]));
         write_if_changed(&file, module.source.as_bytes())?;
-        // The specifier is a string literal, in either quote style, wherever the glue uses it.
+        // The specifier is a string literal, in either quote style.
         let mut found = false;
         for quote in ['\'', '"'] {
             let literal = format!("{quote}{}{quote}", module.specifier);
-            found |= glue.contains(&literal);
-            glue = glue.replace(&literal, &format!("{quote}{url}{quote}"));
+            let (new, replaced) =
+                replace_imported(&glue, &literal, &format!("{quote}{url}{quote}"));
+            found |= replaced;
+            glue = new;
         }
         if !found {
             return Err(RouterError::new(format!(
@@ -144,12 +146,48 @@ fn embed_modules(
             files.push(EmbeddedModule { url, file, digest });
         }
     }
-    if glue.contains("./snippets/") {
-        return Err(RouterError::new(
-            "the glue still imports a `./snippets/` module that was not embedded",
-        ));
+    if let Some(import) = relative_import(&glue) {
+        return Err(RouterError::new(format!(
+            "the glue still imports `{import}`, a module that was not embedded"
+        )));
     }
     Ok((glue, files))
+}
+
+/// `glue` with the string `literal` replaced where it is imported, and whether it was anywhere.
+///
+/// The glue also names each module as a key of the object it instantiates the wasm with. The
+/// wasm looks its imports up under the names it was compiled with, so those keys must stay.
+#[cfg(any(feature = "islands", test))]
+fn replace_imported(glue: &str, literal: &str, with: &str) -> (String, bool) {
+    let mut out = String::with_capacity(glue.len());
+    let mut rest = glue;
+    let mut found = false;
+    while let Some(at) = rest.find(literal) {
+        out.push_str(&rest[..at]);
+        let imported = ends_with_import(&out);
+        out.push_str(if imported { with } else { literal });
+        found |= imported;
+        rest = &rest[at + literal.len()..];
+    }
+    out.push_str(rest);
+    (out, found)
+}
+
+/// Whether a string after `code` is a module to import: `from`, `import` or `import(` ends it.
+#[cfg(any(feature = "islands", test))]
+fn ends_with_import(code: &str) -> bool {
+    let code = code.trim_end();
+    let (code, words): (_, &[&str]) = match code.strip_suffix('(') {
+        Some(code) => (code.trim_end(), &["import"]),
+        None => (code, &["import", "from"]),
+    };
+    words
+        .iter()
+        .filter_map(|word| code.strip_suffix(word))
+        .any(|before| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        })
 }
 
 /// A token of JavaScript, as much as [`relative_import`] needs: comments and whitespace are
@@ -800,7 +838,7 @@ mod wasm {
                 root.join("Cargo.toml"),
                 "[package]\nname = \"snippet-islands\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
                  [lib]\ncrate-type = [\"cdylib\"]\n\
-                 [dependencies]\nwasm-bindgen = \"=0.2.130\"\n[workspace]\n",
+                 [dependencies]\nwasm-bindgen = \"=0.2.131\"\n[workspace]\n",
             )
             .unwrap();
             // The repository's lockfile pins the dependencies, so this resolves offline too.
@@ -847,8 +885,22 @@ pub fn run() -> String {
             std::fs::create_dir_all(&out).unwrap();
             let bundle = crate::islands::package(&glue, &modules, &bytes, &out).unwrap();
             let js = std::fs::read_to_string(out.join("coldforge_islands.js")).unwrap();
-            assert!(!js.contains("./snippets/"), "{js}");
+            assert_eq!(crate::islands::relative_import(&js), None, "{js}");
             assert!(js.matches("/_cf/islands/snippets/").count() >= 2);
+            // The wasm asks for its imports by the names it was compiled with (#125). Only
+            // `inline_answer` is one: `greet` takes strings, so it goes through the glue.
+            let text = String::from_utf8_lossy(&bytes);
+            let mut names: Vec<&str> = text
+                .match_indices("./snippets/")
+                .filter_map(|(at, _)| text[at..].split_inclusive(".js").next())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), 1, "{names:?}");
+            for name in names {
+                let key = [format!("\"{name}\""), format!("'{name}'")];
+                assert!(key.iter().any(|key| js.contains(key)), "{name}: {js}");
+            }
             assert_eq!(bundle.assets.len(), 4);
             // The files are the modules as written.
             let embedded: Vec<String> = std::fs::read_dir(&out)
@@ -1039,9 +1091,14 @@ mod tests {
         let mods = modules("export const a = 1;", "export function greet() {}");
         let bundle = package(SNIPPET_GLUE, &mods, b"\0asm", out.path()).unwrap();
         let js = std::fs::read_to_string(out.path().join("coldforge_islands.js")).unwrap();
-        assert!(!js.contains("./snippets/"), "{js}");
-        // Both quote styles and the import object's key are rewritten.
-        assert_eq!(js.matches("/_cf/islands/snippets/").count(), 3);
+        assert_eq!(crate::islands::relative_import(&js), None, "{js}");
+        // Both quote styles are rewritten. The import object's key is not: the wasm looks the
+        // module up under it (#125).
+        assert_eq!(js.matches("/_cf/islands/snippets/").count(), 2);
+        assert!(
+            js.contains("imports['./snippets/app-1/inline0.js'] = __wbg_star0;"),
+            "{js}"
+        );
         assert_eq!(bundle.assets.len(), 4);
         for (module, asset) in mods.iter().zip(&bundle.assets[2..]) {
             let digest = sha256_hex(module.source.as_bytes());
@@ -1054,6 +1111,33 @@ mod tests {
                 .join(format!("coldforge_snippet_{}.js", &digest[..16]));
             assert_eq!(std::fs::read_to_string(file).unwrap(), module.source);
         }
+    }
+
+    #[test]
+    fn a_module_specifier_is_replaced_only_where_it_is_imported() {
+        for imported in [
+            "import * as a from './m.js'",
+            "import{a}from'./m.js'",
+            "import './m.js'",
+            "await import( './m.js')",
+            "export * from\n'./m.js'",
+        ] {
+            let (new, found) = replace_imported(imported, "'./m.js'", "'/x'");
+            assert!(found && new == imported.replace("./m.js", "/x"), "{new}");
+        }
+        for key in [
+            "imports['./m.js'] = a",
+            "{ './m.js': a }",
+            "f('./m.js')",
+            "Array.from('./m.js')",
+        ] {
+            let kept = replace_imported(key, "'./m.js'", "'/x'");
+            assert_eq!(kept, (key.to_owned(), false));
+        }
+        // A module the glue names without importing it is an error, not a page that breaks.
+        let out = tempfile::tempdir().unwrap();
+        let glue = "imports['./snippets/app-1/inline0.js'] = a;";
+        assert!(package(glue, &modules("a", "b"), b"\0asm", out.path()).is_err());
     }
 
     #[test]

@@ -17,10 +17,10 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use std::task::{Context, Poll, Waker};
 
-use coldforge_view::{InOrderPart, Pending, View, ViewFuture, escape};
+use coldforge_view::{InOrderPart, IslandKinds, Pending, View, ViewFuture, escape};
 use futures_util::FutureExt;
 use futures_util::future::{AbortHandle, Abortable, BoxFuture};
-use futures_util::stream::{FuturesOrdered, FuturesUnordered, StreamExt};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 
 use crate::FormContext;
@@ -43,6 +43,11 @@ pub(crate) struct Islands {
 }
 
 impl Islands {
+    /// Whether `found` has an island of this kind and the `<head>` does not load its script.
+    fn needed_by(&self, found: IslandKinds) -> bool {
+        !self.in_head && if self.js { found.js } else { found.wasm }
+    }
+
     /// Whether `view` renders an island of this kind.
     fn rendered_by(&self, view: &View) -> bool {
         if self.js {
@@ -162,14 +167,23 @@ enum Step {
     Done,
 }
 
+/// A block the page still waits for.
+struct Running {
+    handle: AbortHandle,
+    /// The block whose fallback holds it.
+    inside: Option<u32>,
+    /// The islands in its fallback.
+    fallback_islands: IslandKinds,
+}
+
 struct State {
     step: Step,
     running: FuturesUnordered<Block>,
-    /// Each running block's handle, and the block whose fallback holds it.
-    handles: HashMap<u32, (AbortHandle, Option<u32>)>,
+    /// The blocks whose fallbacks are on the page.
+    handles: HashMap<u32, Running>,
     next_id: u32,
-    /// For each kind of island: a block rendered one and the page's `<head>` does not load
-    /// its script, so the tail must.
+    /// For each kind of island: the page shows one (in a block, or in a fallback that stays) and
+    /// its `<head>` does not load the script, so the tail must.
     needs_script: [bool; 2],
     /// The closing `</body></html>`, sent last.
     tail: String,
@@ -184,10 +198,15 @@ fn blocks(
     let mut next_id = 0;
     let kinds = page.islands;
     let mut needs_script = kinds.map(|kind| kind.in_page && !kind.in_head);
-    let mut shell =
-        view.into_streaming_html_with(&page.fields, &mut next_id, &mut pending, &mut |future| {
-            ready_now(future, &kinds, &mut needs_script)
-        });
+    let mut found = IslandKinds::default();
+    let mut shell = view.into_streaming_html_with(
+        &page.fields,
+        &mut next_id,
+        &mut pending,
+        &mut found,
+        &mut ready_now,
+    );
+    need(&kinds, found, &mut needs_script);
     if page.dev {
         crate::dev::inject(&mut shell, Some(&page.nonce));
     }
@@ -236,6 +255,7 @@ fn blocks(
                                  their fallbacks stay"
                             );
                             state.running.clear();
+                            state.fallbacks_stay();
                         }
                     }
                     state.step = Step::Tail(std::mem::take(&mut state.tail));
@@ -260,12 +280,36 @@ fn blocks(
 impl State {
     /// Run `pending` blocks, each cancellable.
     fn start(&mut self, pending: Vec<Pending>) {
-        for Pending { id, future, inside } in pending {
+        for block in pending {
+            let Pending {
+                id,
+                future,
+                inside,
+                islands,
+            } = block;
             let (handle, registration) = AbortHandle::new_pair();
-            self.handles.insert(id, (handle, inside));
+            self.handles.insert(
+                id,
+                Running {
+                    handle,
+                    inside,
+                    fallback_islands: islands,
+                },
+            );
             self.running.push(Box::pin(
                 Abortable::new(run(id, future), registration).map(Result::ok),
             ));
+        }
+    }
+
+    /// The fallbacks still on the page are there for good: their islands need their scripts.
+    fn fallbacks_stay(&mut self) {
+        for (_, block) in self.handles.drain() {
+            need(
+                &self.page.islands,
+                block.fallback_islands,
+                &mut self.needs_script,
+            );
         }
     }
 
@@ -278,12 +322,12 @@ impl State {
             let inside: Vec<u32> = self
                 .handles
                 .iter()
-                .filter(|(_, (_, inside))| *inside == Some(parent))
+                .filter(|(_, block)| block.inside == Some(parent))
                 .map(|(&child, _)| child)
                 .collect();
             for child in inside {
-                if let Some((handle, _)) = self.handles.remove(&child) {
-                    handle.abort();
+                if let Some(block) = self.handles.remove(&child) {
+                    block.handle.abort();
                 }
                 gone.push(child);
             }
@@ -296,17 +340,16 @@ impl State {
         self.replaced(id);
         let mut html = String::new();
         if let Some(view) = view {
-            let kinds = self.page.islands;
-            mark(&kinds, &view, &mut self.needs_script);
-            let mut needs = self.needs_script;
+            let mut found = IslandKinds::default();
             let mut pending = Vec::new();
             html = view.into_streaming_html_with(
                 &self.page.fields,
                 &mut self.next_id,
                 &mut pending,
-                &mut |future| ready_now(future, &kinds, &mut needs),
+                &mut found,
+                &mut ready_now,
             );
-            self.needs_script = needs;
+            need(&self.page.islands, found, &mut self.needs_script);
             self.start(pending);
         }
         format!(
@@ -327,17 +370,21 @@ struct InOrder {
 /// What is left to send of a page streamed in order.
 enum Item {
     Html(String),
-    /// The next block from `InOrderState::blocks`; the fallback stands in if it is not waited for.
-    Block(View),
+    /// A block; the fallback stands in if the deadline passes before it resolves.
+    Block {
+        id: u32,
+        fallback: View,
+    },
 }
 
 struct InOrderState {
     items: std::collections::VecDeque<Item>,
-    /// Every block's future, all running, yielding in document order.
-    blocks: FuturesOrdered<BoxFuture<'static, (u32, Option<View>)>>,
-    /// The deadline passed: the remaining blocks keep their fallbacks.
-    late: bool,
+    /// The blocks still running, all at once. Emptied when the deadline passes.
+    blocks: FuturesUnordered<BoxFuture<'static, (u32, Option<View>)>>,
+    /// Blocks that resolved before their place in the page was reached (`None`: it panicked).
+    done: HashMap<u32, Option<View>>,
     needs_script: [bool; 2],
+    /// The closing `</body></html>`, until it is sent; empty when the page has none.
     tail: Option<String>,
     page: InOrder,
 }
@@ -347,55 +394,62 @@ struct InOrderState {
 /// script is needed, so readers without JavaScript see every block.
 ///
 /// Blocks inside a block are waited for with it. In production, blocks still running at the
-/// deadline keep their fallbacks.
+/// deadline keep their fallbacks; those that resolved in time are shown, wherever they stand.
 fn in_order(
     view: View,
     page: InOrder,
 ) -> impl futures_util::Stream<Item = Result<String, Infallible>> + Send + 'static {
     let mut items = std::collections::VecDeque::new();
-    let mut blocks: FuturesOrdered<BoxFuture<'static, _>> = FuturesOrdered::new();
+    let blocks: FuturesUnordered<BoxFuture<'static, _>> = FuturesUnordered::new();
     let mut id = 0;
-    for part in view.into_in_order_parts(&page.fields) {
+    let mut found = IslandKinds::default();
+    for part in view.into_in_order_parts(&page.fields, &mut found) {
         match part {
             InOrderPart::Html(html) => items.push_back(Item::Html(html)),
             InOrderPart::Block { future, fallback } => {
                 // Blocks inside the block resolve as soon as it does, not when it is reached.
                 let future: ViewFuture = Box::pin(async move { future.await.resolve().await });
-                blocks.push_back(run(id, future).boxed());
+                blocks.push(run(id, future).boxed());
+                items.push_back(Item::Block { id, fallback });
                 id += 1;
-                items.push_back(Item::Block(fallback));
             }
         }
     }
-    // The closing `</body>` is in the last piece of markup; the islands' scripts go before it.
-    let mut tail = None;
-    if let Some(Item::Html(last)) = items.back_mut() {
-        tail = Some(split_tail(last));
-    }
+    // The closing `</body>` is in the last piece of markup; the islands' scripts go before it. A
+    // page that ends with a block has none, and its scripts still go last.
+    let tail = match items.back_mut() {
+        Some(Item::Html(last)) => split_tail(last),
+        Some(Item::Block { .. }) | None => String::new(),
+    };
+    let mut needs_script = page.islands.map(|kind| kind.in_page && !kind.in_head);
+    need(&page.islands, found, &mut needs_script);
     let state = InOrderState {
         items,
         blocks,
-        late: false,
-        needs_script: page.islands.map(|kind| kind.in_page && !kind.in_head),
-        tail,
+        done: HashMap::new(),
+        needs_script,
+        tail: Some(tail),
         page,
     };
     futures_util::stream::unfold(state, |mut state| async move {
         let chunk = match state.items.pop_front() {
             Some(Item::Html(html)) => html,
-            Some(Item::Block(fallback)) => state.next_block(fallback).await,
+            Some(Item::Block { id, fallback }) => state.block(id, fallback).await,
             None => {
+                let mut end = state.tail.take()?;
                 let mut chunk = String::new();
                 for (kind, needed) in state.page.islands.iter().zip(state.needs_script) {
                     if needed && let Some(src) = kind.script {
                         chunk.push_str(&module_script(src));
                     }
                 }
-                let mut end = state.tail.take()?;
                 if state.page.dev {
                     crate::dev::inject(&mut end, state.page.nonce.as_deref());
                 }
                 chunk.push_str(&end);
+                if chunk.is_empty() {
+                    return None;
+                }
                 chunk
             }
         };
@@ -404,48 +458,69 @@ fn in_order(
 }
 
 impl InOrderState {
-    /// The next block's HTML, or `fallback`'s when the deadline passes first.
-    async fn next_block(&mut self, fallback: View) -> String {
-        if !self.late {
-            let deadline = self.page.deadline;
-            let resolved = async {
-                let (_, view) = self.blocks.next().await?;
-                view
-            };
-            let resolved = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline, resolved).await,
-                None => Ok(resolved.await),
-            };
-            match resolved {
-                Ok(view) => {
-                    let view = view.unwrap_or_else(View::empty);
-                    mark(&self.page.islands, &view, &mut self.needs_script);
-                    return view.into_html_with_form_fields(&self.page.fields);
+    /// Block `id`'s HTML, or `fallback`'s when the deadline passes first.
+    async fn block(&mut self, id: u32, fallback: View) -> String {
+        let fields = &self.page.fields;
+        if let Some(view) = resolved(&mut self.blocks, &mut self.done, id, self.page.deadline).await
+        {
+            let view = view.unwrap_or_else(View::empty);
+            mark(&self.page.islands, &view, &mut self.needs_script);
+            return view.into_html_with_form_fields(fields);
+        }
+        need(
+            &self.page.islands,
+            fallback.islands_with_fallbacks(),
+            &mut self.needs_script,
+        );
+        fallback.into_html_with_form_fields(fields)
+    }
+}
+
+/// Wait for block `id`, keeping the others that resolve meanwhile in `done`. `None` when the
+/// deadline passes first; every block that had not resolved by then is dropped.
+async fn resolved(
+    blocks: &mut FuturesUnordered<BoxFuture<'static, (u32, Option<View>)>>,
+    done: &mut HashMap<u32, Option<View>>,
+    id: u32,
+    deadline: Option<Instant>,
+) -> Option<Option<View>> {
+    loop {
+        if let Some(view) = done.remove(&id) {
+            return Some(view);
+        }
+        let next = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, blocks.next()).await,
+            None => Ok(blocks.next().await),
+        };
+        match next {
+            Ok(Some((other, view))) => {
+                done.insert(other, view);
+            }
+            // Dropped at the deadline, while an earlier block was waited for.
+            Ok(None) => return None,
+            Err(_) => {
+                while let Some(Some((other, view))) = blocks.next().now_or_never() {
+                    done.insert(other, view);
                 }
-                Err(_) => {
+                if !blocks.is_empty() {
                     tracing::warn!(
+                        blocks = blocks.len(),
                         "the request deadline passed before every <Await> block resolved; \
                          their fallbacks stay"
                     );
-                    self.late = true;
+                    blocks.clear();
                 }
             }
         }
-        mark(&self.page.islands, &fallback, &mut self.needs_script);
-        fallback.into_html_with_form_fields(&self.page.fields)
     }
 }
 
 /// A block whose future is already done (its data was cached, say) is written in place, so the
 /// visitor never sees its fallback. A future that panics on this first try renders nothing.
-/// `needed` notes the kinds of island the view written in place renders, which need their script.
-fn ready_now(future: &mut ViewFuture, kinds: &PageIslands, needed: &mut [bool; 2]) -> Option<View> {
+fn ready_now(future: &mut ViewFuture) -> Option<View> {
     let mut cx = Context::from_waker(Waker::noop());
     match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut cx))) {
-        Ok(Poll::Ready(view)) => {
-            mark(kinds, &view, needed);
-            Some(view)
-        }
+        Ok(Poll::Ready(view)) => Some(view),
         Ok(Poll::Pending) => None,
         Err(_) => {
             tracing::error!("an <Await> block panicked; it renders nothing");
@@ -456,10 +531,17 @@ fn ready_now(future: &mut ViewFuture, kinds: &PageIslands, needed: &mut [bool; 2
 
 /// Note in `needed` each kind of island `view` renders whose script the `<head>` does not load.
 fn mark(kinds: &PageIslands, view: &View, needed: &mut [bool; 2]) {
+    let found = IslandKinds {
+        wasm: view.has_islands(),
+        js: view.has_js_islands(),
+    };
+    need(kinds, found, needed);
+}
+
+/// Note in `needed` each kind of island in `found` whose script the `<head>` does not load.
+fn need(kinds: &PageIslands, found: IslandKinds, needed: &mut [bool; 2]) {
     for (kind, needed) in kinds.iter().zip(needed) {
-        if kind.rendered_by(view) && !kind.in_head {
-            *needed = true;
-        }
+        *needed |= kind.needed_by(found);
     }
 }
 
@@ -676,11 +758,133 @@ mod tests {
                 "<html><body><main>",
                 "<p>fast</p>",
                 "<i>b</i>",
-                "<i>c</i>",
+                "<p>quick</p>",
                 "</main>",
                 "</body></html>",
             ]
         );
+    }
+
+    fn js_island_view() -> View {
+        let mut out = HtmlWriter::new();
+        out.js_islands();
+        out.raw("<cf-js-island></cf-js-island>");
+        out.finish()
+    }
+
+    /// An app with both kinds of island, on a page that renders none outside its blocks.
+    const BOTH_KINDS: PageIslands = [
+        Islands {
+            script: Some("/_cf/islands.js"),
+            in_head: false,
+            in_page: false,
+            js: false,
+        },
+        Islands {
+            script: Some("/_cf/js/loader.js"),
+            in_head: false,
+            in_page: false,
+            js: true,
+        },
+    ];
+
+    const RUST_SCRIPT: &str = r#"<script type="module" src="/_cf/islands.js"></script>"#;
+    const NPM_SCRIPT: &str = r#"<script type="module" src="/_cf/js/loader.js"></script>"#;
+
+    #[tokio::test(start_paused = true)]
+    async fn in_order_loads_the_scripts_of_a_page_that_ends_with_a_block() {
+        for (island, script) in [(island_view(), RUST_SCRIPT), (js_island_view(), NPM_SCRIPT)] {
+            let mut page = HtmlWriter::new();
+            page.raw("<h1>Rooms</h1>");
+            page.view(awaiting(after(10, island), "wait"));
+            let sent = chunks(respond(page.finish(), &in_order_context(None), BOTH_KINDS)).await;
+            assert_eq!(sent.len(), 3, "{sent:#?}");
+            assert_eq!(sent[2], script);
+        }
+
+        // Nothing to load: no empty chunk at the end.
+        let page = awaiting(after(10, html("<p>done</p>")), "wait");
+        let sent = chunks(respond(page, &in_order_context(None), BOTH_KINDS)).await;
+        assert_eq!(sent, ["<p>done</p>"]);
+    }
+
+    fn with_fallback(future: impl Future<Output = View> + Send + 'static, fallback: View) -> View {
+        coldforge_view::Await(
+            AwaitProps::__cf_builder()
+                .future(future)
+                .children(fallback)
+                .__cf_build(),
+        )
+    }
+
+    fn out_of_order_context(deadline: Option<Instant>) -> FormContext {
+        context(Request_ {
+            nonce: CspNonce::generate(),
+            deadline,
+            islands: false,
+        })
+        .0
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_island_in_a_fallback_that_stays_loads_its_script_once() {
+        let contexts: [fn(Option<Instant>) -> FormContext; 2] =
+            [in_order_context, out_of_order_context];
+        for context in contexts {
+            for (island, script) in [
+                (island_view as fn() -> View, RUST_SCRIPT),
+                (js_island_view, NPM_SCRIPT),
+            ] {
+                let deadline = || Some(Instant::now() + Duration::from_millis(100));
+                let never = std::future::pending::<View>;
+
+                let page = document(vec![
+                    with_fallback(never(), island()),
+                    with_fallback(never(), island()),
+                ]);
+                let sent = chunks(respond(page, &context(deadline()), BOTH_KINDS)).await;
+                assert_eq!(
+                    sent.last().unwrap(),
+                    &format!("{script}</body></html>"),
+                    "{sent:#?}"
+                );
+                assert_eq!(sent.concat().matches("type=\"module\"").count(), 1);
+
+                // In the fallback of a block inside a fallback.
+                let page = document(vec![with_fallback(
+                    never(),
+                    with_fallback(never(), island()),
+                )]);
+                let sent = chunks(respond(page, &context(deadline()), BOTH_KINDS)).await;
+                assert_eq!(sent.last().unwrap(), &format!("{script}</body></html>"));
+
+                // Replaced in time: the island is gone, and nothing is loaded for it.
+                let page = document(vec![
+                    with_fallback(
+                        after(10, html("<p>done</p>")),
+                        with_fallback(never(), island()),
+                    ),
+                    with_fallback(never(), html("wait")),
+                ]);
+                let sent = chunks(respond(page, &context(deadline()), BOTH_KINDS)).await;
+                assert_eq!(sent.last().unwrap(), "</body></html>", "{sent:#?}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_island_in_the_fallback_of_a_view_rendered_twice_loads_its_script() {
+        for form in [in_order_context(None), out_of_order_context(None)] {
+            // The first copy runs the block, the second shows the fallback for good.
+            let block = with_fallback(after(10, html("<p>done</p>")), island_view());
+            let page = document(vec![block.clone(), block]);
+            let sent = chunks(respond(page, &form, BOTH_KINDS)).await;
+            assert_eq!(
+                sent.last().unwrap(),
+                &format!("{RUST_SCRIPT}</body></html>"),
+                "{sent:#?}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

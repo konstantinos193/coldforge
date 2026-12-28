@@ -20,15 +20,18 @@ const __cf_ready = () =>
   }));
 
 // The server's props: an object's fields are the component's props, `null` is none, and
-// anything else is the `value` prop. `emit` dispatches a bubbling event from the island.
+// anything else is the `value` prop. `emit` dispatches a bubbling event from the island; the
+// name is reserved, so data under it is dropped, with an error saying so.
 const __cf_props = (island) => {
   const data = JSON.parse(island.dataset.props ?? "null");
   const props =
     data === null ? {} : typeof data === "object" && !Array.isArray(data) ? data : { value: data };
-  if (!("emit" in props)) {
-    props.emit = (name, detail) =>
-      island.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
-  }
+  if ("emit" in props)
+    console.error(
+      `coldforge: ${island.dataset.cfJs} has a prop named "emit", which is reserved for the function that sends events; rename the prop`,
+    );
+  props.emit = (name, detail) =>
+    island.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   return props;
 };
 

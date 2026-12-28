@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
-use crate::{HtmlWriter, Render, Segment, View};
+use crate::{HtmlWriter, IslandKind, Render, Segment, View};
 
 /// A future that renders a view, boxed so a [`View`] can hold it.
 pub type ViewFuture = Pin<Box<dyn Future<Output = View> + Send + 'static>>;
@@ -52,6 +52,25 @@ impl PartialEq for Deferred {
 
 impl Eq for Deferred {}
 
+/// Which kinds of island some markup holds, so the page can load the scripts that start them.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IslandKinds {
+    /// Rust islands (`#[island]`).
+    pub wasm: bool,
+    /// npm components (`<JsIsland>`).
+    pub js: bool,
+}
+
+impl IslandKinds {
+    fn add(&mut self, kind: IslandKind) {
+        match kind {
+            IslandKind::Wasm => self.wasm = true,
+            IslandKind::Js => self.js = true,
+        }
+    }
+}
+
 /// A block the server still has to send: the id its placeholder was written with, and the
 /// future that renders it.
 #[doc(hidden)]
@@ -63,6 +82,9 @@ pub struct Pending {
     /// The block whose fallback holds this one's placeholder, if any. When that block is
     /// swapped in, the fallback is gone and this block is no longer wanted.
     pub inside: Option<u32>,
+    /// The islands in this block's fallback, which need their script if the fallback stays.
+    /// Those in the fallbacks of blocks inside it are in those blocks' own records.
+    pub islands: IslandKinds,
 }
 
 impl std::fmt::Debug for Pending {
@@ -82,6 +104,26 @@ impl View {
         self.segments.iter().any(|s| matches!(s, Segment::Await(_)))
     }
 
+    /// The islands this view shows when no `<Await>` block of it resolves: its own, and those in
+    /// the blocks' fallbacks.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn islands_with_fallbacks(&self) -> IslandKinds {
+        let mut found = IslandKinds::default();
+        self.note_islands(&mut found);
+        found
+    }
+
+    fn note_islands(&self, found: &mut IslandKinds) {
+        for segment in &self.segments {
+            match segment {
+                Segment::Islands(kind) => found.add(*kind),
+                Segment::Await(deferred) => deferred.fallback.note_islands(found),
+                Segment::Html(_) | Segment::Slot | Segment::FormFields | Segment::Head => {}
+            }
+        }
+    }
+
     /// The HTML to send first, with `fields` wherever a form asked for its hidden fields, and
     /// each `<Await>` block written as a placeholder around its fallback:
     /// `<template id="cf-a{id}"></template>fallback<!--/cf-a{id}-->`.
@@ -95,18 +137,23 @@ impl View {
         next_id: &mut u32,
         pending: &mut Vec<Pending>,
     ) -> String {
-        self.into_streaming_html_with(fields, next_id, pending, &mut |_| None)
+        let mut islands = IslandKinds::default();
+        self.into_streaming_html_with(fields, next_id, pending, &mut islands, &mut |_| None)
     }
 
     /// Like [`into_streaming_html`](Self::into_streaming_html), but each block is first offered
     /// to `ready`: when it returns a view (the future was already done), that view is written in
     /// place of the block, with no placeholder and no fallback.
+    ///
+    /// `islands` notes the kinds of island in the markup that stays; those in a block's fallback
+    /// are in its [`Pending`] record, as the block usually replaces them.
     #[doc(hidden)]
     pub fn into_streaming_html_with(
         self,
         fields: &str,
         next_id: &mut u32,
         pending: &mut Vec<Pending>,
+        islands: &mut IslandKinds,
         ready: &mut dyn FnMut(&mut ViewFuture) -> Option<View>,
     ) -> String {
         let mut html = String::new();
@@ -115,6 +162,7 @@ impl View {
             fields,
             next_id,
             pending,
+            islands,
             ready,
             fallback_of: None,
         });
@@ -126,7 +174,8 @@ impl View {
             match segment {
                 Segment::Html(part) => out.html.push_str(&part),
                 Segment::FormFields => out.html.push_str(out.fields),
-                Segment::Slot | Segment::Head | Segment::Islands(_) => {}
+                Segment::Slot | Segment::Head => {}
+                Segment::Islands(kind) => out.islands.add(kind),
                 Segment::Await(deferred) => match deferred.take() {
                     Some(mut future) => {
                         if let Some(view) = (out.ready)(&mut future) {
@@ -138,10 +187,17 @@ impl View {
                         out.html
                             .push_str(&format!(r#"<template id="cf-a{id}"></template>"#));
                         let inside = out.fallback_of.replace(id);
+                        let around = std::mem::take(out.islands);
                         deferred.fallback.write_streaming(out);
+                        let islands = std::mem::replace(out.islands, around);
                         out.fallback_of = inside;
                         out.html.push_str(&format!("<!--/cf-a{id}-->"));
-                        out.pending.push(Pending { id, future, inside });
+                        out.pending.push(Pending {
+                            id,
+                            future,
+                            inside,
+                            islands,
+                        });
                     }
                     None => deferred.fallback.write_streaming(out),
                 },
@@ -151,16 +207,17 @@ impl View {
 
     /// The view in document order for in-order streaming: HTML (with `fields` where a form asked
     /// for them), and each `<Await>` block as its future and fallback. Blocks inside blocks stay
-    /// inside their block's view.
+    /// inside their block's view. `islands` notes the kinds of island in the HTML parts.
     #[doc(hidden)]
-    pub fn into_in_order_parts(self, fields: &str) -> Vec<InOrderPart> {
+    pub fn into_in_order_parts(self, fields: &str, islands: &mut IslandKinds) -> Vec<InOrderPart> {
         let mut parts = Vec::new();
         let mut html = String::new();
         for segment in self.segments {
             match segment {
                 Segment::Html(part) => html.push_str(&part),
                 Segment::FormFields => html.push_str(fields),
-                Segment::Slot | Segment::Head | Segment::Islands(_) => {}
+                Segment::Slot | Segment::Head => {}
+                Segment::Islands(kind) => islands.add(kind),
                 Segment::Await(deferred) => match deferred.take() {
                     Some(future) => {
                         parts.push(InOrderPart::Html(std::mem::take(&mut html)));
@@ -169,7 +226,10 @@ impl View {
                             fallback: deferred.fallback,
                         });
                     }
-                    None => html.push_str(&deferred.fallback.into_html_with_form_fields(fields)),
+                    None => {
+                        deferred.fallback.note_islands(islands);
+                        html.push_str(&deferred.fallback.into_html_with_form_fields(fields));
+                    }
                 },
             }
         }
@@ -250,6 +310,8 @@ struct Streaming<'a> {
     fields: &'a str,
     next_id: &'a mut u32,
     pending: &'a mut Vec<Pending>,
+    /// The islands in the markup being written: the page's, or a fallback's.
+    islands: &'a mut IslandKinds,
     ready: &'a mut dyn FnMut(&mut ViewFuture) -> Option<View>,
     /// The block whose fallback is being written.
     fallback_of: Option<u32>,
@@ -514,14 +576,16 @@ mod tests {
         let mut next = 0;
         let mut pending = Vec::new();
         let mut cx = Context::from_waker(Waker::noop());
-        let html =
-            view.into_streaming_html_with("", &mut next, &mut pending, &mut |future| match future
-                .as_mut()
-                .poll(&mut cx)
-            {
+        let html = view.into_streaming_html_with(
+            "",
+            &mut next,
+            &mut pending,
+            &mut IslandKinds::default(),
+            &mut |future| match future.as_mut().poll(&mut cx) {
                 Poll::Ready(view) => Some(view),
                 Poll::Pending => None,
-            });
+            },
+        );
         assert_eq!(
             html,
             r#"<main><p>cached</p><template id="cf-a0"></template><i>slow</i><!--/cf-a0--></main>"#

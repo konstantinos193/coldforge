@@ -23,6 +23,8 @@ coldforge = { path = "../../crates/coldforge", default-features = false, feature
 futures-util = { version = "=0.3.34", default-features = false }
 tokio = { workspace = true, features = ["sync", "time"] }
 serde_urlencoded.workspace = true
+# A second app, whose router is used beside this one's.
+site = { path = "../../examples/site" }
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
 

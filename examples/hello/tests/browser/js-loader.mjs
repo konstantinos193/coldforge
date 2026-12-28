@@ -40,6 +40,10 @@ export function Throws({ text }) {
 export function DeepThrows({ text }) {
   return <section><b>before</b><Throws text={text} /></section>;
 }
+export function Emits({ text, emit }) {
+  useLog(text);
+  return <button onClick={() => emit("picked", { text })}>{text}</button>;
+}
 export function LayoutThrows({ text }) {
   useLayoutEffect(() => { if (window.__broken) throw new Error("layout effect failed on purpose"); }, []);
   return <p class="ok" className="ok">{text}</p>;
@@ -67,7 +71,7 @@ const SHEETS = {
 };
 
 async function bundle(framework) {
-  const names = ["Plain", "Throws", "DeepThrows", "LayoutThrows"];
+  const names = ["Plain", "Throws", "DeepThrows", "LayoutThrows", "Emits"];
   const table = names.map((name) => `${name}: () => import("components").then((m) => __cf_export(m, "${name}"))`);
   for (const name of ["Special", "Common", "Lost"])
     table.push(`${name}: () => import("components").then((m) => __cf_export(m, "Plain"))`);
@@ -374,6 +378,35 @@ const cases = {
     assert.deepEqual(problems, []);
     await page.close();
   },
+};
+
+// #134: `emit` is always the function that sends events. Data under that name is dropped, and
+// the console says which component has it.
+cases["#134 a prop named emit"] = async () => {
+  const errors = [];
+  const { page, problems, mounted } = await open(
+    island("plain", "Emits") +
+      island("clash", "Emits").replace('{"text":"clash"}', '{"text":"clash","emit":"data"}'),
+    async (page) => {
+      page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+      await page.addInitScript(() => {
+        window.__picked = [];
+        document.addEventListener("picked", (event) =>
+          window.__picked.push([event.target.id, event.detail.text]),
+        );
+      });
+    },
+  );
+  for (const id of ["plain", "clash"]) {
+    await mounted(id);
+    await page.click(`#${id} button`);
+  }
+  assert.deepEqual(problems, []);
+  assert.deepEqual(await page.evaluate(() => window.__picked), [["plain", "plain"], ["clash", "clash"]]);
+  const said = errors.filter((text) => text.includes("reserved"));
+  assert.equal(said.length, 1, errors.join("\n"));
+  assert.match(said[0], /Emits has a prop named "emit"/);
+  await page.close();
 };
 
 const failed = [];

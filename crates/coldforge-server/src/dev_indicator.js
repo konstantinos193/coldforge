@@ -712,6 +712,9 @@ pre .s{color:var(--accent)}
     }
   });
 
-  (document.body || document.documentElement).append(host);
+  const attach = () => (document.body || document.documentElement).append(host);
+  // An enhanced form replaces the body, and the indicator with it: the same one goes back in.
+  document.addEventListener("cf:swap", attach);
+  attach();
   render();
 })();
