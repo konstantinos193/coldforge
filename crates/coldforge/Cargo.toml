@@ -33,6 +33,15 @@ tls = ["runtime", "coldforge-server/tls"]
 # `COLDFORGE_REDIS_URL` a page and data cache every instance shares, with `revalidate_tag`
 # reaching all of them. Off by default.
 redis = ["runtime", "coldforge-server/redis"]
+# Background and scheduled jobs (`coldforge::jobs`) kept in the app's own database, through sqlx.
+# Off by default.
+sqlite = ["runtime", "coldforge-server/sqlite"]
+postgres = ["runtime", "coldforge-server/postgres"]
+# Email over SMTP (`coldforge::mail`), written with `view!`. Off by default.
+mail = ["runtime", "coldforge-server/mail"]
+# What sign-in pages need (`coldforge::accounts`): Argon2 passwords, one-time links, attempt limits.
+# Off by default.
+accounts = ["runtime", "coldforge-server/accounts"]
 
 [dependencies]
 axum = { workspace = true, optional = true }

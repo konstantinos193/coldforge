@@ -20,6 +20,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use coldforge_view::{HtmlWriter, Render, View};
 
+#[cfg(feature = "accounts")]
+pub mod accounts;
 mod body;
 mod boundary;
 pub mod cache;
@@ -32,9 +34,13 @@ mod form;
 mod headers;
 mod http;
 mod invalid;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub mod jobs;
 mod js_island;
 mod links;
 mod loading;
+#[cfg(feature = "mail")]
+pub mod mail;
 mod metadata;
 pub mod multipart;
 pub use metadata::{IntoMetadata, extract_metadata};

@@ -141,6 +141,18 @@ macro_rules! app {
     };
 }
 
+/// Background and scheduled jobs, kept in the app's own database.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub use coldforge_server::jobs;
+
+/// Passwords, one-time links and attempt limits, for the pages people sign in with.
+#[cfg(feature = "accounts")]
+pub use coldforge_server::accounts;
+
+/// Email over SMTP, written with `view!`.
+#[cfg(feature = "mail")]
+pub use coldforge_server::mail;
+
 /// HTTPS with post-quantum key exchange: the provider and config `serve()` uses.
 #[cfg(feature = "tls")]
 pub use coldforge_server::tls;

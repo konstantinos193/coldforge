@@ -271,6 +271,8 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
             crate::links::TRANSITIONS,
             get(crate::links::transitions_endpoint),
         );
+    #[cfg(feature = "mail")]
+    let health = health.merge(crate::mail::mailbox::routes());
     let router = if crate::dev::templates_file().is_some() {
         // Under `coldforge dev`: markup edited since the build, before anything renders.
         router.layer(from_fn(crate::dev::templates_layer))

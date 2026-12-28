@@ -15,6 +15,7 @@
 //! The limit lives in this process's memory: each instance of the app counts on its own.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -74,16 +75,23 @@ struct Bucket {
     updated: Instant,
 }
 
-/// Token buckets per client.
+/// Token buckets, one per key: a client's address here, an account in `accounts`.
 #[derive(Debug)]
-pub(crate) struct Limiter {
+pub(crate) struct Limiter<K = IpAddr> {
     burst: f64,
     per_second: f64,
     max_clients: usize,
-    buckets: Mutex<HashMap<IpAddr, Bucket>>,
+    buckets: Mutex<HashMap<K, Bucket>>,
 }
 
 impl Limiter {
+    /// Take a token for `ip` at `now`, or say how long until one is back.
+    pub(crate) fn check(&self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
+        self.take(key(ip), now)
+    }
+}
+
+impl<K: Eq + Hash> Limiter<K> {
     pub(crate) fn new(burst: f64, per_second: f64, max_clients: usize) -> Self {
         Self {
             burst,
@@ -93,9 +101,8 @@ impl Limiter {
         }
     }
 
-    /// Take a token for `ip` at `now`, or say how long until one is back.
-    pub(crate) fn check(&self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
-        let key = key(ip);
+    /// Take a token for `key` at `now`, or say how long until one is back.
+    pub(crate) fn take(&self, key: K, now: Instant) -> Result<(), Duration> {
         let Ok(mut buckets) = self.buckets.lock() else {
             // A panic while holding the lock: limiting is not worth failing every post.
             return Ok(());
@@ -106,7 +113,7 @@ impl Limiter {
             if buckets.len() >= self.max_clients {
                 // Every tracked client is mid-burst: a flood from very many addresses. Let this
                 // one through untracked rather than lock real visitors out.
-                tracing::warn!("action rate limit table is full");
+                tracing::warn!("rate limit table is full");
                 return Ok(());
             }
         }
@@ -137,7 +144,7 @@ fn refilled(bucket: Bucket, now: Instant, burst: f64, per_second: f64) -> f64 {
 }
 
 /// IPv4 as is; IPv6 by its `/64`.
-fn key(ip: IpAddr) -> IpAddr {
+pub(crate) fn key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
         IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),

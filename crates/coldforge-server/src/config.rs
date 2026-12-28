@@ -19,6 +19,12 @@ pub struct ServerConfig {
     pub(crate) rate_limits: crate::rate_limit::RateLimits,
     pub(crate) streaming: StreamOrder,
     pub(crate) links: crate::links::Links,
+    /// The app's own address, without a slash at the end.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    pub(crate) url: Option<String>,
+    /// Who emails are from.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    pub(crate) mail_from: Option<String>,
 }
 
 /// How a page's `<Await>` blocks are sent.
@@ -78,6 +84,14 @@ struct ConfigFile {
     _js: FileJs,
     rate_limit: FileRateLimit,
     links: FileLinks,
+    mail: FileMail,
+}
+
+/// `[mail]`. The server to send through is only in the environment: its URL holds a password.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileMail {
+    from: Option<String>,
 }
 
 /// `[links]`: prefetching and page transitions.
@@ -141,6 +155,7 @@ struct FileServer {
     max_concurrent_requests: NonZeroU16,
     max_upload_bytes: u64,
     streaming: StreamOrder,
+    url: Option<String>,
 }
 
 impl Default for FileServer {
@@ -154,6 +169,7 @@ impl Default for FileServer {
             max_concurrent_requests: NonZeroU16::new(64).unwrap_or(NonZeroU16::MIN),
             max_upload_bytes: crate::multipart::UPLOAD_LIMIT as u64,
             streaming: StreamOrder::OutOfOrder,
+            url: None,
         }
     }
 }
@@ -205,6 +221,7 @@ impl ServerConfig {
             server: file,
             rate_limit,
             links,
+            mail,
             ..
         } = file;
         let host = env("HOST")?.unwrap_or(file.host);
@@ -217,6 +234,10 @@ impl ServerConfig {
             .map_err(|_| invalid("HOST (server.host) must be an IPv4 or IPv6 address"))?;
         let port = override_value(&env, "PORT", file.port)?;
         let mode = override_value(&env, "COLDFORGE_ENV", file.mode)?;
+        let url = match env("COLDFORGE_URL")?.or(file.url) {
+            Some(url) => Some(own_url(&url)?),
+            None => None,
+        };
         let max_upload_bytes =
             override_value(&env, "COLDFORGE_MAX_UPLOAD_BYTES", file.max_upload_bytes)?;
         if max_upload_bytes == 0 {
@@ -245,6 +266,8 @@ impl ServerConfig {
             override_value(&env, "COLDFORGE_PAGE_TRANSITIONS", links.transitions)?,
         )?;
         Ok(Self {
+            url,
+            mail_from: env("COLDFORGE_MAIL_FROM")?.or(mail.from),
             links,
             address: SocketAddr::new(ip, port),
             rate_limits,
@@ -323,6 +346,27 @@ where
     }
 }
 
+/// The app's own address: a scheme and a host, since pages are at its root.
+fn own_url(url: &str) -> io::Result<String> {
+    let url = url.trim().trim_end_matches('/');
+    let parsed = url.parse::<axum::http::Uri>().ok();
+    let good = parsed.is_some_and(|parsed| {
+        matches!(parsed.scheme_str(), Some("https" | "http"))
+            && parsed
+                .authority()
+                .is_some_and(|host| !host.as_str().contains('@'))
+            && matches!(parsed.path(), "" | "/")
+            && parsed.query().is_none()
+    });
+    if good && !url.contains('#') {
+        Ok(url.to_owned())
+    } else {
+        Err(invalid(
+            "COLDFORGE_URL (server.url) must be the app's own address, like https://example.com",
+        ))
+    }
+}
+
 fn invalid(message: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_string())
 }
@@ -377,6 +421,36 @@ max_upload_bytes = 1048576",
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn the_app_s_own_url_and_sender_come_from_the_file_or_the_environment() {
+        let file = || {
+            toml::from_str::<ConfigFile>(
+                "[server]\nurl = 'https://a.example/'\n[mail]\nfrom = 'a@a.example'",
+            )
+            .unwrap()
+        };
+        let config = ServerConfig::resolve(file(), |_| Ok(None)).unwrap();
+        assert_eq!(config.url.as_deref(), Some("https://a.example"));
+        assert_eq!(config.mail_from.as_deref(), Some("a@a.example"));
+        for (url, good) in [
+            ("http://127.0.0.1:3000", true),
+            ("https://b.example", true),
+            ("b.example", false),
+            ("ftp://b.example", false),
+            ("https://b.example/app", false),
+            ("https://b.example?x", false),
+            ("https://b.example#x", false),
+            ("https://user:pw@b.example", false),
+            ("", false),
+        ] {
+            let env = |name: &str| Ok((name == "COLDFORGE_URL").then(|| url.to_owned()));
+            let config = ServerConfig::resolve(file(), env);
+            assert_eq!(config.is_ok(), good, "{url}");
+        }
+        // The SMTP URL holds a password, so the file does not take it.
+        assert!(toml::from_str::<ConfigFile>("[mail]\nurl = 'smtps://x'").is_err());
     }
 
     #[test]

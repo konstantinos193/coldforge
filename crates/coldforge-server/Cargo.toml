@@ -13,6 +13,8 @@ keywords = ["axum", "ssr", "csrf", "coldforge"]
 categories = ["web-programming::http-server"]
 
 [dependencies]
+# Password hashing, behind `accounts`: the maintained Rust implementation of Argon2.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"], optional = true }
 axum.workspace = true
 base64.workspace = true
 chacha20poly1305.workspace = true
@@ -21,6 +23,8 @@ form_urlencoded.workspace = true
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 getrandom.workspace = true
 hmac.workspace = true
+# Email over SMTP, behind `mail`: MIME, header encoding and STARTTLS are not worth our own code.
+lettre = { version = "=0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"], optional = true }
 mime_guess = "=2.0.5"
 multer.workspace = true
 percent-encoding = "=2.3.2"
@@ -42,6 +46,7 @@ http-body = "=1.1.0"
 toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
+sqlx = { workspace = true, features = ["runtime-tokio"], optional = true }
 tower.workspace = true
 # A Redis client for apps that run several instances: shared sessions, a shared page and data
 # cache, and `revalidate_tag` reaching every instance. Behind the `redis` feature.
@@ -59,6 +64,13 @@ tls = ["hyper-util/http2", "dep:rustls", "dep:tokio-rustls"]
 # Redis for apps that run several instances: `RedisStore` for sessions, and with
 # `COLDFORGE_REDIS_URL` a page and data cache every instance shares, revalidated together.
 redis = ["dep:redis", "tokio/rt"]
+# Background jobs kept in the app's database, through sqlx.
+sqlite = ["dep:sqlx", "sqlx/sqlite", "tokio/rt"]
+postgres = ["dep:sqlx", "sqlx/postgres", "tokio/rt"]
+# Passwords, one-time links and attempt limits for sign-in pages.
+accounts = ["dep:argon2", "tokio/rt"]
+# Email over SMTP.
+mail = ["dep:lettre"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "time", "test-util"] }

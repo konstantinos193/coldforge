@@ -100,13 +100,16 @@ pub async fn serve(router: Router) -> io::Result<()> {
     println!("coldforge listening on {scheme}://{address}");
 
     let (begin_drain, draining) = oneshot::channel();
+    let (begin_stop, stopping) = oneshot::channel();
     let shutdown = async {
         shutdown_signal().await;
         let _ = begin_drain.send(());
+        let _ = begin_stop.send(());
     };
     #[cfg(feature = "tls")]
     if let Some(tls) = tls {
         let server = crate::tls::serve(listener, router, tls, shutdown);
+        let server = with_jobs(server, stopping);
         return drain(server, draining, config.shutdown_timeout).await;
     }
     let server = crate::conn::serve(
@@ -116,7 +119,31 @@ pub async fn serve(router: Router) -> io::Result<()> {
         crate::conn::Limits::DEFAULT,
         shutdown,
     );
+    let server = with_jobs(server, stopping);
     drain(server, draining, config.shutdown_timeout).await
+}
+
+/// Run `server` to the end, and the app's background jobs: once `stopping` fires no new one
+/// starts, and the running ones share the time requests have to finish.
+async fn with_jobs(
+    server: impl Future<Output = io::Result<()>>,
+    stopping: oneshot::Receiver<()>,
+) -> io::Result<()> {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    {
+        let jobs = async {
+            // Also when the server ended by itself, which drops the sender.
+            let _ = stopping.await;
+            crate::jobs::stop_all().await;
+        };
+        let (result, ()) = tokio::join!(server, jobs);
+        result
+    }
+    #[cfg(not(any(feature = "sqlite", feature = "postgres")))]
+    {
+        drop(stopping);
+        server.await
+    }
 }
 
 /// Run `server` to the end, but once `draining` fires give in-flight requests only `timeout`.
