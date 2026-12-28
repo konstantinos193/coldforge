@@ -87,7 +87,8 @@ struct Inner {
     retired: Option<String>,
     /// A CSRF token minted by [`Session::renew`], sent as a cookie when saving.
     csrf: Option<String>,
-    /// The page is fetched ahead of a click that may never come: it must not extend the session.
+    /// The page is fetched ahead of a click that may never come, or again for its `<Live>`
+    /// blocks: it must not extend the session.
     speculative: bool,
 }
 
@@ -665,7 +666,8 @@ pub(crate) async fn layer(mut request: Request, next: Next) -> Response {
             }
         },
     };
-    if crate::links::is_speculative(request.headers()) {
+    if crate::links::is_speculative(request.headers()) || crate::live::is_refresh(request.headers())
+    {
         // Rendered now, the message would be used up on a page nobody may open.
         if session.has_waiting() {
             return crate::links::refuse();

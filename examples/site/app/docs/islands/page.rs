@@ -68,7 +68,7 @@ async fn request_booking(Form(form): Form<BookingForm>) -> Result<Redirect> { /*
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Islands" toc={TOC}
-            prev={Some((Route::DocsSessions, "Sessions"))}
+            prev={Some((Route::DocsJobs, "Jobs and email"))}
             next={Some((Route::DocsNpm, "npm components"))}>
             <p class="lede">
                 "Most of a page is HTML from the server. An island is a component that also runs "

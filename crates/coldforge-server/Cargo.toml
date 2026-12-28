@@ -37,7 +37,7 @@ sha2.workspace = true
 subtle.workspace = true
 # Uploads past a few hundred KB wait on disk, in a file the system deletes once it is closed.
 tempfile.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }
 # Already in the tree through axum. `serve()` drives connections with it directly, plain or TLS,
 # so both get the same header timeout and size limits.
 hyper-util = { version = "=0.1.22", features = ["server-auto", "server-graceful", "service", "tokio", "http1"] }

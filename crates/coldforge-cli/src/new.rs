@@ -768,7 +768,8 @@ const DATABASE_PAGE_RS: &str = r#"use coldforge::prelude::*;
 __PAGE_ISLANDS_USE__
 use crate::AppState;
 
-/// Reads the notes from the database and shows a form that adds one.
+/// Reads the notes from the database and shows a form that adds one. The list is live: every
+/// open page gets the new one when an action revalidates the `notes` tag.
 #[page]
 async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Result<View> {
     let notes: Vec<(i64, String)> =
@@ -784,9 +785,11 @@ async fn page(State(state): State<AppState>, form: FormState<add_note>) -> Resul
             {form.error("body").map(|error| view! { <p>{error}</p> })}
             <button>"Add"</button>
         </ActionForm>
-        __PAGE_ISLANDS_VIEW____PAGE_JS_VIEW__<ul>
-            {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
-        </ul>
+        __PAGE_ISLANDS_VIEW____PAGE_JS_VIEW__<Live tags=["notes"]>
+            <ul>
+                {notes.into_iter().map(|(_, body)| view! { <li>{body}</li> }).collect::<Vec<_>>()}
+            </ul>
+        </Live>
     })
 }
 
@@ -809,6 +812,7 @@ async fn add_note(State(state): State<AppState>, Form(form): Form<NoteForm>) -> 
         .bind(body)
         .execute(&state.db)
         .await?;
+    revalidate_tag("notes");
     Ok(Redirect::back())
 }
 "#;

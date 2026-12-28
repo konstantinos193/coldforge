@@ -112,8 +112,8 @@ fn page() -> View {
             <Note>
                 <p>
                     <strong>"Good to know: "</strong>
-                    "every save recompiles the app, which takes a few seconds. Markup edits "
-                    "without a recompile are the next step of the dev loop milestone."
+                    "a save that changes only the HTML shows without a recompile. Any other change "
+                    "to Rust code builds the app again first."
                 </p>
             </Note>
 

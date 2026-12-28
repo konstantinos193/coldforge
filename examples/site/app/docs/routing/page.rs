@@ -94,12 +94,13 @@ const LINKS: &str = r#"<a href={Route::RoomsId { id: 1 }}>"Garden room"</a>
 // In an action:
 Ok(Redirect::to(Route::Rooms))"#;
 
-const CONVENTIONS: [(&str, &str); 12] = [
+const CONVENTIONS: [(&str, &str); 13] = [
     ("page.rs", "A page at the folder's URL. Needs a #[page] function."),
     ("layout.rs", "Wraps every page below it. Needs a #[layout] function that takes Children."),
     ("not_found.rs", "Shown for a 404 from this folder down, and for unknown URLs under it."),
     ("error.rs", "Shown for any other 4xx or 5xx from this folder down."),
     ("route.rs", "Plain handlers named get, post, put and so on. Cannot sit next to page.rs."),
+    ("guard.rs", "Decides who gets into this folder and the ones below. Needs a #[guard] function."),
     ("middleware.rs", "At the root of app/. Runs before every request."),
     ("[id]", "A dynamic segment. Its type comes from the page's Path<T> extractor."),
     ("[...slug]", "A catch-all for one or more segments."),
@@ -130,7 +131,7 @@ fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Routing" toc={TOC}
             prev={Some((Route::Docs, "Installation"))}
-            next={Some((Route::DocsRouteHandlers, "Route handlers"))}>
+            next={Some((Route::DocsLinks, "Faster links"))}>
             <p class="lede">
                 "Coldforge uses file-system routing: folders and files in app/ define the URLs. "
                 "A build script reads the folder and generates an Axum router and a "

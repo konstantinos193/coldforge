@@ -15,9 +15,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::get;
 use coldforge_server::cache::{self, PageCache, PageCacheLayer};
-use coldforge_server::{RedisStore, SessionStore, StaticAsset};
+use coldforge_server::live::Topic;
+use coldforge_server::{ClientIp, Live, LiveProps, RedisStore, SessionStore, StaticAsset};
+use futures_util::{FutureExt, StreamExt};
 use tower::ServiceExt;
 
 struct Server(Child);
@@ -371,4 +374,75 @@ async fn instances_share_sessions_pages_values_and_revalidations() {
         .await
         .unwrap();
     assert!(kept.unwrap().contains("release 1"));
+
+    live_pages_and_events(&mut other).await;
+}
+
+/// The next message of a stream of events.
+async fn said(stream: &mut axum::body::BodyDataStream) -> String {
+    let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream says something")
+        .expect("the stream is open")
+        .unwrap();
+    String::from_utf8(chunk.to_vec()).unwrap()
+}
+
+async fn publish(other: &mut redis::aio::MultiplexedConnection, channel: &str, text: &str) {
+    redis::cmd("PUBLISH")
+        .arg(channel)
+        .arg(text)
+        .query_async::<()>(other)
+        .await
+        .unwrap();
+}
+
+/// What changes on one instance reaches the browsers connected to another.
+async fn live_pages_and_events(other: &mut redis::aio::MultiplexedConnection) {
+    static BOOKED: Topic<String> = Topic::new("booked");
+
+    let block = Live(LiveProps::__cf_builder().tags(["floor"]).__cf_build()).into_html();
+    let tag = block
+        .split_once("data-cf-live=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .unwrap()
+        .0
+        .to_owned();
+    // A page rendered after all that came before this.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let response = app()
+        .oneshot(
+            Request::get(format!("/_cf/live?t={tag}&at={at}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut page = response.into_body().into_data_stream();
+    assert!(said(&mut page).await.starts_with("event: ready\n"));
+    publish(other, "cf:revalidate", "another").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(page.next().now_or_never().is_none());
+    publish(other, "cf:revalidate", "floor").await;
+    assert!(said(&mut page).await.starts_with("event: changed\n"));
+    // One revalidated here comes back through Redis, once.
+    cache::revalidate_tag("floor");
+    assert!(said(&mut page).await.starts_with("event: changed\n"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(page.next().now_or_never().is_none());
+
+    let mut events = BOOKED
+        .events(ClientIp(None))
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert!(said(&mut events).await.starts_with("retry:"));
+    publish(other, "cf:events", r#"["booked","\"there\""]"#).await;
+    assert_eq!(said(&mut events).await, "data: \"there\"\n\n");
+    BOOKED.send(&"here".to_owned());
+    assert_eq!(said(&mut events).await, "data: \"here\"\n\n");
 }

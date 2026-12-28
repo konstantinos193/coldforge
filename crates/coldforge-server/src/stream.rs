@@ -28,8 +28,19 @@ use crate::FormContext;
 /// The swap function, defined once per streamed page.
 const SWAP: &str = include_str!("swap.js");
 
-/// One kind of island a page may need (wasm islands or npm components), and whether its
-/// `<head>` already loads their script.
+/// What a script on the page looks after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Rust islands (`#[island]`).
+    Wasm,
+    /// npm components (`<JsIsland>`).
+    Js,
+    /// `<Live>` blocks.
+    Live,
+}
+
+/// One kind of island a page may need (wasm islands, npm components or live blocks), and whether
+/// its `<head>` already loads their script.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Islands {
     /// The script that starts them, when the app has islands of this kind.
@@ -38,28 +49,33 @@ pub(crate) struct Islands {
     pub(crate) in_head: bool,
     /// The page outside its blocks renders an island of this kind.
     pub(crate) in_page: bool,
-    /// npm components (`<JsIsland>`) rather than wasm islands.
-    pub(crate) js: bool,
+    /// Which kind.
+    pub(crate) kind: Kind,
 }
 
 impl Islands {
     /// Whether `found` has an island of this kind and the `<head>` does not load its script.
     fn needed_by(&self, found: IslandKinds) -> bool {
-        !self.in_head && if self.js { found.js } else { found.wasm }
+        !self.in_head
+            && match self.kind {
+                Kind::Wasm => found.wasm,
+                Kind::Js => found.js,
+                Kind::Live => found.live,
+            }
     }
 
     /// Whether `view` renders an island of this kind.
     fn rendered_by(&self, view: &View) -> bool {
-        if self.js {
-            view.has_js_islands()
-        } else {
-            view.has_islands()
+        match self.kind {
+            Kind::Wasm => view.has_islands(),
+            Kind::Js => view.has_js_islands(),
+            Kind::Live => view.has_live(),
         }
     }
 }
 
-/// Both kinds: the wasm islands, then the npm components.
-pub(crate) type PageIslands = [Islands; 2];
+/// Every kind: the wasm islands, the npm components, then the live blocks.
+pub(crate) type PageIslands = [Islands; 3];
 
 /// Answer with `view`, whose `<Await>` blocks follow as they resolve.
 pub(crate) fn respond(view: View, form: &FormContext, islands: PageIslands) -> Response {
@@ -184,7 +200,7 @@ struct State {
     next_id: u32,
     /// For each kind of island: the page shows one (in a block, or in a fallback that stays) and
     /// its `<head>` does not load the script, so the tail must.
-    needs_script: [bool; 2],
+    needs_script: [bool; 3],
     /// The closing `</body></html>`, sent last.
     tail: String,
     page: Streaming,
@@ -383,7 +399,7 @@ struct InOrderState {
     blocks: FuturesUnordered<BoxFuture<'static, (u32, Option<View>)>>,
     /// Blocks that resolved before their place in the page was reached (`None`: it panicked).
     done: HashMap<u32, Option<View>>,
-    needs_script: [bool; 2],
+    needs_script: [bool; 3],
     /// The closing `</body></html>`, until it is sent; empty when the page has none.
     tail: Option<String>,
     page: InOrder,
@@ -530,16 +546,17 @@ fn ready_now(future: &mut ViewFuture) -> Option<View> {
 }
 
 /// Note in `needed` each kind of island `view` renders whose script the `<head>` does not load.
-fn mark(kinds: &PageIslands, view: &View, needed: &mut [bool; 2]) {
+fn mark(kinds: &PageIslands, view: &View, needed: &mut [bool; 3]) {
     let found = IslandKinds {
         wasm: view.has_islands(),
         js: view.has_js_islands(),
+        live: view.has_live(),
     };
     need(kinds, found, needed);
 }
 
 /// Note in `needed` each kind of island in `found` whose script the `<head>` does not load.
-fn need(kinds: &PageIslands, found: IslandKinds, needed: &mut [bool; 2]) {
+fn need(kinds: &PageIslands, found: IslandKinds, needed: &mut [bool; 3]) {
     for (kind, needed) in kinds.iter().zip(needed) {
         *needed |= kind.needed_by(found);
     }
@@ -652,13 +669,19 @@ mod tests {
             script: None,
             in_head: false,
             in_page: false,
-            js: false,
+            kind: Kind::Wasm,
         },
         Islands {
             script: None,
             in_head: false,
             in_page: false,
-            js: true,
+            kind: Kind::Js,
+        },
+        Islands {
+            script: None,
+            in_head: false,
+            in_page: false,
+            kind: Kind::Live,
         },
     ];
 
@@ -778,13 +801,19 @@ mod tests {
             script: Some("/_cf/islands.js"),
             in_head: false,
             in_page: false,
-            js: false,
+            kind: Kind::Wasm,
         },
         Islands {
             script: Some("/_cf/js/loader.js"),
             in_head: false,
             in_page: false,
-            js: true,
+            kind: Kind::Js,
+        },
+        Islands {
+            script: None,
+            in_head: false,
+            in_page: false,
+            kind: Kind::Live,
         },
     ];
 
@@ -1019,9 +1048,10 @@ mod tests {
                 script: form.islands_script(),
                 in_head: false,
                 in_page: false,
-                js: false,
+                kind: Kind::Wasm,
             },
             NO_ISLANDS[1],
+            NO_ISLANDS[2],
         ];
         let sent = chunks(respond(
             document(vec![awaiting(after(1, island), "wait")]),
@@ -1041,9 +1071,10 @@ mod tests {
                 script: Some("/_cf/islands.js"),
                 in_head: true,
                 in_page: true,
-                js: false,
+                kind: Kind::Wasm,
             },
             NO_ISLANDS[1],
+            NO_ISLANDS[2],
         ];
         let island = {
             let mut out = HtmlWriter::new();
@@ -1067,13 +1098,19 @@ mod tests {
                 script: Some("/_cf/islands.js"),
                 in_head: false,
                 in_page: false,
-                js: false,
+                kind: Kind::Wasm,
             },
             Islands {
                 script: Some("/_cf/js/stdin.ABC.js"),
                 in_head: false,
                 in_page: false,
-                js: true,
+                kind: Kind::Js,
+            },
+            Islands {
+                script: None,
+                in_head: false,
+                in_page: false,
+                kind: Kind::Live,
             },
         ];
         let chart = {
@@ -1130,9 +1167,10 @@ mod tests {
                 script: Some("/_cf/islands.js"),
                 in_head: false,
                 in_page: false,
-                js: false,
+                kind: Kind::Wasm,
             },
             NO_ISLANDS[1],
+            NO_ISLANDS[2],
         ];
         // Ready on the first poll (its data was cached), or after a wait: the same page.
         for waits in [false, true] {

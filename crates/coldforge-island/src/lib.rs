@@ -58,7 +58,9 @@ mod each;
 pub use each::{ByItem, ByValue, Each, ItemView, each, each_item};
 
 mod js_event;
+mod server_event;
 pub use js_event::on_js_event;
+pub use server_event::on_server_event;
 
 mod action;
 pub use action::{CallError, Done, FieldErrors, ServerAction, form_value, spawn};

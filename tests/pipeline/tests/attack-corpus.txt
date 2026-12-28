@@ -320,3 +320,14 @@
 /./hello.txt/../../Cargo.toml
 //etc/passwd
 /\etc\passwd
+
+# Streams of live blocks, asked for with anything but tags
+/_cf/live
+/_cf/live?t=rooms&at=0
+/_cf/live?t=0123456789abcdef
+/_cf/live?t=0123456789abcdef&at=-1
+/_cf/live?t=0123456789abcdef&at=99999999999999999999999
+/_cf/live?t=0123456789abcdef&t=0123456789abcdef&at=0
+/_cf/live?t=%0d%0aevent:%20changed&at=0
+/_cf/live/../../etc/passwd
+/_cf/live.js.map

@@ -36,9 +36,9 @@ pub use {
     coldforge_macros::{action, asset, guard, layout, page},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
-        FormMessages, FormState, IntoGuard, IntoSegment, Invalid, JsIsland, JsIslandProps,
-        MemoryStore, Multipart, PageError, Problem, Redirect, Result, ServerConfig, Session,
-        SessionStore, Sessions, StoreFuture, multipart, serve,
+        FormMessages, FormState, IntoGuard, IntoSegment, Invalid, JsIsland, JsIslandProps, Live,
+        LiveProps, MemoryStore, Multipart, PageError, Problem, Redirect, Result, ServerConfig,
+        Session, SessionStore, Sessions, StoreFuture, multipart, serve,
     },
     coldforge_view::{Await, AwaitProps, Awaitable, Head, HeadProps, Metadata},
 };
@@ -91,7 +91,7 @@ pub use coldforge_island::View;
 pub use {
     coldforge_island::{
         CallError, Done, Each, Event, FieldErrors, Memo, ServerAction, Signal, each, each_item,
-        effect, form_value, memo, on_cleanup, on_js_event, signal, spawn, untrack,
+        effect, form_value, memo, on_cleanup, on_js_event, on_server_event, signal, spawn, untrack,
     },
     coldforge_macros::island,
 };
@@ -103,15 +103,15 @@ pub mod prelude {
     #[cfg(feature = "island")]
     pub use crate::{
         CallError, Event, Memo, ServerAction, Signal, each, each_item, effect, form_value, island,
-        memo, on_cleanup, on_js_event, signal, spawn, untrack,
+        memo, on_cleanup, on_js_event, on_server_event, signal, spawn, untrack,
     };
     #[cfg(feature = "runtime")]
     pub use {
         crate::{
             Action, ActionForm, ActionFormProps, Await, AwaitProps, Children, ClientIp, CspNonce,
-            Error, Form, FormState, Head, HeadProps, Invalid, JsIsland, JsIslandProps, Metadata,
-            Multipart, PageError, Redirect, Result, Session, action, cache::cached,
-            cache::revalidate_tag, cache::try_cached, guard, layout, page,
+            Error, Form, FormState, Head, HeadProps, Invalid, JsIsland, JsIslandProps, Live,
+            LiveProps, Metadata, Multipart, PageError, Redirect, Result, Session, action,
+            cache::cached, cache::revalidate_tag, cache::try_cached, guard, layout, page,
         },
         axum::extract::{Path, Query, State},
         axum::http::StatusCode,
@@ -139,6 +139,12 @@ macro_rules! app {
         pub type __CfAppState = $state;
         include!(concat!(env!("OUT_DIR"), "/coldforge_routes.rs"));
     };
+}
+
+/// Typed events from the app to the browsers listening: see [`Topic`](live::Topic).
+#[cfg(feature = "runtime")]
+pub mod live {
+    pub use coldforge_server::live::{Events, Topic};
 }
 
 /// Background and scheduled jobs, kept in the app's own database.

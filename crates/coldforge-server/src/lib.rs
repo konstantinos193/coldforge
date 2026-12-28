@@ -38,6 +38,7 @@ mod invalid;
 pub mod jobs;
 mod js_island;
 mod links;
+pub mod live;
 mod loading;
 #[cfg(feature = "mail")]
 pub mod mail;
@@ -76,6 +77,7 @@ pub use form::{ActionForm, ActionFormProps};
 pub use headers::CspNonce;
 pub use invalid::{FormState, Invalid};
 pub use js_island::{JsIsland, JsIslandProps, JsIslandPropsBuilder};
+pub use live::{Live, LiveProps, LivePropsBuilder};
 pub use loading::{Rendering, Shell, finish_loading_page};
 pub use multipart::Multipart;
 pub use redirect::{AppRoute, Redirect};
@@ -378,10 +380,11 @@ pub fn respond_with_metadata(
     // npm component load its loader.
     let wasm = form.islands_script().filter(|_| view.has_islands());
     let js = form.js_islands_script().filter(|_| view.has_js_islands());
+    let live = view.has_live().then_some(live::SCRIPT);
     let has_head = view.has_head();
     let mut metadata = metadata;
     let mut scripts_without_head = Vec::new();
-    for src in [wasm, js].into_iter().flatten() {
+    for src in [wasm, js, live].into_iter().flatten() {
         if has_head {
             metadata = metadata.module_script(src);
         } else {
@@ -390,15 +393,17 @@ pub fn respond_with_metadata(
     }
     let view = view.fill_head(metadata);
     if view.has_awaits() {
-        let kind = |script: Option<&'static str>, used: Option<&'static str>, js| stream::Islands {
-            script,
-            in_head: used.is_some() && has_head,
-            in_page: used.is_some(),
-            js,
-        };
+        let kind =
+            |script: Option<&'static str>, used: Option<&'static str>, kind| stream::Islands {
+                script,
+                in_head: used.is_some() && has_head,
+                in_page: used.is_some(),
+                kind,
+            };
         let islands = [
-            kind(form.islands_script(), wasm, false),
-            kind(form.js_islands_script(), js, true),
+            kind(form.islands_script(), wasm, stream::Kind::Wasm),
+            kind(form.js_islands_script(), js, stream::Kind::Js),
+            kind(Some(live::SCRIPT), live, stream::Kind::Live),
         ];
         return stream::respond(view, form, islands);
     }

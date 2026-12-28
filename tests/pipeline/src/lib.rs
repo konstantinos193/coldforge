@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use coldforge::axum::extract::{FromRequestParts, OptionalFromRequestParts};
 use coldforge::axum::http::StatusCode;
 use coldforge::axum::http::request::Parts;
-use serde::Deserialize;
+use coldforge::live::Topic;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Barrier;
 
 /// State shared by the fixture pages.
@@ -165,5 +166,17 @@ pub struct Entry {
     /// Who is signing.
     pub name: String,
 }
+
+/// A booking, as `/live/events` sends it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Booked {
+    /// The room.
+    pub room: u32,
+    /// Who booked it.
+    pub guest: String,
+}
+
+/// Bookings as they are made.
+pub static BOOKED: Topic<Booked> = Topic::new("booked");
 
 coldforge::app!(state = crate::AppState);

@@ -45,7 +45,7 @@ fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Streaming and loading" toc={TOC}
             prev={Some((Route::DocsComponents, "Components"))}
-            next={Some((Route::DocsActions, "Actions and forms"))}>
+            next={Some((Route::DocsLive, "Live pages"))}>
             <p class="lede">
                 "A page does not wait for its slowest part. The rest is sent at once, and the "
                 "slow parts follow in the same response as they finish: no second request, no "

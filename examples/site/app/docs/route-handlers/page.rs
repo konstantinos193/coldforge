@@ -50,7 +50,7 @@ const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "op
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Route handlers" toc={TOC}
-            prev={Some((Route::DocsRouting, "Routing"))}
+            prev={Some((Route::DocsLinks, "Faster links"))}
             next={Some((Route::DocsComponents, "Components"))}>
             <p class="lede">
                 "A " <code>"route.rs"</code> " answers a URL with plain handler functions instead of "

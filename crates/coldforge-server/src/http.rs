@@ -270,7 +270,9 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
         .route(
             crate::links::TRANSITIONS,
             get(crate::links::transitions_endpoint),
-        );
+        )
+        .route(crate::live::ENDPOINT, get(crate::live::endpoint))
+        .route(crate::live::SCRIPT, get(crate::live::script_endpoint));
     #[cfg(feature = "mail")]
     let health = health.merge(crate::mail::mailbox::routes());
     let router = if crate::dev::templates_file().is_some() {
@@ -282,6 +284,7 @@ pub fn http_layers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Route
     router
         // A cancelled handler drops its session changes. Liveness needs neither layer.
         .layer(from_fn(crate::session::layer))
+        .layer(from_fn(crate::live::layer))
         .layer(from_fn(limit_application))
         .merge(trace_routes(health))
         .layer(CatchPanicLayer::custom(panic_response))
@@ -353,6 +356,15 @@ async fn limit_application(mut request: Request, next: Next) -> Response {
         }
     };
     match answer {
+        // An event stream has limits of its own, and would otherwise hold its permit for good.
+        Ok(response)
+            if response
+                .extensions()
+                .get::<crate::live::LongLived>()
+                .is_some() =>
+        {
+            response
+        }
         // A body still being produced (a streamed page) counts against the limit until it ends.
         Ok(response)
             if http_body::Body::size_hint(response.body())

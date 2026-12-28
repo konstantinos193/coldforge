@@ -14,7 +14,7 @@
 
 ![coldforge dev: an edit to app/page.rs reloads the page, a compiler error shows in the browser, and the fix reloads again](.github/assets/coldforge-dev.gif)
 
-> **Status: 0.1.0** ([what is new](https://coldforge.app/blog/coldforge-0-1-0)). Routing, server rendering, layouts, actions, sessions, uploads, error pages, Rust islands, npm components, streaming, caching (with Redis across instances), static pages and prerendering, and markup hot reload work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Releases within 0.1 do not break apps (see [Stability](#stability)). It is new: few apps run on it yet.
+> **Status: 0.1.1** ([what is new](https://coldforge.app/blog/coldforge-0-1-1)). Routing, server rendering, layouts, actions, sessions, accounts, uploads, background jobs, email, live pages, error pages, Rust islands, npm components, streaming, caching (with Redis across instances), static pages and prerendering, and markup hot reload work, and [coldforge.app](https://coldforge.app) runs on Coldforge. Releases within 0.1 do not break apps (see [Stability](#stability)). It is new: few apps run on it yet.
 
 ## Quick start
 
@@ -28,7 +28,8 @@ coldforge dev
 Open <http://127.0.0.1:3000>, edit `app/page.rs` and save: the page rebuilds and reloads, and a compiler error shows in the browser until you fix it.
 
 - `coldforge new my-app --islands` sets up a project with an islands crate and a counter on its home page.
-- `coldforge new my-app --db sqlite` adds sqlx and SQLite: migrations applied at startup, the pool in application state, a page that reads a table and an action that writes to it.
+- `coldforge new my-app --db postgres` (or `sqlite`) adds sqlx and a database: migrations applied at startup, the pool in application state, a page that reads a table and an action that writes to it.
+- `coldforge new my-app --db postgres --auth` also writes the pages for accounts into your app: sign up, confirm the address, sign in, reset the password, sign out. They work with JavaScript off, and the code is yours.
 - In this repository, `cargo run -p hello` serves [examples/hello](examples/hello), with a booking form at `/rooms/1`.
 
 The [guide](https://coldforge.app/docs) walks through a first app.
@@ -59,9 +60,15 @@ async fn page(Path(id): Path<u32>, State(state): State<AppState>) -> Result<View
 ## Forms post to Rust functions
 
 ```rust
+#[derive(Deserialize, Validate)]
+struct Booking {
+    #[validate(range(min = 1, max = 14), message = "Choose from 1 to 14 nights")]
+    nights: u8,
+}
+
 #[action]
-async fn book(session: Session, Form(input): Form<Booking>) -> Result<Redirect> {
-    input.validate()?; // an `Invalid` shows field errors next to the inputs
+async fn book(State(state): State<AppState>, session: Session, Form(input): Form<Booking>) -> Result<Redirect> {
+    state.book(input).await?;
     session.flash("notice", "Booked.");
     Ok(Redirect::back())
 }
@@ -69,13 +76,14 @@ async fn book(session: Session, Form(input): Form<Booking>) -> Result<Redirect> 
 // in the page
 view! {
     <ActionForm action={book}>
-        <input name="nights" />
+        <input {..form.input("nights")} /> // form: FormState<book>, an argument of the page
+        {form.error("nights").map(|error| view! { <p class="error">{error}</p> })}
         <button>"Book"</button>
     </ActionForm>
 }
 ```
 
-CSRF is checked, field errors come back with the old input kept, and the form works with JavaScript off. When the page loads the islands script, the same form posts with `fetch` instead, with no island code of yours; `enhance={false}` keeps a form out of that.
+The rules are stated once: the action runs only when they hold, and `form.input` gives them to the browser, which checks first. CSRF is checked, field errors come back with the old input kept, and the form works with JavaScript off. When the page loads the islands script, the same form posts with `fetch` instead, with no island code of yours; `enhance={false}` keeps a form out of that.
 
 ## Islands: Rust in the browser, only where you ask
 
@@ -128,6 +136,9 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 - `#[page(static)]` renders a page when the server starts and serves it from memory until `revalidate_tag` drops it. `static(params = guides)` names an async function listing the URLs of a page with parameters to render too (it may take `State` and return a `Result`), and `coldforge build --prerender dist` writes every static page and embedded file to a folder for a CDN.
 - `#[page(cache(revalidate = "60s", tags = ["rooms"]))]` keeps a page in memory and serves it stale while it renders again; `cached(...)` does the same for data, and `revalidate_tag("rooms")` in an action drops both. Forms on cached pages still get each visitor's own CSRF token.
 - Several instances: with the `redis` feature and `COLDFORGE_REDIS_URL`, every instance shares cached pages and `shared_cached` values, `revalidate_tag` reaches all of them, and `RedisStore` keeps sessions where each finds them.
+- `<Live tags=["rooms"]>` keeps a list up to date in every open page: when an action calls `revalidate_tag("rooms")`, each browser gets the new version, through its own session and guard, on every instance with Redis. `Topic<T>` sends typed events to `route.rs` handlers and islands. [Live pages](https://coldforge.app/docs/live).
+- Links open at once in browsers with speculation rules: the page is fetched while the pointer rests on the link, and never shown after a change. `[links]` in `coldforge.toml` sets how eager it is, and turns CSS page transitions on. [Faster links](https://coldforge.app/docs/links).
+- `guard.rs` decides who gets into a folder, before its layouts, pages, handlers and actions run.
 - `app/middleware.rs` can reject, redirect or rewrite any request, in plain Axum.
 - Components have typed props; a missing or unknown prop is a compile error. Files in `_components/` are imported with no `mod` lines.
 - `coldforge routes` prints the route table, with the URLs each `error.rs` and `not_found.rs` covers.
@@ -135,9 +146,16 @@ Charts, rich text editors and date pickers come from npm. `<JsIsland>` mounts a 
 **Forms and state** ([actions](https://coldforge.app/docs/actions), [sessions](https://coldforge.app/docs/sessions))
 
 - `#[action]` functions with CSRF, field errors, redirects and flash messages.
-- File uploads with `Multipart`, up to 10 MiB by default; `max_upload_bytes` in `coldforge.toml` or `COLDFORGE_MAX_UPLOAD_BYTES` changes it.
+- `#[derive(Validate)]`: required, email, length, range, pattern or your own function, checked by the server and given to the browser as attributes. `FormMessages` translates what they say.
+- File uploads with `Multipart`, up to 10 MiB by default; `max_upload_bytes` in `coldforge.toml` or `COLDFORGE_MAX_UPLOAD_BYTES` changes it, and `#[action(upload = "50MB")]` for one action. Large ones wait on disk, not in memory.
 - `Session`: typed values and flash messages in an encrypted cookie (XChaCha20-Poly1305), no store to run. `session.renew()` on sign-in rotates the CSRF token; a `SessionStore` (`MemoryStore`, or `RedisStore` with the `redis` feature) keeps the data server-side so `Sessions::revoke` ends a session at once.
 - Islands call actions through a typed `ServerAction<T>` stub, checked at compile time against the action's form.
+
+**Data, email and accounts** ([jobs and email](https://coldforge.app/docs/jobs), [accounts](https://coldforge.app/docs/accounts))
+
+- `jobs::enqueue` saves work in the app's own SQLite or PostgreSQL database, in the transaction that needs it. It is retried with a growing delay and run by one worker at a time; `Schedule` runs jobs every hour or night, once across instances. Features `sqlite` and `postgres`.
+- `Mailer` sends email written with `view!` over SMTP, as HTML and text. In development nothing is sent: read it at `/_cf/mail`. Feature `mail`.
+- `hash_password`, `check_password` (Argon2id, the same time without an account), one-time `Token`s and `Attempts` per account, which `--auth`'s pages use. Feature `accounts`.
 
 **Islands** ([islands](https://coldforge.app/docs/islands))
 

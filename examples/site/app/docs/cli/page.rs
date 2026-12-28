@@ -24,8 +24,12 @@ const NEW: &str = "coldforge new my-app
 # Against a local checkout of Coldforge instead of GitHub:
 coldforge new my-app --coldforge-path ../coldforge/crates/coldforge
 
-# With SQLite through sqlx:
-coldforge new my-app --db sqlite";
+# With a database through sqlx:
+coldforge new my-app --db sqlite
+coldforge new my-app --db postgres
+
+# And accounts: sign up, sign in, reset a password
+coldforge new my-app --db postgres --auth";
 
 const DEV: &str = "coldforge dev
 coldforge dev: watching app/, src/ and public/ in /home/me/my-app
@@ -82,7 +86,12 @@ fn page() -> View {
                 "connection pool in application state, a page that reads the table and an action "
                 "that writes to it. The database is the file " <code>"data/app.db"</code>
                 ", or the one named by " <code>"DATABASE_URL"</code> ". Queries are checked when "
-                "they run, so the project builds without a database."
+                "they run, so the project builds without a database. " <code>"--db postgres"</code>
+                " gives the same project for a PostgreSQL server."
+            </p>
+            <p>
+                <code>"--auth"</code> ", next to either, adds the pages, tables and emails for "
+                "accounts. See " <a href={Route::DocsAccounts}>"Accounts and guards"</a> "."
             </p>
             <Code lang={Lang::Shell} file="Terminal" code={NEW} />
 

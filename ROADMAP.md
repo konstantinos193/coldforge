@@ -15,11 +15,11 @@ Last updated: 28/12/2026
 | M6 | npm bridge | Done for v0.1: `<JsIsland>`, esbuild and Preact, typed events to Rust islands, size report and budget; server rendering out of scope |
 | M7 | Caching and static | Done for v0.1: page and data cache, tags, static pages with `params`, export to a folder, Redis across instances |
 | M8 | Ship v0.1 | Done: 0.1.0 |
-| M9 | Faster links | Planned, 0.1.x |
-| M10 | Forms, part two | Planned, 0.1.x |
-| M11 | Data, email and jobs | Planned, 0.1.x |
-| M12 | Accounts | Planned, 0.1.x |
-| M13 | Live pages | Planned, 0.1.x |
+| M9 | Faster links | Done: 0.1.1 |
+| M10 | Forms, part two | Done: 0.1.1 |
+| M11 | Data, email and jobs | Done: 0.1.1 |
+| M12 | Accounts | Done: 0.1.1; passkeys and OAuth open |
+| M13 | Live pages | Done: 0.1.1 |
 | M14 | Dev loop, part two | Planned, 0.1.x |
 
 ## Done
@@ -413,52 +413,56 @@ Every milestone keeps the rules of the first nine: pages work without JavaScript
 
 Done when: in a browser that supports it, a link the visitor is about to click opens from a page already fetched, with no script of ours; every other browser follows links as today.
 
-- [ ] Prefetch through the browser's speculation rules, served as a file named by the `Speculation-Rules` header, so the content security policy needs no inline script. Browsers without support ignore it.
-- [ ] A prefetch changes nothing: a request with `Sec-Purpose: prefetch` takes no flash message, does not renew the session and starts no rate limit. `route.rs` handlers and files are left out.
-- [ ] No stale page after a change: an action's answer clears what the browser prefetched, so a page fetched before signing out or booking is never shown after it.
-- [ ] A way to leave a link or a page out, and a setting for how eager it is.
-- [ ] Page transitions across real page loads, with CSS only (`@view-transition`), off by default.
+- [x] Prefetch through the browser's speculation rules, served as a file named by the `Speculation-Rules` header, so the content security policy needs no inline script. Browsers without support ignore it. Checked in Chromium by `examples/hello/tests/browser/links.mjs`: the click is served from the prefetch.
+- [x] A prefetch changes nothing: a request with `Sec-Purpose: prefetch` takes no flash message, does not renew the session and starts no rate limit. `route.rs` handlers and files are left out.
+- [x] No stale page after a change: an action's answer clears what the browser prefetched, so a page fetched before signing out or booking is never shown after it.
+- [x] A way to leave a link or a page out (`data-no-prefetch`, `[links] exclude`), and a setting for how eager it is (`[links] prefetch`).
+- [x] Page transitions across real page loads, with CSS only (`@view-transition`), off by default (`[links] transitions`).
 - [ ] Measured on the website: click to first paint, before and after.
 
 ### M10: Forms, part two
 
 Done when: hello's booking form states its rules once, on the struct, and the browser's checks and the server's errors both come from them.
 
-- [ ] Validation declared on the form's struct (required, length, range, pattern, email, a custom function), answering `Invalid` with a message per field. The hand-written `validate()` keeps working.
-- [ ] The same rules as HTML attributes (`required`, `maxlength`, `min`...), so the browser checks first and the two never disagree. The server always checks.
-- [ ] Messages an app can reword or translate.
-- [ ] Uploads streamed to disk instead of held in memory, and an upload limit per action (both left over from "Ready for a first app").
+- [x] Validation declared on the form's struct with `#[derive(Validate)]` (required, length, range, pattern, email, a custom function), answering `Invalid` with a message per field. The hand-written `validate()` keeps working. Patterns run on `regex-lite`: no dependencies, and linear time whatever the input.
+- [x] The same rules as HTML attributes, from `form.input("name")` (`required`, `maxlength`, `min`...), so the browser checks first and the two never disagree. The server always checks.
+- [x] Messages an app can reword or translate (`FormMessages`).
+- [x] Uploads streamed to disk instead of held in memory, and an upload limit per action, `#[action(upload = "50MB")]` (both left over from "Ready for a first app").
 
 ### M11: Data, email and jobs
 
 Done when: an action saves a row and queues an email in one transaction; the email is sent after a restart that happened in between, and once.
 
-- [ ] `coldforge new --db postgres`, next to `sqlite`: the same shape, with migrations at startup.
-- [ ] Background jobs kept in the app's own database: typed, retried with a growing delay, and seen by one worker at a time. No separate server to run.
-- [ ] Scheduled jobs (every hour, every night), run once across instances.
-- [ ] Email over SMTP behind a feature, written with `view!` and sent as HTML and text. In `coldforge dev` nothing is sent: messages show at a local page.
+- [x] `coldforge new --db postgres`, next to `sqlite`: the same shape, with migrations at startup.
+- [x] Background jobs kept in the app's own database (features `sqlite` and `postgres`, `coldforge::jobs`): typed, retried with a growing delay, and seen by one worker at a time. No separate server to run.
+- [x] Scheduled jobs (every hour, every night), run once across instances.
+- [x] Email over SMTP behind a feature (`mail`), written with `view!` and sent as HTML and text. In `coldforge dev` nothing is sent: messages show at a local page, `/_cf/mail`.
 
 ### M12: Accounts
 
 Done when: `coldforge new --auth` gives an app where a visitor signs up, signs in, resets a password and signs out, with JavaScript off, and a page under a guarded folder never renders for a visitor who is not signed in.
 
-- [ ] An extractor for the signed-in user, for pages, layouts, actions and handlers.
-- [ ] A guard for a whole folder, checked before its layouts and pages run, and for its actions too.
-- [ ] Password hashing (Argon2) behind a feature. Sign-in is rate limited per account as well as per client, and takes the same time whether or not the account exists.
-- [ ] `coldforge new --auth`: the pages, actions, migrations and emails as code in the app, to change freely. Uses `session.renew()`, the session store and M11's email.
-- [ ] Sign out everywhere, by revoking an account's sessions.
-- [ ] Attack tests in `tests/security`: session fixation, account discovery, reset links used twice or late.
+- [x] An extractor for the signed-in user, for pages, layouts, actions and handlers. It is the app's own `User`, written by `--auth`.
+- [x] A guard for a whole folder, `guard.rs`, checked before its layouts and pages run, and for its actions and `route.rs` handlers too.
+- [x] Password hashing (Argon2) behind a feature (`accounts`). Sign-in is rate limited per account as well as per client, and takes the same time whether or not the account exists.
+- [x] `coldforge new --auth`: the pages, actions, migrations and emails as code in the app, to change freely. Uses `session.renew()`, the session store and M11's email.
+- [x] Sign out everywhere, by revoking an account's sessions.
+- [x] Attack tests: session fixation, account discovery, reset links used twice or late, and ten more. They run against an app `coldforge new --auth` just wrote (`crates/coldforge-cli/tests/auth.rs`), on SQLite and on Postgres, so what is attacked is what people get.
+- [x] Sign-up asks for the email address alone, and the link sent there is where the password is chosen. So nobody can set a password on an address that is not theirs, and the page's answer is the same whether or not the account exists.
+- [x] A security review of the accounts code before release. No way was found to take over another person's account. Fixed from it: the queue for password hashing now answers `503` when full, attempts are counted per client too, a full table of attempts drops the right entries, and production needs an `https` `COLDFORGE_URL` for the links in emails. Left as it is: attempts are counted per instance, which the docs say.
 - [ ] Next, once passwords work: passkeys, and signing in with another provider (OAuth).
 
 ### M13: Live pages
 
 Done when: two browsers show the same list, a form sent in one updates the other within a second, on two instances with Redis as well, and no WebAssembly is involved.
 
-- [ ] A block that names a tag (`<Live tags=["rooms"]>`): when `revalidate_tag("rooms")` runs, every open page showing it gets the block's new HTML over server-sent events. Actions already call `revalidate_tag`, so they need no change.
-- [ ] Rendered per visitor, through the same guard as the page, so one visitor's data never reaches another.
-- [ ] A small script of its own, only on pages with such a block. Without JavaScript the page is as it was when it loaded.
-- [ ] Limits: open streams per client, a share of the connection slots, and streams that close on shutdown.
-- [ ] A typed event stream for `route.rs` handlers and islands, on the same machinery.
+- [x] A block that names a tag (`<Live tags=["rooms"]>`): when `revalidate_tag("rooms")` runs, every open page showing it gets the block's new HTML. Actions already call `revalidate_tag`, so they need no change.
+  - The stream (server-sent events) says only that a tag changed; the browser then asks for its own page again and takes the block from it. So the guard, the middleware and the session run on every update, and a visitor who signed out meanwhile gets nothing. The refreshes are spread out, so a change does not bring every open page back at once.
+- [x] Rendered per visitor, through the same guard as the page, so one visitor's data never reaches another.
+- [x] A small script of its own, only on pages with such a block. Without JavaScript the page is as it was when it loaded.
+- [x] Limits: 64 open streams per client and 2,000 in all, and streams that close on shutdown.
+- [x] A typed event stream for `route.rs` handlers and islands, on the same machinery: `Topic<T>` and `Events<T>`, and `on_server_event` in an island.
+- [x] Checked with two browsers on two instances (`examples/hello/tests/browser/live.mjs`, in CI with a real Redis): under 160 ms from the form sent in one to the list changed in the other.
 
 ### M14: Dev loop, part two
 
@@ -488,6 +492,10 @@ Still out: React Server Components, edge runtimes, a hosting platform, and an ap
 
 ## Decided against
 
+- **The new HTML inside the live stream (M13).** Rendering a block for a visitor from the server's side would mean replaying their request without its middleware, or keeping their session's rights in memory after they changed. The page's own URL already answers both.
+- **Choosing the password at sign-up (M12).** Someone could register another person's address with a password they know and wait for the owner to confirm it.
+- **A jobs server, or Redis for jobs (M11).** A job saved in another system can be lost, or run, when the transaction that needed it rolls back.
+- **Prerendering whole pages with speculation rules (M9).** It would run scripts and islands of pages nobody opened; fetching the HTML is most of the wait.
 - **moka for the cache store (PLAN 5.8).** It brings a large dependency tree for what a mutex-guarded map with tags, TTLs and a single-flight lock per key does in a few hundred lines; revisit if contention shows up in profiles.
 - **A smaller allocator by default (M3).** `lol_alloc` saves 2.4 KB gzipped, but its author calls it a learning project and every allocation and free walks the whole free list, so islands that allocate a lot (long lists, frequent updates) get slower as the page lives; dlmalloc stays, and apps can opt in.
 - **Hot reloading markup by patching the DOM.** Reloading the tab is as fast here and keeps one code path; island state is lost either way, since islands rebuild.

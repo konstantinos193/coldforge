@@ -21,7 +21,7 @@ async fn request_booking(
     State(state): State<AppState>,
     Form(form): Form<BookingForm>,
 ) -> Result<Redirect> {
-    state.request_booking(form.validate(&state)?);
+    state.request_booking(form)?;
     Ok(Redirect::back())
 }"#;
 
@@ -31,18 +31,50 @@ async fn page(Path(id): Path<u32>, form: FormState<request_booking>) -> Result<V
         <ActionForm action={request_booking}>
             {form.message().map(|message| view! { <p class="error">{message}</p> })}
             <input type="hidden" name="room" value={id} />
-            <label>"Name " <input name="name" value={form.old("name")} /></label>
+            <label>"Name " <input {..form.input("name")} /></label>
             {form.error("name").map(|error| view! { <p class="error">{error}</p> })}
+            <label>"Nights " <input {..form.input("nights")} /></label>
+            {form.error("nights").map(|error| view! { <p class="error">{error}</p> })}
             <button>"Ask"</button>
         </ActionForm>
     })
 }"#;
 
-const VALIDATE: &str = r#"let mut invalid = Invalid::new();
-if form.name.trim().is_empty() {
-    invalid.add("name", "Tell us your name");
+const VALIDATE: &str = r#"#[derive(Deserialize, Validate)]
+struct BookingForm {
+    #[validate(required, message = "Tell us your name")]
+    #[validate(length(max = 80))]
+    name: String,
+    #[validate(range(min = 1, max = 14), message = "Choose from 1 to 14 nights")]
+    nights: u8,
+    #[validate(email)]
+    email: Option<String>,          // may be left empty
+    #[validate(pattern = "[A-Z]{2}[0-9]{4}")]
+    voucher: Option<String>,
+    #[validate(custom = known_room)]
+    room: u32,
 }
-invalid.check()?;"#;
+
+fn known_room(room: &u32) -> Result<(), &'static str> {
+    if (1..=40).contains(room) { Ok(()) } else { Err("There is no such room") }
+}"#;
+
+const INVALID: &str = r#"if !state.is_free(form.room, form.nights).await? {
+    let mut invalid = Invalid::new();
+    invalid.add("nights", "The room is taken on one of those nights");
+    return Err(invalid.into());
+}"#;
+
+const MESSAGES: &str = r#"pub async fn middleware(mut request: Request, next: Next) -> Response {
+    if speaks_greek(request.headers()) {
+        request.extensions_mut().insert(FormMessages::new(|_field, problem| match problem {
+            Problem::Required => Some("Συμπληρώστε το πεδίο.".to_owned()),
+            Problem::TooShort { min } => Some(format!("Τουλάχιστον {min} χαρακτήρες.")),
+            _ => None, // the English default
+        }));
+    }
+    next.run(request).await
+}"#;
 
 const UPLOAD: &str = r#"#[page]
 async fn page(form: FormState<upload>) -> View {
@@ -73,7 +105,7 @@ async fn upload(mut form: Multipart) -> Result<Redirect> {
 fn page() -> View {
     view! {
         <DocPage section="Building your app" title="Actions and forms" toc={TOC}
-            prev={Some((Route::DocsStreaming, "Streaming and loading"))}
+            prev={Some((Route::DocsLive, "Live pages"))}
             next={Some((Route::DocsSessions, "Sessions"))}>
             <p class="lede">
                 "An action is a server function that a form posts to. It works with JavaScript "
@@ -108,21 +140,38 @@ fn page() -> View {
 
             <h2 id="validation">"Validation"</h2>
             <p>
-                "Return " <code>"Invalid"</code> " from the action to show the form again. The page "
+                "State a form's rules once, on its struct, with "
+                <code>"#[derive(Validate)]"</code> ". The action runs only when they all hold. "
+                <code>"form.input(\"nights\")"</code> " puts the same rules on the input ("
+                <code>"required"</code> ", " <code>"min"</code> ", " <code>"maxlength"</code>
+                " and so on) together with what was typed, so the browser checks first and the two "
+                "never disagree. The server always checks."
+            </p>
+            <Code code={VALIDATE} />
+            <p>
+                "A field that is not an " <code>"Option"</code> " and has a rule may not be left "
+                "empty. An " <code>"Option"</code> " may, and its rules count once something is typed. "
+                "Passwords are never sent back to the page."
+            </p>
+            <p>
+                "What only the database knows is checked in the action. "
+                "Return " <code>"Invalid"</code> " from it to show the form again. The page "
                 "comes back with status 422, and " <code>"FormState"</code>
                 " gives it the field errors and what was typed. FormState is typed by the action, "
                 "so two forms on one page never mix their errors. Without JavaScript the post is "
                 "kept in the session and the browser is sent back to the page, so the address bar "
                 "shows the page, not the action."
             </p>
-            <Code code={VALIDATE} />
+            <Code code={INVALID} />
             <p>
                 "When the body does not even fit the form's type (a missing field, or "
                 <code>"two"</code> " where it wants a number), " <code>"Form"</code>
                 " answers " <code>"Invalid"</code> " for you: the page shows \"Fill in this "
-                "field.\" or \"Enter a valid value.\" next to that field. For your own wording, "
-                "take the fields as " <code>"String"</code> " and check them as above."
+                "field.\" or \"Enter a valid value.\" next to that field. Write "
+                <code>"message = \"...\""</code> " beside a rule for your own words, or give the "
+                "request " <code>"FormMessages"</code> " to translate all of them:"
             </p>
+            <Code file="app/middleware.rs" code={MESSAGES} />
 
             <h2 id="redirects">"Redirects"</h2>
             <p>
@@ -142,8 +191,10 @@ fn page() -> View {
             <p>
                 "The CSRF token travels in the upload like in any form, and Coldforge's own "
                 "fields are skipped, so the action sees only the form's inputs. An upload may be "
-                "at most 10 MiB by default (max_upload_bytes in coldforge.toml changes it) and is "
-                "held in memory; a larger one is refused with 413. When the "
+                "at most 10 MiB by default (max_upload_bytes in coldforge.toml changes it), or what "
+                "the action says: " <code>"#[action(upload = \"50MB\")]"</code> ". A larger one is "
+                "refused with 413. Past 512 KB an upload waits in a temporary file and not in "
+                "memory. When the "
                 "action answers " <code>"Invalid"</code> ", the text fields come back filled in; "
                 "file inputs are empty again, as in any browser."
             </p>

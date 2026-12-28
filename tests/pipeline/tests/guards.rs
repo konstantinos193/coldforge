@@ -42,13 +42,14 @@ async fn get(state: &AppState, path: &str, headers: &[(&str, &str)]) -> (StatusC
 }
 
 /// Every URL in the folder: a page, a kept one, a streamed one, a handler, one below another
-/// guard, and one that does not exist.
-const GUARDED: [&str; 6] = [
+/// guard, one with a live block, and one that does not exist.
+const GUARDED: [&str; 7] = [
     "/staff/desk",
     "/staff/desk/kept",
     "/staff/desk/late",
     "/staff/desk/export",
     "/staff/desk/safe",
+    "/staff/desk/board",
     "/staff/desk/nothing/here",
 ];
 

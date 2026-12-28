@@ -151,12 +151,15 @@ const __cf_on_interaction = (island) => {
   );
 };
 
+// Islands already looked at: one that waits must not be made to wait twice.
+const __cf_scanned = new WeakSet();
 const __cf_scan = () => {
   for (const island of document.querySelectorAll("cf-island")) {
     // An island inside another is hydrated by its parent.
     if (island.parentElement && island.parentElement.closest("cf-island")) continue;
     const when = island.dataset.load;
-    if (__cf_started.has(island)) continue;
+    if (__cf_scanned.has(island)) continue;
+    __cf_scanned.add(island);
     if (when === "visible" && __cf_seen && __cf_watch(island, true)) {
       // Starts when it is seen.
     } else if (when === "idle") {
@@ -169,6 +172,11 @@ const __cf_scan = () => {
   }
 };
 __cf_scan();
+// `<Live>` blocks were replaced: stop the islands that went, and start the new ones.
+document.addEventListener("cf:live", () => {
+  __cf_stop();
+  __cf_scan();
+});
 
 // The parts of <head> that change from page to page: the title, `Metadata`'s description,
 // canonical URL, Open Graph tags and stylesheets. Elements both pages have stay, in the new

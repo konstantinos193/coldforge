@@ -29,6 +29,7 @@ use ::redis::aio::ConnectionManager;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
 
 use crate::session::{SessionStore, StoreFuture};
 
@@ -38,6 +39,9 @@ const PAGE_TTL: Duration = Duration::from_secs(7 * 86_400);
 
 /// Wait this long before connecting again after the revalidation channel drops.
 const RECONNECT_AFTER: Duration = Duration::from_secs(1);
+
+/// Events that may wait to be published before new ones are dropped.
+const EVENTS_WAITING: usize = 1024;
 
 fn error(error: &::redis::RedisError) -> io::Error {
     io::Error::other(format!("redis: {error}"))
@@ -162,6 +166,8 @@ fn now_millis() -> u64 {
 /// The cache's connection, once [`connect`] has run.
 pub(crate) struct Shared {
     connection: ConnectionManager,
+    /// The events of a [`Topic`](crate::live::Topic) on their way to every instance, in order.
+    events: mpsc::Sender<(&'static str, String)>,
     prefix: String,
     /// This build of the app, in the key of every page.
     release: String,
@@ -246,8 +252,11 @@ pub(crate) async fn connect(url: &str) -> io::Result<()> {
         .map_err(|e| error(&e))?;
     let prefix = prefix();
     let channel = format!("{prefix}revalidate");
+    let events_channel = format!("{prefix}events");
+    let (events, sending) = mpsc::channel(EVENTS_WAITING);
     let shared = Shared {
-        connection,
+        connection: connection.clone(),
+        events,
         prefix,
         release: release().await,
         pending: Mutex::new(HashMap::new()),
@@ -259,7 +268,8 @@ pub(crate) async fn connect(url: &str) -> io::Result<()> {
         ));
     }
     let (subscribed, ready) = tokio::sync::oneshot::channel();
-    tokio::spawn(listen(client, channel, subscribed));
+    tokio::spawn(send_events(connection, events_channel.clone(), sending));
+    tokio::spawn(listen(client, channel, events_channel, subscribed));
     ready.await.unwrap_or_else(|_| {
         Err(io::Error::other(
             "redis: the revalidation listener stopped before it subscribed",
@@ -273,12 +283,13 @@ pub(crate) async fn connect(url: &str) -> io::Result<()> {
 async fn listen(
     client: ::redis::Client,
     channel: String,
+    events_channel: String,
     subscribed: tokio::sync::oneshot::Sender<io::Result<()>>,
 ) {
     let mut subscribed = Some(subscribed);
     loop {
         let pubsub = match client.get_async_pubsub().await {
-            Ok(mut pubsub) => match pubsub.subscribe(&channel).await {
+            Ok(mut pubsub) => match pubsub.subscribe(&[&channel, &events_channel]).await {
                 Ok(()) => Ok(pubsub),
                 Err(e) => Err(e),
             },
@@ -295,8 +306,17 @@ async fn listen(
                 }
                 let mut messages = pubsub.into_on_message();
                 while let Some(message) = messages.next().await {
-                    if let Ok(tag) = message.get_payload::<String>() {
-                        crate::cache::revalidate_here(&tag);
+                    let Ok(payload) = message.get_payload::<String>() else {
+                        continue;
+                    };
+                    if message.get_channel_name() == events_channel {
+                        if let Ok((topic, json)) =
+                            serde_json::from_str::<(String, String)>(&payload)
+                        {
+                            crate::live::deliver(&topic, &json);
+                        }
+                    } else {
+                        crate::cache::revalidate_here(&payload);
                     }
                 }
                 tracing::warn!("redis: the revalidation channel dropped; connecting again");
@@ -314,7 +334,36 @@ async fn listen(
     }
 }
 
+/// Publish events in the order they were sent.
+async fn send_events(
+    mut connection: ConnectionManager,
+    channel: String,
+    mut sending: mpsc::Receiver<(&'static str, String)>,
+) {
+    while let Some(event) = sending.recv().await {
+        let Ok(payload) = serde_json::to_string(&event) else {
+            continue;
+        };
+        let sent = ::redis::cmd("PUBLISH")
+            .arg(&channel)
+            .arg(payload)
+            .query_async::<()>(&mut connection)
+            .await;
+        if let Err(e) = sent {
+            tracing::warn!(topic = event.0, error = %e, "redis: an event reaches this instance only");
+            crate::live::deliver(event.0, &event.1);
+        }
+    }
+}
+
 impl Shared {
+    /// Send an event to the streams of every instance, this one included.
+    pub(crate) fn send_event(&self, topic: &'static str, json: String) {
+        if self.events.try_send((topic, json)).is_err() {
+            tracing::warn!(topic, "redis: too many events are waiting; one was dropped");
+        }
+    }
+
     fn key(&self, key: &str) -> String {
         format!("{}{key}", self.prefix)
     }
@@ -447,6 +496,7 @@ impl Shared {
                 tag,
                 "redis: revalidate_tag outside the runtime reaches this instance only"
             );
+            crate::live::changed(tag);
             return;
         };
         *self.pending().entry(tag.to_owned()).or_default() += 1;
@@ -467,6 +517,7 @@ impl Shared {
                 .await;
             if let Err(e) = done {
                 tracing::error!(tag, error = %e, "redis: cannot revalidate the tag on other instances");
+                crate::live::changed(&tag);
             }
             let mut pending = self.pending();
             if let Some(count) = pending.get_mut(&tag) {

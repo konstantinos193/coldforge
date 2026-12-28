@@ -105,6 +105,8 @@ pub async fn serve(router: Router) -> io::Result<()> {
         shutdown_signal().await;
         let _ = begin_drain.send(());
         let _ = begin_stop.send(());
+        // They would otherwise stay open until the time to finish runs out.
+        crate::live::close_all();
     };
     #[cfg(feature = "tls")]
     if let Some(tls) = tls {

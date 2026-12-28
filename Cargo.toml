@@ -51,7 +51,7 @@ wasm-bindgen = { version = "=0.2.131", default-features = false, features = ["st
 wasm-bindgen-cli-support = "=0.2.131"
 js-sys = "=0.3.108"
 wasm-bindgen-futures = { version = "=0.4.81", default-features = false, features = ["std"] }
-web-sys = { version = "=0.3.108", features = ["Comment", "CustomEvent", "Document", "DocumentFragment", "Element", "Event", "EventTarget", "Headers", "HtmlTemplateElement", "Location", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
+web-sys = { version = "=0.3.108", features = ["Comment", "CustomEvent", "Document", "DocumentFragment", "Element", "Event", "EventSource", "EventTarget", "Headers", "HtmlTemplateElement", "Location", "MessageEvent", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
 
 # Build time and macros
 proc-macro2 = "1.0.113"

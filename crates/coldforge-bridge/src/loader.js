@@ -147,19 +147,27 @@ const __cf_idle = window.requestIdleCallback
 // next one tries again.
 const __cf_on_interaction = (island) => {
   const types = ["pointerover", "focusin", "touchstart"];
+  __cf_armed.add(island);
   const go = () => {
     for (const type of types) island.removeEventListener(type, go);
+    __cf_armed.delete(island);
     __cf_start(island).then((mounted) => mounted || __cf_on_interaction(island));
   };
   for (const type of types) island.addEventListener(type, go, { passive: true });
 };
 
+// Islands that wait for the browser to be idle or for the visitor: not made to wait twice.
+const __cf_armed = new WeakSet();
 const __cf_scan = (root) => {
   for (const island of root.querySelectorAll("cf-js-island")) {
     if (__cf_started.has(island)) continue;
     const when = island.dataset.load;
+    if (when === "idle" || when === "interaction") {
+      if (__cf_armed.has(island)) continue;
+      __cf_armed.add(island);
+    }
     if (when === "visible" && __cf_seen) __cf_seen.observe(island);
-    else if (when === "idle") __cf_idle(() => __cf_start(island));
+    else if (when === "idle") __cf_idle(() => (__cf_armed.delete(island), __cf_start(island)));
     else if (when === "interaction") __cf_on_interaction(island);
     else __cf_start(island);
   }
@@ -168,7 +176,9 @@ __cf_scan(document);
 
 // The islands script swapped in a new page (an `<ActionForm>` posted with `fetch`): unmount
 // the components that left with the old body, and start the new ones.
-document.addEventListener("cf:swap", () => {
-  __cf_sweep();
-  __cf_scan(document);
-});
+// The same when `<Live>` blocks were replaced.
+for (const swapped of ["cf:swap", "cf:live"])
+  document.addEventListener(swapped, () => {
+    __cf_sweep();
+    __cf_scan(document);
+  });

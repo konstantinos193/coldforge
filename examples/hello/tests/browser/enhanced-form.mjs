@@ -31,6 +31,15 @@ try {
     assert.equal(await page.textContent(".counter output"), "2");
     await page.evaluate(() => (window.marker = "still here"));
 
+    // The browser checks first, by the rules on the form's struct: nothing is posted.
+    await page.fill("input[name=name]", "Ada");
+    await page.fill("input[name=nights]", "15");
+    await page.click("form button");
+    assert.equal(await page.evaluate(() => document.querySelector("form").checkValidity()), false);
+    assert.equal(posts.length, 0);
+
+    // Past it, the server answers the same.
+    await page.evaluate(() => (document.querySelector("form").noValidate = true));
     // Invalid: errors and old input in place, the address unchanged, no page load, focus on
     // the first field with an error.
     await page.fill("input[name=name]", " ");
@@ -78,6 +87,7 @@ try {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
     await page.goto(`${base}/rooms/1`);
+    await page.evaluate(() => (document.querySelector("form").noValidate = true));
     await page.fill("input[name=name]", " ");
     await page.fill("input[name=nights]", "forty");
     await Promise.all([page.waitForNavigation(), page.click("form button")]);

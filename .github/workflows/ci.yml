@@ -77,6 +77,11 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features tls -- -D warnings
       - run: cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features redis -- -D warnings
+      # Each on its own, since an app may turn on only one, then what `coldforge new --auth` uses.
+      - run: |
+          for features in sqlite postgres mail accounts sqlite,postgres,mail,accounts,redis; do
+            cargo clippy --locked -p coldforge-server -p coldforge --all-targets --features $features -- -D warnings
+          done
       - run: cargo clippy --locked -p coldforge-router --all-targets --features islands -- -D warnings
       # The browser side of islands: what `view!` and `#[island]` generate for wasm.
       - run: cargo clippy --locked -p coldforge-island -p hello-islands --target wasm32-unknown-unknown -- -D warnings
@@ -113,6 +118,8 @@ jobs:
       - run: cargo test --locked -p coldforge-pipeline-tests --features probe
       # HTTPS with post-quantum key exchange; builds aws-lc, so it runs on every OS.
       - run: cargo test --locked -p coldforge-server --lib --features tls
+      # Jobs, email and accounts; the tests on Postgres run on Linux only (below).
+      - run: cargo test --locked -p coldforge-server --features sqlite,postgres,mail,accounts
       # Sessions, pages and revalidations shared through a real Redis (Linux runners only).
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y redis-server
@@ -120,6 +127,26 @@ jobs:
         run: cargo test --locked -p coldforge-server --features redis --test redis -- --nocapture
         env:
           COLDFORGE_REQUIRE_REDIS: 1
+
+  # Jobs on a real Postgres, and the accounts `coldforge new --auth` writes, attacked on both
+  # databases. The runner has Postgres installed; it only needs starting.
+  postgres:
+    name: Postgres and accounts
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    env:
+      COLDFORGE_REQUIRE_POSTGRES: 1
+      COLDFORGE_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres'"
+      - run: cargo test --locked -p coldforge-server --features sqlite,postgres,mail,accounts --test jobs --test mail
+      - run: cargo test --locked -p coldforge-cli --test auth
 
   docs:
     name: Docs
@@ -152,6 +179,7 @@ jobs:
       - run: cargo check --locked --workspace --all-targets
       - run: cargo check --locked -p coldforge --features tls
       - run: cargo check --locked -p coldforge --features redis
+      - run: cargo check --locked -p coldforge --features sqlite,postgres,mail,accounts
 
   container:
     name: Generated app container
@@ -228,6 +256,7 @@ jobs:
           node list.mjs http://127.0.0.1:3000
           node fields.mjs http://127.0.0.1:3000
           node notes.mjs http://127.0.0.1:3000
+          node links.mjs http://127.0.0.1:3000
           node chart.mjs http://127.0.0.1:3000
           node boot.mjs
           node js-loader.mjs
@@ -246,11 +275,47 @@ jobs:
           node new-islands.mjs http://127.0.0.1:3001
           node new-js.mjs http://127.0.0.1:3001
 
+  # M13's acceptance: two browsers on two instances, joined by a real Redis. A form sent in one
+  # updates the list in the other, and the page has no WebAssembly.
+  live:
+    name: Live pages (two instances)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Two instances of a project from coldforge new --db sqlite
+        run: |
+          # rust-cache restores target/, which can hold the app from an earlier run.
+          rm -rf target/live-app
+          cargo run --locked -p coldforge-cli -- new target/live-app --db sqlite --coldforge-path crates/coldforge
+          # Redis in [dependencies] only: the build script needs none of it.
+          (cd target/live-app && cargo add coldforge --features redis)
+          (cd target/live-app && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build)
+          redis-server --port 6399 --daemonize yes
+          export COLDFORGE_REDIS_URL=redis://127.0.0.1:6399
+          COLDFORGE_SECRET=$(openssl rand -hex 32)
+          export COLDFORGE_SECRET
+          for port in 3002 3003; do
+            (cd target/live-app && PORT=$port "$GITHUB_WORKSPACE/target/debug/live-app" &)
+            for i in $(seq 1 30); do curl -sf http://127.0.0.1:$port/ > /dev/null && break; sleep 1; done
+          done
+          cd examples/hello/tests/browser
+          npm ci
+          npx playwright install --with-deps chromium
+          node live.mjs http://127.0.0.1:3002 http://127.0.0.1:3003
+
   # Single required check for the branch ruleset. Add new jobs to `needs`.
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, fmt, clippy, test, docs, msrv, container, islands]
+    needs: [changes, fmt, clippy, test, postgres, docs, msrv, container, islands, live]
     runs-on: ubuntu-latest
     steps:
       # Skipped jobs pass only when the change was documentation alone.
