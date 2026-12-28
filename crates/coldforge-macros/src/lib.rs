@@ -60,6 +60,27 @@ pub fn page(args: TokenStream, item: TokenStream) -> TokenStream {
     segment::expand(segment::Kind::Page, args.into(), item.into()).into()
 }
 
+/// Turn the function in a `guard.rs` into the check that runs before anything in its folder and
+/// the folders below: layouts, pages, `route.rs` handlers, kept pages, and the actions defined
+/// there, before their upload or form is read.
+///
+/// ```ignore
+/// // app/account/guard.rs
+/// #[guard]
+/// async fn guard(user: Option<User>) -> Result<(), Redirect> {
+///     if user.is_some() { Ok(()) } else { Err(Redirect::to("/signin")) }
+/// }
+/// ```
+///
+/// Arguments are extractors that work on request parts, as for a page. It returns `()` to let the
+/// request through, or a `Result<(), E>` where `E` turns into the response to send instead. An
+/// `Error` shows on the `error.rs` or `not_found.rs` above the guard's folder. Guards of outer
+/// folders run first.
+#[proc_macro_attribute]
+pub fn guard(args: TokenStream, item: TokenStream) -> TokenStream {
+    segment::expand(segment::Kind::Guard, args.into(), item.into()).into()
+}
+
 /// Turn a function into a layout that wraps every page below its folder.
 ///
 /// Same as `#[page]`, plus it must take `children: Children` and render `{children}` once.

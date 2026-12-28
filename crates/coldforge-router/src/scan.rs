@@ -74,6 +74,24 @@ pub struct PageRoute {
     pub fallbacks: Vec<Fallbacks>,
     /// The nearest `loading.rs`, in its folder or above.
     pub loading: Option<Loading>,
+    /// The nearest `guard.rs`, in its folder or above: an index into [`App::guards`].
+    pub guard: Option<usize>,
+}
+
+/// A `guard.rs`: runs before anything in its folder and below answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    /// Its module, an index into [`App::modules`].
+    pub module: usize,
+    /// The guard above it, which runs first: an index into [`App::guards`].
+    pub parent: Option<usize>,
+    /// URL segments of its folder.
+    pub segments: Vec<Segment>,
+    /// The layouts strictly above its folder, outermost first. What it refuses renders inside
+    /// them, and never inside its own folder's.
+    pub layouts: Vec<usize>,
+    /// Where each of those layouts, then the guard, falls back to when it fails.
+    pub fallbacks: Vec<Fallbacks>,
 }
 
 /// A `loading.rs`: shown where the page goes while the page is still rendering.
@@ -93,6 +111,8 @@ struct Above {
     fallbacks: Fallbacks,
     /// The nearest `loading.rs`.
     loading: Option<Loading>,
+    /// The nearest `guard.rs`.
+    guard: Option<usize>,
 }
 
 /// Which file a [`Boundary`] is.
@@ -117,6 +137,8 @@ pub struct Boundary {
     pub layout_fallbacks: Vec<Fallbacks>,
     /// Its module, an index into [`App::modules`].
     pub module: usize,
+    /// The nearest `guard.rs`: an index into [`App::guards`].
+    pub guard: Option<usize>,
 }
 
 /// The nearest boundaries for one layout or page, as indices into [`App::boundaries`].
@@ -143,6 +165,8 @@ pub struct HandlerRoute {
     /// Methods that only exist under a `#[cfg(...)]`, with the condition, like
     /// `("get", "feature = \"admin\"")`. The router mounts them under the same condition.
     pub conditions: Vec<(String, String)>,
+    /// The nearest `guard.rs`: an index into [`App::guards`].
+    pub guard: Option<usize>,
 }
 
 impl HandlerRoute {
@@ -164,6 +188,8 @@ pub struct ActionRoute {
     pub module: usize,
     /// The function name, as written (a raw identifier keeps its `r#`).
     pub name: String,
+    /// The nearest `guard.rs` to the file it is in: an index into [`App::guards`].
+    pub guard: Option<usize>,
 }
 
 /// Everything found in `app/`.
@@ -187,13 +213,15 @@ pub struct App {
     pub boundaries: Vec<Boundary>,
     /// Every `loading.rs`: its folder's URL segments and its module, parents before children.
     pub loadings: Vec<(Vec<Segment>, usize)>,
+    /// Every `guard.rs`, parents before children.
+    pub guards: Vec<Guard>,
 }
 
 impl App {
     /// The stable route table: pages, handlers, action endpoints, the `not_found.rs` and
-    /// `error.rs` boundaries and the `loading.rs` files, each with its source file.
+    /// `error.rs` boundaries, the `loading.rs` and the `guard.rs` files, each with its source file.
     ///
-    /// A boundary's or loading file's row names its kind in the method column and covers its
+    /// A boundary's, loading file's or guard's row names its kind in the method column and covers its
     /// folder's URL and everything below it, written as `/rooms/*`.
     #[must_use]
     pub fn route_table(&self) -> String {
@@ -259,6 +287,13 @@ impl App {
                 below(segments),
                 "loading".to_owned(),
                 self.modules[*module].display.as_str(),
+            ));
+        }
+        for guard in &self.guards {
+            rows.push((
+                below(&guard.segments),
+                "guard".to_owned(),
+                self.modules[guard.module].display.as_str(),
             ));
         }
         rows.sort();
@@ -328,7 +363,7 @@ impl Scanner {
 
     /// Record the `#[action]` functions of `module`. A file that does not parse has none here:
     /// rustc reports the syntax error.
-    fn add_actions(&mut self, module: usize, file: Option<&syn::File>) {
+    fn add_actions(&mut self, module: usize, file: Option<&syn::File>, guard: Option<usize>) {
         let Some(file) = file else {
             return;
         };
@@ -339,6 +374,7 @@ impl Scanner {
                 self.app.actions.push(ActionRoute {
                     module,
                     name: function.sig.ident.to_string(),
+                    guard,
                 });
             }
         }
@@ -387,6 +423,7 @@ impl Scanner {
         let Above {
             fallbacks: inherited,
             loading,
+            mut guard,
         } = above;
         let mut layouts = layouts.to_vec();
         let mut layout_fallbacks = layout_fallbacks.to_vec();
@@ -410,12 +447,29 @@ impl Scanner {
             self.app.middleware = Some(self.add_module(middleware, "app/middleware.rs".to_owned()));
         }
 
+        let guard_file = dir.join("guard.rs");
+        if guard_file.is_file() {
+            let shown = format!("{display}/guard.rs");
+            require_attribute(&guard_file, &shown, "guard")?;
+            let module = self.add_module(guard_file, shown);
+            let mut fallbacks = layout_fallbacks.clone();
+            fallbacks.push(inherited);
+            self.app.guards.push(Guard {
+                module,
+                parent: guard,
+                segments: segments.to_vec(),
+                layouts: layouts.clone(),
+                fallbacks,
+            });
+            guard = Some(self.app.guards.len() - 1);
+        }
+
         let layout = dir.join("layout.rs");
         if layout.is_file() {
             let shown = format!("{display}/layout.rs");
             let source = require_attribute(&layout, &shown, "layout")?;
             let module = self.add_module(layout, shown);
-            self.add_actions(module, source.as_ref());
+            self.add_actions(module, source.as_ref(), guard);
             self.add_metadata(module, source.as_ref())?;
             layouts.push(module);
             layout_fallbacks.push(inherited);
@@ -433,7 +487,7 @@ impl Scanner {
             let shown = format!("{display}/{file}");
             let source = require_attribute(&path, &shown, "page")?;
             let module = self.add_module(path, shown);
-            self.add_actions(module, source.as_ref());
+            self.add_actions(module, source.as_ref(), guard);
             self.add_metadata(module, source.as_ref())?;
             let index = self.app.boundaries.len();
             self.app.boundaries.push(Boundary {
@@ -442,6 +496,7 @@ impl Scanner {
                 layouts: layouts.clone(),
                 layout_fallbacks: layout_fallbacks.clone(),
                 module,
+                guard,
             });
             match kind {
                 BoundaryKind::NotFound => current.not_found = Some(index),
@@ -473,10 +528,20 @@ impl Scanner {
         if page.is_file() {
             let shown = format!("{display}/page.rs");
             let source = require_attribute(&page, &shown, "page")?;
+            if let Some(guard) = guard
+                && source.as_ref().is_some_and(is_static_page)
+            {
+                return Err(RouterError::new(format!(
+                    "{shown} is `#[page(static)]`, but {} guards it: a static page is rendered \
+                     once, before any visitor asks, and is the same for all of them. Make it a \
+                     plain `#[page]`, or move it out of the guarded folder",
+                    self.app.modules[self.app.guards[guard].module].display
+                )));
+            }
             let param_types = infer_param_types(source.as_ref(), segments);
             let variant = variant_name(segments);
             let module = self.add_module(page, shown);
-            self.add_actions(module, source.as_ref());
+            self.add_actions(module, source.as_ref(), guard);
             self.add_metadata(module, source.as_ref())?;
             let mut fallbacks = layout_fallbacks.clone();
             fallbacks.push(current);
@@ -488,18 +553,20 @@ impl Scanner {
                 param_types,
                 fallbacks,
                 loading,
+                guard,
             });
         }
         if route.is_file() {
             let shown = format!("{display}/route.rs");
             let (methods, conditions, source) = handler_methods(&route, &shown)?;
             let module = self.add_module(route, shown);
-            self.add_actions(module, Some(&source));
+            self.add_actions(module, Some(&source), guard);
             self.app.handlers.push(HandlerRoute {
                 segments: segments.to_vec(),
                 module,
                 methods,
                 conditions,
+                guard,
             });
         }
 
@@ -508,7 +575,7 @@ impl Scanner {
             let shown = format!("{display}/actions.rs");
             let source = require_attribute(&actions, &shown, "action")?;
             let module = self.add_module(actions, shown);
-            self.add_actions(module, source.as_ref());
+            self.add_actions(module, source.as_ref(), guard);
         }
 
         for (name, path) in subfolders(dir, display)? {
@@ -543,6 +610,7 @@ impl Scanner {
                 Above {
                     fallbacks: current,
                     loading,
+                    guard,
                 },
             )?;
         }
@@ -655,6 +723,7 @@ fn require_attribute(
             "layout" => {
                 "#[layout]\n    async fn layout(children: Children) -> View { view! { ... } }"
             }
+            "guard" => "#[guard]\n    async fn guard(session: Session) -> Result<()> { ... }",
             _ => "#[page]\n    async fn page() -> View { view! { ... } }",
         };
         return Err(RouterError::new(format!(
@@ -662,6 +731,22 @@ fn require_attribute(
         )));
     }
     Ok(Some(file))
+}
+
+/// Whether the file's page is `#[page(static)]` or `#[page(static(...))]`.
+fn is_static_page(file: &syn::File) -> bool {
+    file.items.iter().any(|item| {
+        let syn::Item::Fn(function) = item else {
+            return false;
+        };
+        function.attrs.iter().any(|attr| {
+            has_attribute(std::slice::from_ref(attr), "page")
+                && attr.meta.require_list().is_ok_and(|list| {
+                    let first = list.tokens.clone().into_iter().next();
+                    first.is_some_and(|token| token.to_string() == "static")
+                })
+        })
+    })
 }
 
 /// Whether `attrs` has `#[kind]` (by its last path segment, so `#[coldforge::page]` counts).

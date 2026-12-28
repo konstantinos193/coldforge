@@ -33,12 +33,12 @@ pub use coldforge_router::{RouterError, build, generate};
 #[cfg(feature = "runtime")]
 pub use {
     axum,
-    coldforge_macros::{action, asset, layout, page},
+    coldforge_macros::{action, asset, guard, layout, page},
     coldforge_server::{
         Action, ActionForm, ActionFormProps, AppRoute, Children, ClientIp, CspNonce, Error, Form,
-        FormMessages, FormState, IntoSegment, Invalid, JsIsland, JsIslandProps, MemoryStore,
-        Multipart, PageError, Problem, Redirect, Result, ServerConfig, Session, SessionStore,
-        Sessions, StoreFuture, multipart, serve,
+        FormMessages, FormState, IntoGuard, IntoSegment, Invalid, JsIsland, JsIslandProps,
+        MemoryStore, Multipart, PageError, Problem, Redirect, Result, ServerConfig, Session,
+        SessionStore, Sessions, StoreFuture, multipart, serve,
     },
     coldforge_view::{Await, AwaitProps, Awaitable, Head, HeadProps, Metadata},
 };
@@ -111,7 +111,7 @@ pub mod prelude {
             Action, ActionForm, ActionFormProps, Await, AwaitProps, Children, ClientIp, CspNonce,
             Error, Form, FormState, Head, HeadProps, Invalid, JsIsland, JsIslandProps, Metadata,
             Multipart, PageError, Redirect, Result, Session, action, cache::cached,
-            cache::revalidate_tag, cache::try_cached, layout, page,
+            cache::revalidate_tag, cache::try_cached, guard, layout, page,
         },
         axum::extract::{Path, Query, State},
         axum::http::StatusCode,
@@ -153,13 +153,13 @@ pub mod __private {
         axum,
         coldforge_server::path,
         coldforge_server::{
-            Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoMetadata, IntoSegment,
-            IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer, PageError,
-            ParamsFn, ParamsFuture, Probe, Rendering, StaticAsset, Stylesheets, UrlPattern,
-            WithRules, WithoutRules, answer_prerender, assert_mounted, extract_metadata,
-            fallback_response, finish_loading_page, finish_page, http_layers, limit_handler,
-            respond, respond_with_metadata, run_action, same_name, static_params, static_response,
-            tower, trace_routes,
+            Action, ActionInput, AppRoute, Fallbacks, FormContext, IntoGuard, IntoMetadata,
+            IntoSegment, IslandsScript, JsIslandsScript, Mounted, PageCache, PageCacheLayer,
+            PageError, ParamsFn, ParamsFuture, Probe, Rendering, StaticAsset, Stylesheets,
+            UrlPattern, WithRules, WithoutRules, answer_prerender, assert_mounted,
+            extract_metadata, fallback_response, finish_loading_page, finish_page, http_layers,
+            limit_handler, no_guard, respond, respond_with_metadata, run_action, run_guarded,
+            same_name, static_params, static_response, tower, trace_routes,
         },
         tokio,
     };

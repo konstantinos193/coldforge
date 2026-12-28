@@ -375,3 +375,87 @@ fn boundaries_need_a_page_function() {
         "{message}"
     );
 }
+
+const GUARD: &str = "#[guard]\nfn guard() {}\n";
+
+#[test]
+fn a_guard_covers_its_folder_and_below() {
+    let action = "#[action]\npub async fn go() {}\n";
+    let dir = app(&[
+        ("layout.rs", LAYOUT),
+        ("page.rs", PAGE),
+        ("admin/guard.rs", GUARD),
+        ("admin/layout.rs", LAYOUT),
+        ("admin/page.rs", PAGE),
+        ("admin/not_found.rs", PAGE),
+        ("admin/actions.rs", action),
+        ("admin/deep/guard.rs", GUARD),
+        ("admin/deep/page.rs", PAGE),
+        ("admin/export/route.rs", "pub async fn get() {}\n"),
+        ("open/page.rs", PAGE),
+    ]);
+    let app = scan(dir.path()).unwrap();
+    let shown = |guard: Option<usize>| {
+        guard.map(|guard| app.modules[app.guards[guard].module].display.as_str())
+    };
+    let pages: Vec<_> = app
+        .pages
+        .iter()
+        .map(|page| (page.variant.as_str(), shown(page.guard)))
+        .collect();
+    let outer = Some("app/admin/guard.rs");
+    let deep = Some("app/admin/deep/guard.rs");
+    assert!(pages.contains(&("Home", None)), "{pages:?}");
+    assert!(pages.contains(&("Open", None)), "{pages:?}");
+    assert!(pages.contains(&("Admin", outer)), "{pages:?}");
+    assert!(pages.contains(&("AdminDeep", deep)), "{pages:?}");
+    assert_eq!(shown(app.handlers[0].guard), outer);
+    assert_eq!(shown(app.actions[0].guard), outer);
+    assert_eq!(shown(app.boundaries[0].guard), outer);
+    let inner = app
+        .guards
+        .iter()
+        .find(|guard| guard.parent.is_some())
+        .unwrap();
+    assert_eq!(shown(inner.parent), outer);
+    // Refusals render inside the root layout, never inside the guarded folder's own.
+    let guard = app
+        .guards
+        .iter()
+        .find(|guard| guard.parent.is_none())
+        .unwrap();
+    assert_eq!(guard.layouts.len(), 1);
+    assert!(
+        app.route_table().contains("app/admin/guard.rs"),
+        "{}",
+        app.route_table()
+    );
+}
+
+#[test]
+fn a_static_page_cannot_be_guarded() {
+    for page in [
+        "#[page(static)]",
+        "#[page(static(params = all))]",
+        "#[coldforge::page(static)]",
+    ] {
+        let page = format!("{page}\nfn page() -> View {{ view! {{}} }}\n");
+        let message = error(&[("admin/guard.rs", GUARD), ("admin/x/page.rs", &page)]);
+        assert!(message.contains("app/admin/x/page.rs"), "{message}");
+        assert!(
+            message.contains("app/admin/guard.rs guards it"),
+            "{message}"
+        );
+    }
+    let dir = app(&[
+        ("admin/guard.rs", GUARD),
+        ("page.rs", "#[page(static)]\nfn page() {}\n"),
+    ]);
+    assert!(scan(dir.path()).is_ok());
+}
+
+#[test]
+fn a_guard_file_needs_a_guard_function() {
+    let message = error(&[("guard.rs", "fn guard() {}\n"), ("page.rs", PAGE)]);
+    assert!(message.contains("#[guard]"), "{message}");
+}

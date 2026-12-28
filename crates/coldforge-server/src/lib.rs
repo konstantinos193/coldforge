@@ -78,6 +78,8 @@ pub use session::{MemoryStore, Session, SessionStore, Sessions, StoreFuture};
 #[cfg(feature = "redis")]
 pub use shared::RedisStore;
 pub use submit::{FormContext, run_action};
+#[doc(hidden)]
+pub use submit::{no_guard, run_guarded};
 pub use validate::{FormMessages, Probe, Problem, WithRules, WithoutRules};
 
 /// `Result` with [`Error`] as the default error, for pages, layouts and handlers.
@@ -214,6 +216,30 @@ impl IntoResponse for Error {
 pub trait IntoSegment {
     /// The rendered view, or the response to send instead.
     fn into_segment(self) -> std::result::Result<View, Response>;
+}
+
+/// What a `#[guard]` function may return: `()`, or a `Result` whose error is the response sent
+/// instead of the page.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not what a guard returns",
+    label = "return `()` or `Result<(), E>`, where `E` turns into a response, like `Error` or `Redirect`"
+)]
+pub trait IntoGuard {
+    /// Let the request through, or answer it.
+    #[allow(clippy::result_large_err)] // The error is the response itself, once per request.
+    fn into_guard(self) -> std::result::Result<(), Response>;
+}
+
+impl IntoGuard for () {
+    fn into_guard(self) -> std::result::Result<(), Response> {
+        Ok(())
+    }
+}
+
+impl<E: IntoResponse> IntoGuard for std::result::Result<(), E> {
+    fn into_guard(self) -> std::result::Result<(), Response> {
+        self.map_err(IntoResponse::into_response)
+    }
 }
 
 impl IntoSegment for View {

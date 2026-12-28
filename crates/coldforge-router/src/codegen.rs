@@ -7,7 +7,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use crate::RouterError;
-use crate::scan::{ActionRoute, App, BoundaryKind, Fallbacks, PageRoute, Segment};
+use crate::scan::{ActionRoute, App, BoundaryKind, Fallbacks, Guard, PageRoute, Segment};
 
 pub(crate) fn generate(
     app: &App,
@@ -75,13 +75,15 @@ pub(crate) fn generate(
             .into_iter()
             .map(move |path| {
                 // `#[page(cache(...))]` settings; without them the layer passes requests on.
-                quote! {
-                    .route(
-                        #path,
+                let methods = guarded_route(
+                    page.guard,
+                    true,
+                    quote! {
                         ::coldforge::__private::axum::routing::get(#handler)
-                            .layer(::coldforge::__private::PageCacheLayer(#module::__CF_CACHE)),
-                    )
-                }
+                            .layer(::coldforge::__private::PageCacheLayer(#module::__CF_CACHE))
+                    },
+                );
+                quote! { .route(#path, #methods) }
             })
     });
     // Every page's route and settings: `serve` renders the static ones at start, those with
@@ -139,13 +141,14 @@ pub(crate) fn generate(
             let routes: Vec<TokenStream> = App::axum_paths(&handler.segments)
                 .into_iter()
                 .map(|path| {
-                    quote! {
-                        .route(#path, (#router).route_layer(
+                    let methods = guarded_route(handler.guard, false, quote! {
+                        (#router).route_layer(
                             ::coldforge::__private::axum::middleware::from_fn(
                                 ::coldforge::__private::limit_handler,
                             ),
-                        ))
-                    }
+                        )
+                    });
+                    quote! { .route(#path, #methods) }
                 })
                 .collect();
             Ok(routes)
@@ -158,6 +161,20 @@ pub(crate) fn generate(
     // page router) when it answers `Invalid`.
     let action_handlers = app.actions.iter().enumerate().map(|(i, action)| {
         let handler = format_ident!("__cf_action{i}");
+        // An action has a URL of its own, so nothing about the page's route protects it: the
+        // guard of its folder runs here.
+        let guard = match action.guard {
+            Some(guard) => {
+                let guard = guard_name(guard);
+                quote! {
+                    |mut __cf_parts: ::coldforge::__private::axum::http::request::Parts| async {
+                        let __cf_allowed = #guard(&mut __cf_parts, &__cf_state).await;
+                        (__cf_parts, __cf_allowed.map_err(|(_, response)| response))
+                    }
+                }
+            }
+            None => quote! { ::coldforge::__private::no_guard },
+        };
         let action = action_path(action);
         quote! {
             async fn #handler(
@@ -165,9 +182,10 @@ pub(crate) fn generate(
                     ::coldforge::__private::axum::extract::State<__CfAppState>,
                 __cf_request: ::coldforge::__private::axum::extract::Request,
             ) -> ::coldforge::__private::axum::response::Response {
-                ::coldforge::__private::run_action::<#action, _, _>(
+                ::coldforge::__private::run_action::<#action, _, _, _>(
                     __cf_request,
                     &__cf_state,
+                    #guard,
                     |__cf_request| #action::__cf_handle(__cf_request, &__cf_state),
                     __cf_guarded_pages,
                 )
@@ -193,6 +211,7 @@ pub(crate) fn generate(
     let actions_module = actions_module(app);
     let boundary_renderer = boundary_renderer(app);
     let not_found_routes = not_found_routes(app);
+    let guards = guards(app);
     let fallback = if not_found_routes.is_some() {
         quote! {
             .fallback(|
@@ -231,6 +250,8 @@ pub(crate) fn generate(
         #(#handlers)*
 
         #boundary_renderer
+
+        #guards
 
         #not_found_routes
 
@@ -479,7 +500,7 @@ fn page_handler(index: usize, page: &PageRoute, app: &App) -> TokenStream {
         .collect();
     match page.loading {
         Some(loading) => loading_handler(&handler, &chain, &page.fallbacks, loading, app),
-        None => segment_handler(&handler, &chain, &page.fallbacks, app),
+        None => segment_handler(&handler, &chain, &page.fallbacks, false, app),
     }
 }
 
@@ -602,6 +623,121 @@ fn loading_handler(
             .await
         }
     }
+}
+
+fn guard_name(index: usize) -> proc_macro2::Ident {
+    format_ident!("__cf_guard{index}")
+}
+
+/// `methods`, a `MethodRouter`, behind `guard`: outside the page cache, the handlers and the
+/// first byte of a page. What the guard refuses is shown on the app's own error page when
+/// `page`, and sent as it is otherwise.
+fn guarded_route(guard: Option<usize>, page: bool, methods: TokenStream) -> TokenStream {
+    let Some(guard) = guard else {
+        return methods;
+    };
+    let guard = guard_name(guard);
+    let refused = if page {
+        quote! { __cf_refused(__cf_guard, __cf_parts, __cf_state, __cf_response).await }
+    } else {
+        quote! {{
+            let _ = __cf_guard;
+            __cf_response
+        }}
+    };
+    quote! {
+        ::coldforge::__private::axum::routing::any(|
+            ::coldforge::__private::axum::extract::State(__cf_state):
+                ::coldforge::__private::axum::extract::State<__CfAppState>,
+            __cf_request: ::coldforge::__private::axum::extract::Request,
+        | async move {
+            let (mut __cf_parts, __cf_body) = __cf_request.into_parts();
+            match #guard(&mut __cf_parts, &__cf_state).await {
+                ::core::result::Result::Ok(()) => {
+                    let __cf_request = ::coldforge::__private::axum::http::Request::from_parts(
+                        __cf_parts,
+                        __cf_body,
+                    );
+                    ::coldforge::__private::run_guarded(#methods, __cf_state, __cf_request).await
+                }
+                ::core::result::Result::Err((__cf_guard, __cf_response)) => #refused,
+            }
+        })
+    }
+}
+
+/// A function per `guard.rs`, which runs the guards above it first and names the one that
+/// refused, and `__cf_refused`, which shows a refusal inside the layouts above that guard.
+fn guards(app: &App) -> TokenStream {
+    if app.guards.is_empty() {
+        return TokenStream::new();
+    }
+    let functions = app.guards.iter().enumerate().map(|(i, guard)| {
+        let Guard { module, parent, .. } = guard;
+        let name = guard_name(i);
+        let module = module_name(*module);
+        let above = parent.map(|parent| {
+            let parent = guard_name(parent);
+            quote! { #parent(__cf_parts, __cf_state).await?; }
+        });
+        quote! {
+            async fn #name(
+                __cf_parts: &mut ::coldforge::__private::axum::http::request::Parts,
+                __cf_state: &__CfAppState,
+            ) -> ::core::result::Result<
+                (),
+                (usize, ::coldforge::__private::axum::response::Response),
+            > {
+                #above
+                #module::__cf_guard(__cf_parts, __cf_state)
+                    .await
+                    .map_err(|response| (#i, response))
+            }
+        }
+    });
+    let shown: Vec<_> = app
+        .guards
+        .iter()
+        .enumerate()
+        .filter(|(_, guard)| has_boundary(&guard.fallbacks))
+        .collect();
+    let handlers = shown.iter().map(|(i, guard)| {
+        let handler = format_ident!("__cf_refused{i}");
+        segment_handler(&handler, &guard.layouts, &guard.fallbacks, true, app)
+    });
+    let arms = shown.iter().map(|(i, _)| {
+        let handler = format_ident!("__cf_refused{i}");
+        quote! { #i => #handler(__cf_state, __cf_parts, __cf_response).await, }
+    });
+    quote! {
+        #(#functions)*
+
+        #(#handlers)*
+
+        #[allow(dead_code, unused_variables)]
+        async fn __cf_refused(
+            __cf_guard: usize,
+            __cf_parts: ::coldforge::__private::axum::http::request::Parts,
+            __cf_state: __CfAppState,
+            __cf_response: ::coldforge::__private::axum::response::Response,
+        ) -> ::coldforge::__private::axum::response::Response {
+            // A redirect to the sign-in page is an answer: no layout runs for it.
+            let status = __cf_response.status();
+            if !status.is_client_error() && !status.is_server_error() {
+                return __cf_response;
+            }
+            match __cf_guard {
+                #(#arms)*
+                _ => __cf_response,
+            }
+        }
+    }
+}
+
+fn has_boundary(fallbacks: &[Fallbacks]) -> bool {
+    fallbacks
+        .iter()
+        .any(|f| f.not_found.is_some() || f.error.is_some())
 }
 
 /// `Option<usize>` as tokens.
@@ -732,12 +868,17 @@ fn not_found_routes(app: &App) -> Option<TokenStream> {
             .collect();
         let mut fallbacks = boundary.layout_fallbacks.clone();
         fallbacks.push(Fallbacks::default());
-        segment_handler(&handler, &chain, &fallbacks, app)
+        segment_handler(&handler, &chain, &fallbacks, false, app)
     });
     let arms = found.iter().map(|(i, boundary)| {
         let handler = format_ident!("__cf_not_found{i}");
         let routes = App::axum_paths(&boundary.segments).into_iter().map(|path| {
-            quote! { .route(#path, ::coldforge::__private::axum::routing::get(#handler)) }
+            let methods = guarded_route(
+                boundary.guard,
+                true,
+                quote! { ::coldforge::__private::axum::routing::get(#handler) },
+            );
+            quote! { .route(#path, #methods) }
         });
         quote! { #i => ::coldforge::__private::axum::Router::new() #(#routes)*, }
     });
@@ -770,10 +911,14 @@ fn not_found_routes(app: &App) -> Option<TokenStream> {
 
 /// An Axum handler that runs the segments in `chain` (layouts, then the page) concurrently,
 /// waits for all of them, then composes them or shows the boundary for the outermost failure.
+///
+/// With `refused`, `chain` is only the layouts above a guard, and the function also takes the
+/// guard's answer, which stands where the rest of the page would be.
 fn segment_handler(
     handler: &proc_macro2::Ident,
     chain: &[usize],
     fallbacks: &[Fallbacks],
+    refused: bool,
     app: &App,
 ) -> TokenStream {
     let state = quote! { &__cf_state };
@@ -823,26 +968,41 @@ fn segment_handler(
         .split_last()
         .map_or((None, &[][..]), |(l, r)| (Some(l), r));
 
-    // `join!`, not `try_join!`: a failure shows the boundary inside the layouts above it, so
-    // those layouts' views are needed even when the page fails.
-    quote! {
-        async fn #handler(
+    let arguments = if refused {
+        quote! {
+            __cf_state: __CfAppState,
+            __cf_parts: ::coldforge::__private::axum::http::request::Parts,
+            __cf_refusal: ::coldforge::__private::axum::response::Response,
+        }
+    } else {
+        quote! {
             ::coldforge::__private::axum::extract::State(__cf_state):
                 ::coldforge::__private::axum::extract::State<__CfAppState>,
             __cf_request: ::coldforge::__private::axum::extract::Request,
-        ) -> ::coldforge::__private::axum::response::Response {
-            let (__cf_parts, _) = __cf_request.into_parts();
+        }
+    };
+    let into_parts =
+        (!refused).then(|| quote! { let (__cf_parts, _) = __cf_request.into_parts(); });
+    let refusal = refused.then(|| quote! { ::core::result::Result::Err(__cf_refusal), });
+    let last_parts = last_parts.map(|parts| quote! { let mut #parts = __cf_parts; });
+
+    // `join!`, not `try_join!`: a failure shows the boundary inside the layouts above it, so
+    // those layouts' views are needed even when the page fails.
+    quote! {
+        async fn #handler(#arguments) -> ::coldforge::__private::axum::response::Response {
+            #into_parts
             #metadata_parts
             #boundary_parts
             let __cf_form = ::coldforge::__private::FormContext::from_parts(&__cf_parts);
             #(let mut #cloned_parts = __cf_parts.clone();)*
-            let mut #last_parts = __cf_parts;
-            let (#(#views,)* #(#metadata_values,)*) = ::coldforge::__private::tokio::join!(
+            #last_parts
+            let (#(#views,)* (), #(#metadata_values,)*) = ::coldforge::__private::tokio::join!(
                 #(#modules::__cf_segment(&mut #parts, &__cf_state),)*
+                async {},
                 #(#metadata_calls,)*
             );
             ::coldforge::__private::finish_page(
-                ::std::vec![#(#views),*],
+                ::std::vec![#(#views,)* #refusal],
                 ::std::vec![#((#metadata_positions, #metadata_values)),*],
                 &[#(#fallbacks),*],
                 __CF_BOUNDARY_LAYOUTS,

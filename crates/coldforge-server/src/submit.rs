@@ -329,7 +329,33 @@ fn refused() -> Response {
     .into_response()
 }
 
+/// The guard of an action outside every guarded folder: lets the request through.
+#[doc(hidden)]
+pub fn no_guard(parts: Parts) -> std::future::Ready<(Parts, Result<(), Response>)> {
+    std::future::ready((parts, Ok(())))
+}
+
+/// Run `methods`, one route's handlers, for a request its guard let through.
+#[doc(hidden)]
+pub async fn run_guarded<S>(
+    methods: axum::routing::MethodRouter<S>,
+    state: S,
+    request: Request,
+) -> Response
+where
+    S: Clone + Send + Sync + 'static,
+{
+    match methods.with_state(state).oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
+}
+
 /// Run action `A` for one `POST`, with CSRF checks before and form handling after.
+///
+/// `guard` is the `guard.rs` of the action's folder. It runs before the body is read, so a
+/// visitor it refuses cannot make the server take in an upload, and its answer is sent as the
+/// action's own would be.
 ///
 /// `handle` runs the action's extractors and body. `pages` builds the router of the app's pages
 /// for the given state, used to render the form's page again when the action answers [`Invalid`].
@@ -337,40 +363,51 @@ fn refused() -> Response {
 /// client (`_cf_page`), so rendering it around the middleware would skip its checks. When the
 /// middleware answers with a redirect, `401` or `403` instead of the page, that answer is the
 /// action's answer, so a form posted after the session ended goes to sign in.
-pub async fn run_action<A, S, F>(
+pub async fn run_action<A, S, G, F>(
     request: Request,
     state: &S,
+    guard: impl FnOnce(Parts) -> G,
     handle: impl FnOnce(Request) -> F,
     pages: fn(&S) -> Router,
 ) -> Response
 where
     A: Action,
     S: Clone + Send + Sync + 'static,
+    G: Future<Output = (Parts, Result<(), Response>)>,
     F: Future<Output = Response>,
 {
     let links = crate::links::Links::of(request.extensions());
-    let mut response = answer_action::<A, S, F>(request, state, handle, pages).await;
+    let mut response = answer_action::<A, S, G, F>(request, state, guard, handle, pages).await;
     // Whatever the browser fetched ahead is from before this action.
     links.forget_prefetched(response.headers_mut());
     response
 }
 
-async fn answer_action<A, S, F>(
+async fn answer_action<A, S, G, F>(
     request: Request,
     state: &S,
+    guard: impl FnOnce(Parts) -> G,
     handle: impl FnOnce(Request) -> F,
     pages: fn(&S) -> Router,
 ) -> Response
 where
     A: Action,
     S: Clone + Send + Sync + 'static,
+    G: Future<Output = (Parts, Result<(), Response>)>,
     F: Future<Output = Response>,
 {
-    let (mut parts, body) = request.into_parts();
+    let (parts, body) = request.into_parts();
     let call = parts.headers.contains_key(CALL_HEADER);
     if csrf::is_foreign_site(&parts.headers) {
         tracing::debug!(action = A::NAME, "refused a cross-site or same-site post");
         return refused();
+    }
+    let (mut parts, allowed) = guard(parts).await;
+    if let Err(response) = allowed {
+        if call {
+            return call_reply(response, None, parts.extensions.get::<Session>());
+        }
+        return response;
     }
 
     let mut submitted = parts
@@ -683,9 +720,10 @@ mod tests {
             .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XyZ")
             .body(Body::new(Stalled))
             .unwrap();
-        let response = run_action::<Upload, (), _>(
+        let response = run_action::<Upload, (), _, _>(
             request,
             &(),
+            no_guard,
             |_| async { StatusCode::OK.into_response() },
             |_| Router::new(),
         )
@@ -716,9 +754,10 @@ Content-Disposition: form-data; name=\"photo\";                     filename=\"a
         request
             .extensions_mut()
             .insert(crate::multipart::UploadLimit(16));
-        let response = run_action::<Upload, (), _>(
+        let response = run_action::<Upload, (), _, _>(
             request,
             &(),
+            no_guard,
             |_| async { StatusCode::OK.into_response() },
             |_| Router::new(),
         )

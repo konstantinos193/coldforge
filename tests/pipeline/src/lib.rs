@@ -3,6 +3,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use coldforge::axum::extract::{FromRequestParts, OptionalFromRequestParts};
+use coldforge::axum::http::StatusCode;
+use coldforge::axum::http::request::Parts;
 use serde::Deserialize;
 use tokio::sync::Barrier;
 
@@ -18,6 +21,8 @@ pub struct AppState {
     pub waves: Arc<AtomicU32>,
     /// Files posted to `/uploads`: caption, file name and size in bytes.
     pub uploads: Arc<Mutex<Vec<(String, String, usize)>>>,
+    /// How many times the guard of `/staff/desk` ran.
+    pub guarded: Arc<AtomicU32>,
 }
 
 impl AppState {
@@ -29,6 +34,7 @@ impl AppState {
             guestbook: Arc::default(),
             waves: Arc::default(),
             uploads: Arc::default(),
+            guarded: Arc::default(),
         }
     }
 
@@ -50,6 +56,11 @@ impl AppState {
     #[must_use]
     pub fn waves(&self) -> u32 {
         self.waves.load(Ordering::Relaxed)
+    }
+
+    /// Count one run of the guard, and give how many there were before it.
+    pub fn guarded(&self) -> u32 {
+        self.guarded.fetch_add(1, Ordering::Relaxed)
     }
 
     /// The uploads so far.
@@ -75,6 +86,35 @@ impl AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Who `/staff/desk` lets in: whoever the `x-member` header names.
+#[derive(Debug, Clone)]
+pub struct Member(pub String);
+
+impl<S: Sync> FromRequestParts<S> for Member {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        let name = parts
+            .headers
+            .get("x-member")
+            .and_then(|name| name.to_str().ok());
+        name.map(|name| Self(name.to_owned()))
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
+}
+
+impl<S: Sync> OptionalFromRequestParts<S> for Member {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Option<Self>, StatusCode> {
+        Ok(
+            <Self as FromRequestParts<S>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
     }
 }
 
