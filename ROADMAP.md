@@ -20,7 +20,7 @@ Last updated: 28/12/2026
 | M11 | Data, email and jobs | Done: 0.1.1 |
 | M12 | Accounts | Done: 0.1.1; passkeys and OAuth open |
 | M13 | Live pages | Done: 0.1.1 |
-| M14 | Dev loop, part two | Planned, 0.1.x |
+| M14 | Dev loop, part two | In progress: binaries and profile settings in 0.1.1, under a second open |
 
 ## Done
 
@@ -468,9 +468,12 @@ Done when: two browsers show the same list, a form sent in one updates the other
 
 Done when: a code edit in hello shows in under a second (1.6 s today), and `coldforge` installs without compiling.
 
-- [ ] Prebuilt `coldforge` binaries on each GitHub release for Linux, Windows and macOS, with checksums, so installing takes seconds.
-- [ ] Where a rebuild's 1.6 s goes, measured on Linux, Windows and macOS: checking, code generation, linking, restart.
-- [ ] The cheap wins first: linker and profile settings in new projects, and less generated code per page.
+- [x] Prebuilt `coldforge` binaries on each GitHub release for Linux, Windows and macOS, with checksums, so installing takes seconds (`release-binaries.yml`; `cargo binstall` finds them too).
+- [x] Where a rebuild goes, measured on Windows (hello, `/about`, Ryzen 5 2600X, NVMe, 28/12/2026): 4.1 to 4.7 s with Cargo's defaults. With line tables only, 3.0 to 3.2 s: 0.9 s linking, 1.2 s for the app's library, 0.3 s for the rest of its binary, 50 ms for the build script, the rest Cargo itself.
+- [ ] The same on Linux and macOS.
+- [x] Profile settings in new projects: line tables for the app and no debug information for dependencies. Together 2.75 to 2.9 s, and backtraces still name the app's files and lines. `rust-lld` made no difference on Windows, so new projects keep the system's linker.
+- [x] `coldforge dev` waits 50 ms for more saves instead of 150, so every edit, markup included, shows 100 ms sooner.
+- [ ] Under a second. What is left is mostly the app's library: less generated code per page, or splitting it.
 - [ ] Hot patching of Rust code with Dioxus's `subsecond`, as an experiment. To find out: whether it can be used without Dioxus's own command, since that builds the patches, and how it deals with a struct whose layout changed.
 - [ ] The first build of a new project (minutes on a cold machine): fewer and smaller dependencies.
 

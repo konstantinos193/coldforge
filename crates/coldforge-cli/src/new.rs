@@ -463,6 +463,14 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 [build-dependencies]
 coldforge = __BUILD_DEPENDENCY__
 
+# Less debug information to write and link, so a rebuild after a save is about a third shorter.
+# Backtraces still name your files and lines. To see variables in a debugger, delete both.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # This project is its own workspace, even when created inside another one.
 [workspace]
 "#;
@@ -483,6 +491,14 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 
 [build-dependencies]
 coldforge = __BUILD_DEPENDENCY__
+
+# Less debug information to write and link, so a rebuild after a save is about a third shorter.
+# Backtraces still name your files and lines. To see variables in a debugger, delete both.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # This project is its own workspace, even when created inside another one.
 [workspace]

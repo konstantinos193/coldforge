@@ -229,6 +229,25 @@ fn new_depends_on_crates_io_at_its_own_version_by_default() {
     assert!(manifest.contains("[workspace]"), "{manifest}");
 }
 
+/// Both kinds of project rebuild with less debug information: the linker's share of the wait.
+#[test]
+fn new_projects_rebuild_with_less_debug_information() {
+    let parent = tempfile::tempdir().unwrap();
+    for (name, flags) in [("plain", &[][..]), ("data", &["--db", "sqlite"][..])] {
+        let project = parent.path().join(name);
+        assert!(new(&project, flags).status.success());
+        let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("[profile.dev]\ndebug = \"line-tables-only\""),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("[profile.dev.package.\"*\"]\ndebug = false"),
+            "{manifest}"
+        );
+    }
+}
+
 #[test]
 fn new_with_git_depends_on_the_repository() {
     let parent = tempfile::tempdir().unwrap();
