@@ -53,15 +53,26 @@ const __cf_stop = () => {
 };
 
 // `<cf-island>` is `display: contents` and has no box of its own, so "visible" watches the
-// elements inside it. When the load fails, the island waits: it starts when it comes into view
-// again, or when the wasm loads for another island.
+// elements inside it, past any that are `display: contents` too (an island at its root, a
+// wrapper). An island with no element to watch starts at once. When the load fails, the island
+// waits: it starts when it comes into view again, or when the wasm loads for another island.
 const __cf_owner = new WeakMap();
 const __cf_left = new WeakSet();
+const __cf_boxes = (el) =>
+  [...el.children].flatMap((child) =>
+    getComputedStyle(child).display === "contents" ? __cf_boxes(child) : child,
+  );
+// What is watched for each island, to stop watching the same elements.
+const __cf_watched = new WeakMap();
+// Returns whether there is anything to watch.
 const __cf_watch = (island, on) => {
-  for (const child of island.children) {
-    __cf_owner.set(child, island);
-    on ? __cf_seen.observe(child) : __cf_seen.unobserve(child);
+  const boxes = on ? __cf_boxes(island) : __cf_watched.get(island) ?? [];
+  __cf_watched.set(island, boxes);
+  for (const box of boxes) {
+    __cf_owner.set(box, island);
+    on ? __cf_seen.observe(box) : __cf_seen.unobserve(box);
   }
+  return boxes.length > 0;
 };
 const __cf_seen =
   "IntersectionObserver" in window &&
@@ -146,8 +157,8 @@ const __cf_scan = () => {
     if (island.parentElement && island.parentElement.closest("cf-island")) continue;
     const when = island.dataset.load;
     if (__cf_started.has(island)) continue;
-    if (when === "visible" && __cf_seen && island.children.length > 0) {
-      __cf_watch(island, true);
+    if (when === "visible" && __cf_seen && __cf_watch(island, true)) {
+      // Starts when it is seen.
     } else if (when === "idle") {
       __cf_idle(() => __cf_start(island));
     } else if (when === "interaction") {
@@ -317,8 +328,10 @@ document.addEventListener("submit", async (event) => {
     history.replaceState({ cf: 1 }, "");
     history.pushState({ cf: 1 }, "", res.url);
   }
-  // A page with `<Await>` blocks arrived whole, but its swap scripts do not run here.
-  for (const block of doc.querySelectorAll('template[id^="cf-r"]')) __cf_swap_in(doc, block);
+  // A page with `<Await>` blocks arrived whole, but its swap scripts do not run here. Their ids
+  // are `cf-r` and a number: the app's own `cf-report` template is not one.
+  for (const block of doc.querySelectorAll('template[id^="cf-r"]'))
+    if (/^cf-r\d+$/.test(block.id)) __cf_swap_in(doc, block);
   // Nor do its module scripts, such as the npm components' loader: import them (a module the
   // page has already loaded runs only once), then tell them the body changed.
   const modules = [...doc.querySelectorAll('script[type="module"][src]')].map((s) => s.src);

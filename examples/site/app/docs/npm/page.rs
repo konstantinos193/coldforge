@@ -76,7 +76,7 @@ framework              13.0 KB      5.5 KB
 loader                  1.7 KB      1.0 KB
 coldforge: built target/release/app"#;
 
-const DOCKER: &str = r#"FROM node:22-trixie-slim AS js
+const DOCKER: &str = r#"FROM node:26-trixie-slim AS js
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci

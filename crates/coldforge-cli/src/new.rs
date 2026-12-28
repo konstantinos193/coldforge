@@ -822,7 +822,7 @@ export default function Hello({ name }) {
 
 /// `npm ci` in a stage of its own: the build stage takes `node_modules` from it, and the final
 /// image has no Node.
-const DOCKER_JS_STAGE: &str = r#"FROM node:22-trixie-slim AS js
+const DOCKER_JS_STAGE: &str = r#"FROM node:26-trixie-slim AS js
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci

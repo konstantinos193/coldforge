@@ -253,7 +253,6 @@ pub(crate) fn generate(
         /// The Axum router for every page, `route.rs` handler and action in `app/`.
         #[allow(clippy::clone_on_copy, clippy::let_unit_value, clippy::unit_arg)]
         pub fn router() -> ::coldforge::__private::axum::Router<__CfAppState> {
-            ::coldforge::__private::prerender_on_start(&[#(#fixed_pages),*], #assets);
             let routes = __cf_page_router()
                 #(#handler_routes)*
                 #(#action_routes)*
@@ -263,11 +262,17 @@ pub(crate) fn generate(
                 move |::coldforge::__private::axum::extract::State(state):
                     ::coldforge::__private::axum::extract::State<__CfAppState>,
                     request: ::coldforge::__private::axum::extract::Request| {
-                    // A static page's `params` function, asked for its URLs with the state.
-                    let __cf_listed = ::coldforge::__private::answer_params(&request, &state);
+                    // `serve` or an export asks which pages to render, or a static page's
+                    // `params` function for its URLs, with the state.
+                    let __cf_answer = ::coldforge::__private::answer_prerender(
+                        &request,
+                        &state,
+                        &[#(#fixed_pages),*],
+                        #assets,
+                    );
                     #dispatch
                     async move {
-                        if let ::core::option::Option::Some(response) = __cf_listed {
+                        if let ::core::option::Option::Some(response) = __cf_answer {
                             return response;
                         }
                         match ::coldforge::__private::tower::ServiceExt::oneshot(routes, request).await {

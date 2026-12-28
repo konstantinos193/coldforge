@@ -30,6 +30,12 @@ function __cf_island_Probe(element) {
 }
 `;
 
+// The badge `coldforge dev` puts on every page, with its server's events left out.
+const dev = `<script>window.EventSource = class { addEventListener() {} };${readFileSync(
+  new URL("../../../../crates/coldforge-server/src/dev_indicator.js", import.meta.url),
+  "utf8",
+).replace("__COLDFORGE_DEV_PORT__", "1")}</script>`;
+
 const island = (id, load = "now", inner = "<p>island</p>") =>
   `<cf-island id="${id}" data-cf="Probe" data-props="{}"${load === "now" ? "" : ` data-load="${load}"`}>${inner}</cf-island>`;
 const html = ({ head = "", body = "", lang = "" }) =>
@@ -315,6 +321,115 @@ try {
     await page.waitForTimeout(1200);
     const seen = await log();
     assert.deepEqual(seen.mounted, [], "a removed island started");
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
+  // #127: what shows of an island may be past elements without a box: a `display: contents`
+  // wrapper, or an island at its root. It is watched there: started in view, and only then.
+  await check("#127 visible island without a box at its root", async () => {
+    const wrapped = '<div style="display: contents"><div style="display: contents"><p>deep</p></div></div>';
+    const nested = '<cf-island style="display: contents" data-cf="Probe" data-props="{}"><p>nested</p></cf-island>';
+    pages.set(
+      "/contents",
+      html({
+        body:
+          island("near", "visible", wrapped) +
+          '<div style="height: 3000px"></div>' +
+          island("far", "visible", wrapped) +
+          island("nested", "visible", nested),
+      }),
+    );
+    const { page, problems, log } = await open("/contents");
+    await page.waitForFunction(() => window.__cf_log.mounted.length > 0, null, { timeout: 5000 });
+    await page.waitForTimeout(300);
+    assert.deepEqual((await log()).mounted, ["near"], "an island out of view started");
+    await page.evaluate(() => scrollTo(0, 3000));
+    await page.waitForFunction(() => window.__cf_log.mounted.length === 3, null, { timeout: 5000 });
+    assert.deepEqual((await log()).mounted.sort(), ["far", "near", "nested"]);
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
+  // ...one with only text there has nothing to watch, and starts at once...
+  await check("#127 visible island with nothing to watch", async () => {
+    pages.set("/text", html({ body: island("text", "visible", '<span style="display: contents">text</span>') }));
+    const { page, problems } = await open("/text");
+    await page.waitForFunction(() => window.__cf_log.mounted.length === 1, null, { timeout: 5000 });
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
+  // ...and after a failed load it tries again when it is shown again.
+  await check("#127 retry of an island without a box", async () => {
+    pages.set(
+      "/contents-retry",
+      html({
+        body:
+          island("seen", "visible", '<div style="display: contents"><p>deep</p></div>') +
+          '<div style="height: 3000px"></div>',
+      }),
+    );
+    const { page, log } = await open("/contents-retry", { fail: 1 });
+    await page.waitForFunction(() => window.__cf_log.loads === 1, null, { timeout: 5000 });
+    await page.waitForTimeout(300);
+    assert.equal((await log()).loads, 1, "it retried while in view");
+    await page.evaluate(() => scrollTo(0, 2500));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.waitForFunction(() => window.__cf_log.mounted.length === 1, null, { timeout: 5000 });
+    await page.close();
+  });
+
+  // #128: the app's own templates stay, though their ids begin as those of `<Await>` blocks do.
+  await check("#128 a template of the app's", async () => {
+    pages.set("/templates", html({ body: form("") }));
+    pages.set(
+      "/done",
+      html({
+        body:
+          '<template id="cf-report"><i>report</i></template><template id="cf-r1x"><i>x</i></template>' +
+          '<template id="cf-a0"></template><p>waiting</p><!--/cf-a0-->' +
+          '<template id="cf-r0"><p id=t>block</p></template>',
+      }),
+    );
+    destination = "/done";
+    const { page, problems } = await open("/templates");
+    await page.click("#send");
+    await page.waitForFunction(() => document.getElementById("t")?.textContent === "block", null, { timeout: 5000 });
+    assert.ok(await sameDocument(page), "the form was not enhanced");
+    const seen = await page.evaluate(() => ({
+      templates: [...document.querySelectorAll("template")].map((el) => [el.id, el.innerHTML]),
+      paragraphs: [...document.querySelectorAll("p")].map((el) => el.textContent),
+    }));
+    assert.deepEqual(seen, {
+      templates: [["cf-report", "<i>report</i>"], ["cf-r1x", "<i>x</i>"]],
+      paragraphs: ["block"],
+    });
+    assert.deepEqual(problems, []);
+    await page.close();
+  });
+
+  // #131: the badge of `coldforge dev` survives the page swaps of enhanced forms, the same one.
+  await check("#131 the dev indicator stays", async () => {
+    pages.set("/dev", html({ body: form("") + dev }));
+    const { page, problems } = await open("/dev");
+    const badges = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("coldforge-dev")].map(
+          (el) => el === window.__badge && el.shadowRoot.querySelector(".badge") !== null,
+        ),
+      );
+    await page.evaluate(() => (window.__badge = document.querySelector("coldforge-dev")));
+    assert.deepEqual(await badges(), [true]);
+    for (const step of ["one", "two", "three"]) {
+      pages.set("/done", html({ body: form(`<p id=t>${step}</p>`) + dev }));
+      destination = "/done";
+      await page.click("#send");
+      await page.waitForFunction((step) => document.getElementById("t")?.textContent === step, step, { timeout: 5000 });
+      assert.ok(await sameDocument(page), "the form was not enhanced");
+      assert.deepEqual(await badges(), [true], step);
+    }
     assert.deepEqual(problems, []);
     await page.close();
   });

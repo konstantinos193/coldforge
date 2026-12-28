@@ -2,7 +2,7 @@
 
 Where Coldforge is and what comes next. The design and the reasoning behind it live in [PLAN.md](PLAN.md); this file tracks progress against its milestones.
 
-Last updated: 21/12/2026
+Last updated: 28/12/2026
 
 | # | Milestone | Status |
 |---|---|---|
@@ -35,6 +35,7 @@ Last updated: 21/12/2026
 - Dependencies updated 07/12/2026: the RustCrypto 0.11 generation (sha2 0.11, hmac 0.13, chacha20poly1305 0.11) under CSRF tokens and sessions, toml 1, tower-http 0.7, base64 0.23, notify 9, trybuild 1.0.126. Tokens and session cookies from before the update still verify. Pre-releases (rustls 0.24.0-dev, multer 4.0.0-rc) stay out.
 - Dependencies updated 12/12/2026: every requirement raised to the latest release (tokio 1.54, axum 0.8.9, syn 3.0.10 and the rest), rustls 0.23.49, trybuild 1.0.127, the lockfile refreshed, `actions/checkout` and `actions/setup-node` v7, Playwright 1.66. hyper-util stays at 0.1.21: 0.1.22 rewrote `server::conn::auto` to start as HTTP/1 and switch on the HTTP/2 preface, and on that path a 100 KiB header over TLS is answered `200` instead of `431` (`tls::tests::https_gets_the_same_header_size_limit_as_plain_http` fails). Move up once that is fixed upstream or worked around here.
 - Dependencies updated 21/12/2026: tokio 1.55, tracing 0.1.45, notify 9.0.1, trybuild 1.0.128, hyper-util 0.1.22, Playwright 1.66.1 and the lockfile refreshed. hyper-util is no longer held back: since the security audit (#77) the HTTP/1 read buffer is half the header limit, so an oversized header over TLS gets its `431` on 0.1.22 too. matchit and walrus-macro stay where axum and walrus pin them.
+- Dependencies updated 28/12/2026: the wasm-bindgen family 0.2.131 (walrus 0.29 with it), flate2 1.2, redis 1.8.6, tokio 1.55.1, syn 3.0.11, proc-macro2 1.0.113, both lockfiles refreshed, and Node 26 (LTS) instead of 22 in CI and in the Dockerfile `coldforge new --js` writes. Only `matchit` stays behind, pinned by axum. The MSRV stays 1.100: nothing needs more.
 - `view!` syntax: JSX-like, parsed with `rstml`. Text goes in string literals (`<p>"Hello"</p>`) so whitespace and punctuation survive on stable Rust.
 
 ### M1: Routing and SSR
@@ -215,6 +216,15 @@ What a server-rendered app with sign-in and forms needs before anyone builds one
   - Redis keeps pages per build, keyed by a digest of the running executable, so a release never serves the last one's HTML with stylesheets it no longer has (#117).
   - `params` functions may take `State<T>` and return a `Result`; the generated router calls them with the app's state, and an export names the route and the error (#119).
   - `js-loader.mjs` runs the loader in Chromium with Preact and with React, and needs no app; it runs in CI.
+- [x] Issue sweep, #125 to #136 (28/12/2026): 11 issues fixed.
+  - Islands script: a "visible" island inside a `display: contents` wrapper is watched through the boxes its content does have, and one with nothing to watch starts at once (#127). A page swap takes only streamed templates (`cf-r` and a number), so an app's own `<template id="cf-row">` stays (#128).
+  - Islands with `inline_js` or JavaScript snippets start: the hashed URL replaces a module's name only where it is imported, and the key of the wasm import object keeps the name the wasm asks for (#125).
+  - Streaming: a page that ends with an `<Await>` block loads the scripts its islands need, in order too (#129); an island left in a fallback past the deadline gets its loader (#135); in order, a block that finished behind one that did not is still sent (#130).
+  - The dev indicator comes back after an enhanced form swaps the page (#131).
+  - `emit` is a reserved prop of `<JsIsland>`: a prop with that name no longer replaces the event dispatcher, and the console says which component passed it (#134).
+  - Static export: files in `public/` keep the name they have on disk, so `sale%20today.txt` is not decoded into another file (#132). Pages belong to their own router, so two apps in one process each export their own (#133).
+  - Page cache: a render that started before a markup hot reload is not kept (#136).
+  - `boot.mjs` and `js-loader.mjs` cover the script fixes; `tests/pipeline/tests/two_apps.rs` runs two apps in one process.
 
 ## Later milestones
 

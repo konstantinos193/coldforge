@@ -24,23 +24,36 @@ struct Output {
 pub(super) struct Plan(BTreeMap<PathBuf, Output>);
 
 impl Plan {
-    /// Plan to write `bytes` for `url`: at `index` in its folder, or at the URL itself when
-    /// `index` is empty.
+    /// Plan to write the page at `url`, as `index.html` in its folder.
     ///
     /// # Errors
     ///
-    /// When the URL cannot be a file, or something else is written there already.
-    pub(super) fn add(
+    /// When the URL cannot be a folder, or something else is written there already.
+    pub(super) fn add_page(&mut self, url: &str, bytes: Cow<'static, [u8]>) -> io::Result<()> {
+        self.add(format!("the page {url}"), url, page_path(url), bytes)
+    }
+
+    /// Plan to write the app's embedded file `name`, which starts with `/`: under that name as
+    /// it is, not decoded as a URL would be.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be a file's name, or something else is written there already.
+    pub(super) fn add_file(&mut self, name: &str, bytes: Cow<'static, [u8]>) -> io::Result<()> {
+        self.add(format!("the file {name}"), name, file_path(name), bytes)
+    }
+
+    fn add(
         &mut self,
         what: String,
-        url: &str,
-        index: &str,
+        from: &str,
+        path: Option<PathBuf>,
         bytes: Cow<'static, [u8]>,
     ) -> io::Result<()> {
-        let path = export_path(url, index).ok_or_else(|| {
+        let path = path.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{url} cannot be written as a file"),
+                format!("{from} cannot be written as a file"),
             )
         })?;
         let output = Output { what, path, bytes };
@@ -208,11 +221,11 @@ fn remove(dir: &Path, file: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The relative file for `url`: `index` appended to a page's folder, or the asset's own path.
-/// `None` for a URL with a query, a parent or hidden segment that a file name cannot hold.
-fn export_path(url: &str, index: &str) -> Option<PathBuf> {
+/// The relative file for the page at `url`: `index.html` in the folder its decoded segments
+/// name. `None` for a URL with a query, or a segment that cannot be a folder's name.
+fn page_path(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix('/')?;
-    if path.contains(['?', '#', '\\']) {
+    if path.contains(['?', '#']) {
         return None;
     }
     let mut file = PathBuf::new();
@@ -220,15 +233,26 @@ fn export_path(url: &str, index: &str) -> Option<PathBuf> {
         let segment = percent_encoding::percent_decode_str(segment)
             .decode_utf8()
             .ok()?;
-        if segment == ".." || segment == "." || segment.contains(['/', '\\', '\0']) {
-            return None;
-        }
-        file.push(&*segment);
+        file.push(name(&segment)?);
     }
-    if !index.is_empty() {
-        file.push(index);
+    file.push("index.html");
+    Some(file)
+}
+
+/// The relative file for an embedded one: its path without the first `/`. `None` when a segment
+/// cannot be a file's name.
+fn file_path(path: &str) -> Option<PathBuf> {
+    let mut file = PathBuf::new();
+    for segment in path.strip_prefix('/')?.split('/') {
+        file.push(name(segment)?);
     }
-    (!file.as_os_str().is_empty()).then_some(file)
+    Some(file)
+}
+
+/// `segment`, if it names something in the folder it is used in.
+fn name(segment: &str) -> Option<&str> {
+    let outside = matches!(segment, "" | "." | "..") || segment.contains(['/', '\\', '\0']);
+    (!outside).then_some(segment)
 }
 
 #[cfg(test)]
@@ -238,13 +262,12 @@ mod tests {
     fn plan(outputs: &[(&str, &str, &str)]) -> io::Result<Plan> {
         let mut plan = Plan::default();
         for (url, index, body) in outputs {
-            let what = if index.is_empty() { "file" } else { "page" };
-            plan.add(
-                format!("the {what} {url}"),
-                url,
-                index,
-                body.as_bytes().to_vec().into(),
-            )?;
+            let bytes = body.as_bytes().to_vec().into();
+            if index.is_empty() {
+                plan.add_file(url, bytes)?;
+            } else {
+                plan.add_page(url, bytes)?;
+            }
         }
         Ok(plan)
     }
@@ -371,20 +394,48 @@ mod tests {
 
     #[test]
     fn urls_become_files_inside_the_folder_only() {
-        let path = |url: &str, index: &str| export_path(url, index).map(|p| shown(&p));
-        assert_eq!(path("/", "index.html").as_deref(), Some("index.html"));
-        assert_eq!(
-            path("/a/b", "index.html").as_deref(),
-            Some("a/b/index.html")
-        );
-        assert_eq!(
-            path("/a/b/", "index.html").as_deref(),
-            Some("a/b/index.html")
-        );
-        assert_eq!(path("/_cf/x.js", "").as_deref(), Some("_cf/x.js"));
-        assert_eq!(path("/caf%C3%A9", "").as_deref(), Some("café"));
-        for bad in ["a", "/a?b=1", "/../etc", "/%2e%2e/x", "/a%2Fb", "/"] {
-            assert_eq!(path(bad, ""), None, "{bad}");
+        let page = |url: &str| page_path(url).map(|path| shown(&path));
+        assert_eq!(page("/").as_deref(), Some("index.html"));
+        assert_eq!(page("/a/b").as_deref(), Some("a/b/index.html"));
+        assert_eq!(page("/a/b/").as_deref(), Some("a/b/index.html"));
+        assert_eq!(page("/caf%C3%A9").as_deref(), Some("café/index.html"));
+        for bad in [
+            "a",
+            "/a?b=1",
+            "/../etc",
+            "/%2e%2e/x",
+            "/a%2Fb",
+            "/a%5Cb",
+            "/a\\b",
+        ] {
+            assert_eq!(page(bad), None, "{bad}");
         }
+        let file = |name: &str| file_path(name).map(|path| shown(&path));
+        assert_eq!(file("/_cf/x.js").as_deref(), Some("_cf/x.js"));
+        for bad in ["a", "/", "/../etc", "/a/../b", "/./a", "/a//b", "/a\\b"] {
+            assert_eq!(file(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_embedded_file_keeps_the_name_it_has_on_disk() {
+        // Issue #132: `sale%20today.txt` was written as `sale today.txt`, over a file that is
+        // really named so, or refused when there was one.
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(&[
+            ("/sale%20today.txt", "", "percent"),
+            ("/sale today.txt", "", "space"),
+            ("/100%.txt", "", "a bare percent"),
+            ("/c#.txt", "", "a hash"),
+            ("/%2e%2e", "", "dots, spelled out"),
+        ])
+        .unwrap();
+        plan.write(dir.path()).unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("sale%20today.txt"), "percent");
+        assert_eq!(read("sale today.txt"), "space");
+        assert_eq!(read("100%.txt"), "a bare percent");
+        assert_eq!(read("c#.txt"), "a hash");
+        assert_eq!(read("%2e%2e"), "dots, spelled out");
     }
 }

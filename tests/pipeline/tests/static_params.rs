@@ -6,7 +6,6 @@
 use coldforge::cache::export_static;
 use coldforge_pipeline_tests::{AppState, router};
 
-// One test: what is prerendered is noted once per process.
 #[tokio::test]
 async fn params_come_from_the_state_and_their_failure_is_reported() {
     let state = AppState::new();

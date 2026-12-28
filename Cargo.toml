@@ -26,7 +26,7 @@ coldforge-markup = { path = "crates/coldforge-markup", version = "=0.1.0" }
 # Runtime
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "tokio", "query", "matched-path"] }
 serde = { version = "1.0.230", features = ["derive"] }
-tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing = "0.1.45"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 serde_urlencoded = "0.7.1"
@@ -47,17 +47,17 @@ serde_json = "1.0.157"
 
 # Islands: the wasm-bindgen crates and the CLI support that post-processes the wasm must be the
 # same version, so all are pinned exactly and move together.
-wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
-wasm-bindgen-cli-support = "=0.2.130"
-js-sys = "=0.3.107"
-wasm-bindgen-futures = { version = "=0.4.80", default-features = false, features = ["std"] }
-web-sys = { version = "=0.3.107", features = ["Comment", "CustomEvent", "Document", "DocumentFragment", "Element", "Event", "EventTarget", "Headers", "HtmlTemplateElement", "Location", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
+wasm-bindgen = { version = "=0.2.131", default-features = false, features = ["std"] }
+wasm-bindgen-cli-support = "=0.2.131"
+js-sys = "=0.3.108"
+wasm-bindgen-futures = { version = "=0.4.81", default-features = false, features = ["std"] }
+web-sys = { version = "=0.3.108", features = ["Comment", "CustomEvent", "Document", "DocumentFragment", "Element", "Event", "EventTarget", "Headers", "HtmlTemplateElement", "Location", "Node", "RequestInit", "Response", "Text", "UrlSearchParams", "Window", "console"] }
 
 # Build time and macros
-proc-macro2 = "1.0.107"
+proc-macro2 = "1.0.113"
 quote = "1.0.47"
 rstml = "0.13.1"
-syn = { version = "3.0.10", features = ["full"] }
+syn = { version = "3.0.11", features = ["full"] }
 
 # Tests
 tempfile = "3.27.0"
